@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
@@ -214,6 +215,20 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows WHERE parent_id=$1 ORDER BY child_key LIMIT $2`, [parentId, limit])
     return result.rows.map(decode)
   }
+  /** The receipts a signal prune selects: closed ones, then consumed ones no instance names as its resume receipt, past the window ($1). Shared with the dry-run count. */
+  private signalSelection() {
+    const signals = `${this.schema}.workflow_signals`
+    const cutoff = (column: string) => `${column} < clock_timestamp() - ($1 * interval '1 millisecond')`
+    const unreferenced = (alias: string) => `NOT EXISTS (SELECT 1 FROM ${this.schema}.workflows w WHERE w.id = ${alias}.instance_id AND w.resume_signal_id = ${alias}.id)`
+    return { signals, cutoff, unreferenced }
+  }
+  /** Dry run: how many receipts `prune` would select now (closed, plus consumed and unreferenced), at most `cap`; reads only, takes no lock. */
+  async countPrunable(request: WorkflowSignalPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { olderThanMs } = validateWorkflowSignalPrune(request)
+    const { signals, cutoff, unreferenced } = this.signalSelection()
+    const result = await this.pool.query(`SELECT (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.closed_at")} LIMIT $2) AS a)::int + (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.consumed_at")} AND ${unreferenced("q")} LIMIT $2) AS b)::int AS n`, [olderThanMs, request.cap])
+    return pruneCountOf(Number(result.rows[0]?.n), request.cap)
+  }
   /**
    * Deletes settled receipts older than `olderThanMs` by the database clock: closed receipts (the instance ended), then consumed ones the
    * instance no longer names as the receipt of its current step. Two bounded statements share the limit; rows are locked with SKIP LOCKED and
@@ -221,13 +236,27 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
    */
   async prune(request: WorkflowSignalPruneRequest): Promise<WorkflowSignalPruneResult> {
     const { olderThanMs, limit } = validateWorkflowSignalPrune(request)
-    const signals = `${this.schema}.workflow_signals`
-    const cutoff = (column: string) => `${column} < clock_timestamp() - ($1 * interval '1 millisecond')`
-    const unreferenced = (alias: string) => `NOT EXISTS (SELECT 1 FROM ${this.schema}.workflows w WHERE w.id = ${alias}.instance_id AND w.resume_signal_id = ${alias}.id)`
+    const { signals, cutoff, unreferenced } = this.signalSelection()
     const statement = (column: string, extra: (alias: string) => string) => `DELETE FROM ${signals} s WHERE s.seq = ANY(ARRAY(SELECT q.seq FROM ${signals} q WHERE ${cutoff(`q.${column}`)}${extra("q")} ORDER BY q.${column}, q.seq LIMIT $2 FOR UPDATE SKIP LOCKED)) AND ${cutoff(`s.${column}`)}${extra("s")}`
     const closed = (await this.pool.query(statement("closed_at", () => ""), [olderThanMs, limit])).rowCount ?? 0
     const consumed = closed >= limit ? 0 : (await this.pool.query(statement("consumed_at", (alias) => ` AND ${unreferenced(alias)}`), [olderThanMs, limit - closed])).rowCount ?? 0
     return { deleted: closed + consumed }
+  }
+  /** What makes an instance prunable ($1 is the window): finished, old, no child, and a parent that is finished or gone. The prune and its dry-run count both use it. */
+  private instanceConditions(alias: string, statuses: string): string {
+    const workflows = `${this.schema}.workflows`
+    const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
+    return `${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+  }
+  /**
+   * Dry run: how many instances `pruneInstances` would select now, at most `cap`; reads only, takes no lock. A parent whose children are in the same
+   * selection is not counted until they are gone (a real run deletes a tree from the leaves up, over several batches), so a tree's count grows run by run.
+   */
+  async countPrunableInstances(request: WorkflowInstancePruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { olderThanMs } = validateWorkflowInstancePrune(request)
+    const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
+    const result = await this.pool.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.workflows q WHERE ${this.instanceConditions("q", finished)} LIMIT $2) AS selected`, [olderThanMs, request.cap])
+    return pruneCountOf(Number(result.rows[0]?.n), request.cap)
   }
   /**
    * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one statement: an instance is
@@ -239,7 +268,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const workflows = `${this.schema}.workflows`
     const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
     // A root has no parent, so its parent check finds no row and passes: no `parent_id IS NULL OR` guard, which would make the planner hash every unfinished instance.
-    const conditions = (alias: string, statuses: string) => `${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+    const conditions = (alias: string, statuses: string) => this.instanceConditions(alias, statuses)
     const prunable = (alias: string) => conditions(alias, finished)
     // One ordered, limited read per finished status: each walks `(status, updated_at)` in order and stops after `limit` rows, so a batch reads about
     // `limit` rows however large the prunable backlog is (one sort across the statuses would read all of it). The oldest `limit` of the branches are then

@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
 import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
@@ -151,6 +152,20 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   /** Idempotent; only an ended child is marked, and nothing else about the row (its revision included) changes. */
   async markChildSettled(childId:string):Promise<void>{await this.pool.query(`UPDATE ${this.t.workflows} SET settle_pending_at=NULL WHERE id=? AND settle_pending_at IS NOT NULL AND status IN ('succeeded','failed','cancelled','compensation_failed')`,[childId])}
   async listChildren(parentId:string,limit:number):Promise<readonly WorkflowInstance[]>{const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.workflows} WHERE parent_id=? ORDER BY child_key LIMIT ?`,[parentId,limit]);return rows.map(decode)}
+  /** The receipts a signal prune selects (`?` is the window): past the window by the database clock, and for consumed ones not named as a live instance's resume receipt. Shared with the dry-run count. */
+  private signalSelection(){
+    const unreferenced=(alias:string)=>` AND NOT EXISTS (SELECT 1 FROM ${this.t.workflows} w WHERE w.id=${alias}.instance_id AND w.resume_signal_id=${alias}.id)`
+    const selected=(alias:string,column:string,extra:(alias:string)=>string)=>`${alias}.${column}<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3))${extra(alias)}`
+    return {unreferenced,selected}
+  }
+  /** Dry run: how many receipts `prune` would select now (closed, plus consumed and unreferenced), at most `cap`; reads only, takes no lock. */
+  async countPrunable(request:WorkflowSignalPruneRequest&PruneCountRequest):Promise<PruneCount>{
+    const {olderThanMs}=validateWorkflowSignalPrune(request)
+    const {unreferenced,selected}=this.signalSelection()
+    const cap=Math.trunc(request.cap)
+    const [rows]=await this.pool.query<Row[]>(`SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","closed_at",()=>"")} LIMIT ${cap}) a)+(SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","consumed_at",unreferenced)} LIMIT ${cap}) b) n`,[olderThanMs,olderThanMs])
+    return pruneCountOf(Number(rows[0]?.n),request.cap)
+  }
   /**
    * Deletes settled receipts older than `olderThanMs` by the database clock: closed receipts (the instance ended), then consumed ones the instance no
    * longer names as the receipt of its current step. Two bounded statements share the limit. The candidate keys come from a derived table (MySQL cannot select
@@ -159,12 +174,26 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   async prune(request:WorkflowSignalPruneRequest):Promise<WorkflowSignalPruneResult>{
     const {olderThanMs,limit}=validateWorkflowSignalPrune(request)
     const signals=this.t.workflowSignals
-    const statement=(column:string,extra:(alias:string)=>string)=>`DELETE s FROM ${signals} s JOIN (SELECT seq FROM (SELECT q.seq FROM ${signals} q WHERE q.${column}<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3))${extra("q")} ORDER BY q.${column},q.seq LIMIT ?) picked) chosen ON chosen.seq=s.seq WHERE s.${column}<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3))${extra("s")}`
-    const unreferenced=(alias:string)=>` AND NOT EXISTS (SELECT 1 FROM ${this.t.workflows} w WHERE w.id=${alias}.instance_id AND w.resume_signal_id=${alias}.id)`
+    const {unreferenced,selected}=this.signalSelection()
+    const statement=(column:string,extra:(alias:string)=>string)=>`DELETE s FROM ${signals} s JOIN (SELECT seq FROM (SELECT q.seq FROM ${signals} q WHERE ${selected("q",column,extra)} ORDER BY q.${column},q.seq LIMIT ?) picked) chosen ON chosen.seq=s.seq WHERE ${selected("s",column,extra)}`
     const run=async(sql:string,batch:number)=>{const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(sql,[olderThanMs,batch,olderThanMs]),PRUNE_DEADLOCK_RETRIES);return result.affectedRows}
     const closed=await run(statement("closed_at",()=>""),limit)
     const consumed=closed>=limit?0:await run(statement("consumed_at",unreferenced),limit-closed)
     return {deleted:closed+consumed}
+  }
+  /** What makes an instance prunable (`?` is the window): finished, old, no child left, and a parent that is finished or gone. The prune and its dry-run count both use it. */
+  private instanceCondition():string{
+    const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
+    return `w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})))`
+  }
+  /**
+   * Dry run: how many instances `pruneInstances` would select now, at most `cap`; reads only, takes no lock. A parent whose children are in the same selection is not
+   * counted until they are gone (a real run deletes a tree from the leaves up, over several batches), so a tree's count grows run by run.
+   */
+  async countPrunableInstances(request:WorkflowInstancePruneRequest&PruneCountRequest):Promise<PruneCount>{
+    const {olderThanMs}=validateWorkflowInstancePrune(request)
+    const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.workflows} w WHERE ${this.instanceCondition()} LIMIT ${Math.trunc(request.cap)}) selected`,[olderThanMs])
+    return pruneCountOf(Number(rows[0]?.n),request.cap)
   }
   /**
    * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one transaction: an instance is
@@ -179,7 +208,7 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
       try{
         await connection.beginTransaction()
         // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished}))) ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
+        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE ${this.instanceCondition()} ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
         const ids=rows.map(row=>String(row.id))
         let deleted=0
         if(ids.length>0){

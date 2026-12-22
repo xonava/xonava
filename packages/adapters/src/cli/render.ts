@@ -1,5 +1,8 @@
 import type { AdminResult, SchemaApplyResult, SchemaStatusView } from "@xonava/core/admin"
 import type { DoctorReport } from "./doctor"
+import type { ExplainReport } from "../explain/explain"
+import type { OpenApiDiff } from "../openapi/diffOpenApi"
+import { formatOpenApiDiff } from "../openapi/diffOpenApi"
 
 type Row = Readonly<Record<string, unknown>>
 
@@ -83,9 +86,39 @@ export function renderResult(action: string, result: AdminResult, presentation?:
   }
   const record = result as unknown as Row
   if ("applied" in record) return record.applied === true ? (record.fromVersion === undefined ? "applied" : `applied (version ${cell(record.fromVersion)} -> ${cell(record.toVersion)})`) : `not applied: ${cell(record.reason)}${record.status === undefined ? "" : ` (status ${cell(record.status)})`}`
+  if ("deleted" in record && record.dryRun === true) {
+    const bounds = Object.entries(record.window as Row).map(([key, value]) => `${key}=${cell(value)}`).join(", ")
+    const wouldDelete = record.wouldDelete as number
+    const count = record.wouldDeleteCapped === true ? `${wouldDelete.toLocaleString("en-US")} or more` : wouldDelete.toLocaleString("en-US")
+    return `dry run: nothing was changed. ${cell(record.target)}: ${count} ${wouldDelete === 1 && record.wouldDeleteCapped !== true ? "row" : "rows"} would be deleted by a real run (window: ${bounds}). The count is a snapshot of the real prune's own selection; rows that change before the real run change what it deletes.`
+  }
   if ("deleted" in record) {
     const more = record.moreRemaining === true ? "; more remain, run again" : ""
     return `deleted ${cell(record.deleted)} ${cell(record.target)} in ${cell(record.batches)} batch(es), stopped by ${cell(record.stoppedBy)}${more}${record.error === undefined ? "" : `; error: ${cell(record.error)}`}`
   }
   return Object.entries(record).map(([key, value]) => (key === "children" && Array.isArray(value) ? childLines(value) : `${key}: ${cell(value)}`)).join("\n")
+}
+
+/** The text of an explain run: each statement's verdict, then each flagged table with the index that would fix it. No parameter value and no row appears. */
+export function renderExplain(report: ExplainReport): string {
+  const lines = [`xonava explain (${report.dialect}; a table is meaningful from ${report.minRows} rows)`]
+  for (const query of report.queries) {
+    const mark = { ok: "OK  ", "full-scan": "SCAN", "not-meaningful": "NOTE", refused: "SKIP", error: "FAIL" }[query.status]
+    lines.push(`  ${mark}  ${query.name}${query.shape === undefined ? "" : `: ${query.shape}`}`)
+    if (query.message !== undefined) lines.push(`        ${query.message}`)
+    for (const finding of query.findings) {
+      lines.push(`        ${finding.meaningful ? "full scan" : "not meaningful"}: ${finding.detail}`)
+      if (finding.suggestion !== undefined) {
+        lines.push(`        fix: ${finding.suggestion.statement}`)
+        for (const note of finding.suggestion.notes) lines.push(`             note: ${note}`)
+      } else if (finding.meaningful) lines.push("        fix: no filter or order on this table was found to index; if the scan is not intended, add the filter the query is missing")
+    }
+  }
+  lines.push(`${report.fullScans} full scan${report.fullScans === 1 ? "" : "s"}, ${report.notMeaningful} not meaningful, ${report.refused} refused, ${report.errors} failed`)
+  return lines.join("\n")
+}
+
+export function renderOpenApiDiff(diff: OpenApiDiff): string {
+  if (diff.changes.length === 0) return "no changes: the documents describe the same API"
+  return `${formatOpenApiDiff(diff)}\n${diff.breaking.length} breaking, ${diff.additive.length} additive`
 }

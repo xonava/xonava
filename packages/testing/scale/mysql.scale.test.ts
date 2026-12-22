@@ -15,6 +15,7 @@ import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql
 import { recordMySqlPool } from "./recorders.js"
 import { seedFairnessRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { fullScansOf, isBounded, readMySqlPlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -56,12 +57,9 @@ const dialect: SeedDialect = {
 }
 
 async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Promise<PlanVerdict> {
-  const rows = (await planner.query(`EXPLAIN ${statement.sql}`, [...statement.params]))[0] as { table: string | null; type: string | null; key: string | null; rows: number | null }[]
-  const bounded = /\blimit\b/i.test(statement.sql)
-  const fullScans = rows
-    .filter((row) => row.table !== null && big.has(row.table) && (row.type === "ALL" || (row.type === "index" && !bounded && !allowIndexWalk)))
-    .map((row) => `${row.type} scan of ${row.table}`)
-  return { fullScans, plan: rows.map((row) => `${row.table} type=${row.type} key=${row.key} rows=${row.rows}`).join("\n") }
+  const rows = (await planner.query(`EXPLAIN ${statement.sql}`, [...statement.params]))[0] as unknown as Parameters<typeof readMySqlPlan>[0]
+  const plan = readMySqlPlan(rows)
+  return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql), allowIndexWalk }).map((access) => access.label), plan: plan.text }
 }
 
 const jobStore = new DrizzleMySqlJobStore(pool, { executionHistory: "required" })

@@ -20,7 +20,7 @@ import { pgCertificationUrl } from "../integration/pg/database.js"
  * Projection pushdown on an ABAC list (docs/spec/query.md, "Projection pushdown under ABAC"): an audit-log-style table whose rows
  * carry large JSON columns (`old_value`, `new_value` ~6 KB each, `metadata` ~1 KB) and a wide `message`, read through the real CRUD
  * list handler under an ABAC bundle that masks `message` for one action. The admin table asks for the five narrow columns only.
- * "full" is today's read (every column, trimmed after); "pushdown" is `list: { abacProjection: "pushdown" }`. Same handler, same
+ * "full" is `list: { abacProjection: "full" }`, the 0.9 read (every column, trimmed after); "pushdown" is the 0.10 default. Same handler, same
  * bundle, same request, byte-identical responses (asserted before any timing). Fixed iteration counts, medians, like the gate.
  *
  * Run: FRAMEWORK_TEST_PG_URL=... FRAMEWORK_TEST_MYSQL_URL=... npm run bench:abac-pushdown -w @xonava/testing
@@ -67,7 +67,7 @@ function app(provider: PersistenceProvider, mode: "pushdown" | "full") {
     moduleKey: "bench.audit", routes: { create: false, update: false, delete: false }, cache: false, audit: false, validation: {},
     entity: descriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "actor", "action", "seq"], sortableColumns: ["id", "seq"], listDefaults: { sortColumn: "seq", sortDesc: true },
-    ...(mode === "pushdown" ? { list: { abacProjection: "pushdown" } } : {}),
+    list: { abacProjection: mode },
   } as never)
   return CRUD(definition, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: ({ moduleKey }: { moduleKey: string }) => allowAllModuleFacts({ moduleKey }), resolveAbacBundle: () => bundle() } as never,
@@ -92,7 +92,7 @@ async function define(label: string, provider: PersistenceProvider): Promise<voi
   const page = { value: 0 }
   const next = () => { page.value = (page.value % Math.min(150, Math.floor(ROWS / PAGE) - 1)) + 1; return request(page.value) }
   describe(`${label}: audit-log list, ${ROWS} rows x 2 JSON columns of ${BLOB_BYTES} bytes, page of ${PAGE}, fields=${FIELDS}`, () => {
-    test("full read (default)", { timeout: 300_000 }, async ({ bench }) => { await bench("full read", () => full.list(next()).then((response) => response.text())).run(BENCH_OPTIONS) })
+    test("full read", { timeout: 300_000 }, async ({ bench }) => { await bench("full read", () => full.list(next()).then((response) => response.text())).run(BENCH_OPTIONS) })
     test("pushdown", { timeout: 300_000 }, async ({ bench }) => { await bench("pushdown", () => pushed.list(next()).then((response) => response.text())).run(BENCH_OPTIONS) })
   })
 }

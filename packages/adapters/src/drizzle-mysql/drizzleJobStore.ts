@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from "mysql2/promise"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import {uuidv7} from "uuidv7"
@@ -49,6 +50,8 @@ const PRUNE_DEADLOCK_RETRIES=5
 // token or the row's state, so a statement or transaction rolled back by a deadlock is safe to run again.
 const LOCK_CONFLICT_RETRIES=5
 const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).join(",")
+/** The jobs a prune selects (`?` is the window): terminal, completed longer ago than the window by the database clock. The prune and its dry-run count both use it. */
+const EXPIRED_JOBS=`status IN (${TERMINAL_STATUS_LIST}) AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,UTC_TIMESTAMP(3))`
 
 export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminPort{
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
@@ -266,6 +269,12 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
       finally{connection.release()}
     }
   }
+  /** Dry run: how many jobs `prune` would select now (its own condition, `?` is the window), at most `cap`; reads only, takes no lock. */
+  async countPrunable(request:JobPruneRequest&PruneCountRequest):Promise<PruneCount>{
+    const {completedTtlMs}=validateJobPrune(request)
+    const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.jobs} WHERE ${EXPIRED_JOBS} LIMIT ${Math.trunc(request.cap)}) selected`,[completedTtlMs])
+    return pruneCountOf(Number(rows[0]?.n),request.cap)
+  }
   /**
    * Deletes up to `limit` terminal jobs whose `completed_at` is older than `completedTtlMs` by the database clock, with
    * their execution history, in one transaction. Candidates are locked with SKIP LOCKED and the condition is re-checked
@@ -273,7 +282,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
    */
   async prune(request:JobPruneRequest):Promise<JobPruneResult>{
     const {completedTtlMs,limit}=validateJobPrune(request)
-    const expired=`status IN (${TERMINAL_STATUS_LIST}) AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,UTC_TIMESTAMP(3))`
+    const expired=EXPIRED_JOBS
     let deleted=0
     for(let attempt=0;;attempt++){
       const connection=await this.pool.getConnection()

@@ -3,12 +3,12 @@ import { ConfigurationError } from "../domain/errors"
 /**
  * How the list route reads rows under an ABAC bundle (docs/spec/query.md, "Projection pushdown under ABAC").
  *
- * Field visibility is decided against the durable row, so by default a list under a bundle reads every column and trims the
- * response afterwards. `abacProjection: "pushdown"` reads only the columns the request and the visibility decision need
- * (`resolveAbacReadSet`); the response is the same bytes. Opt-in: the default, `"full"`, changes nothing.
+ * Field visibility is decided against the durable row, so a list under a bundle that names `fields` reads only the columns the request and the
+ * visibility decision need (`resolveAbacReadSet`) and trims the response afterwards; the response is the same bytes as a full read.
+ * Since 0.10 this is the default (`"pushdown"`); `abacProjection: "full"` restores the 0.9 read of every column.
  */
 export interface EntityListReadConfig {
-  /** `"pushdown"`: a request with `fields` reads only the columns it needs. Default `"full"`. */
+  /** `"pushdown"` (the default): a request with `fields` reads only the columns it needs. `"full"`: every column is read, as in 0.9. */
   readonly abacProjection?: "pushdown" | "full"
   /**
    * The columns the entity's `crud.list.projectResult` hook reads. The hook receives the rows the read produced, so a
