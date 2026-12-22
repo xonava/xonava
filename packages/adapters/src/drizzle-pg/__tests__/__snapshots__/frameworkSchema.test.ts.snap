@@ -128,6 +128,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "index jobs_list_status_idx (scope, tenant_id, status, id)",
     "index jobs_partition_head_idx (partition_key, scope, tenant_id, status) where partition_key IS NOT NULL",
     "index jobs_claim_idx (priority, run_at, id) where status = ANY (ARRAY['pending', 'retrying', 'running'])",
+    "index jobs_tenant_claim_idx (tenant_id, priority, run_at, id) where status = ANY (ARRAY['pending', 'retrying', 'running'])",
     "unique jobs_idempotency_uq (idempotency_scope, idempotency_key)",
   ],
   "leaseRecords": [

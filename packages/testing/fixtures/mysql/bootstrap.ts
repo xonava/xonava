@@ -3,7 +3,7 @@ import {dirname,join} from "node:path"
 import {fileURLToPath} from "node:url"
 import type {Pool} from "mysql2/promise"
 
-export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql","0012_quarantine_and_retention.sql","0013_idempotency_scope_width.sql","0014_workflow_children.sql","0015_indexes_and_retention.sql","0016_dispatch_indexes.sql","0017_audit_chain.sql"] as const
+export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql","0012_quarantine_and_retention.sql","0013_idempotency_scope_width.sql","0014_workflow_children.sql","0015_indexes_and_retention.sql","0016_dispatch_indexes.sql","0017_audit_chain.sql","0018_tenant_fairness.sql"] as const
 
 /** The statements of one fixture migration (`;`-separated, comment lines dropped). */
 export async function readMySqlMigrationStatements(name:(typeof MYSQL_FIXTURE_MIGRATIONS)[number]):Promise<string[]>{

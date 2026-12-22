@@ -7,6 +7,7 @@ import {ConfigurationError,FENCED_OUT,createFencingToken,fencingResource,type Fe
 import {coveringFence} from "../drizzle-shared/fencing"
 import {REQUEUEABLE_JOB_STATUSES,validateJobList,type JobAdminPort,type JobPage,type ListJobsArgs,type RequeueJobArgs} from "@xonava/core/execution"
 import {pageFromRows} from "@xonava/core/domain"
+import {claimFairly,fairClaim,fairClaimReachesTenants,FairClaimCursors,validateJobClaimFairness,type FairClaimDriver,type FairGroup} from "@xonava/core/execution"
 import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
 import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
@@ -53,8 +54,10 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
   private readonly executionHistory:"best_effort"|"required"
   private readonly deadLetterSweepLimit:number
+  /** Where each dispatcher's tenant ring stands (fair claims only). */
+  private readonly fairCursors=new FairClaimCursors()
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
-  get capabilities():JobStoreCapabilities{return {reserveStart:true,atomicTerminalHistory:this.executionHistory==="required"}}
+  get capabilities():JobStoreCapabilities{return {reserveStart:true,atomicTerminalHistory:this.executionHistory==="required",tenantFairness:true}}
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlJobStoreOptions={}){
     this.t=resolveMySqlTables(MYSQL_JOB_STORE_TABLES,options)
     const mode=options.executionHistory??"required"
@@ -72,7 +75,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   async getByCorrelationId(args:GetByCorrelationIdArgs){const auth=requester(args.requester);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND ${auth.sql} ORDER BY created_at DESC LIMIT 5`,[args.correlationId,...auth.params]);return rows.map(decode)}
   async getLatestPriorScheduleExecution(args:GetLatestPriorScheduleExecutionArgs){const auth=requester(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND run_at<? AND ${auth.sql} ORDER BY run_at DESC LIMIT 1`,[scheduleCorrelationId(args.scheduleId),args.beforeOccurrence,...auth.params])}
   async getByIdempotencyKey(args:GetByIdempotencyKeyArgs){const auth=requester(args.requester);const scope=requesterIdempotencyScope(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE idempotency_scope=? AND idempotency_key=? AND ${auth.sql}`,[scope,args.key,...auth.params])}
-  async claimDue(args:ClaimDueJobsArgs):Promise<StoredJob[]>{assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isSafeInteger(args.limit)||args.limit<=0)return [];for(let attempt=0;;attempt++){try{return await this.claimDueOnce(args)}catch(error){const code=(error as {errno?:number}).errno;if(attempt>=LOCK_CONFLICT_RETRIES||(code!==1213&&code!==1205))throw error}}}
+  async claimDue(args:ClaimDueJobsArgs):Promise<StoredJob[]>{assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isSafeInteger(args.limit)||args.limit<=0)return [];for(let attempt=0;;attempt++){try{return await (args.fairness===undefined?this.claimDueOnce(args):this.claimFairOnce(args))}catch(error){const code=(error as {errno?:number}).errno;if(attempt>=LOCK_CONFLICT_RETRIES||(code!==1213&&code!==1205))throw error}}}
   /**
    * Candidates are the heads of their partition: a partition (per scope and tenant) offers one job per batch, so a
    * busy or backlogged partition never fills LIMIT with rows that the jobs_active_partition_uq index would reject.
@@ -80,7 +83,118 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
    * job takes precedence over queued siblings as the partition head: otherwise the better-ranked queued job is the
    * head, can never take the slot, and the lapsed job is never reclaimed.
    */
-  private async claimDueOnce(args:ClaimDueJobsArgs):Promise<StoredJob[]>{const auth=requester(args.requester);const needAuthority=args.requireAuthority===true;const connection=await this.pool.getConnection();try{await connection.beginTransaction();const deferredHistory=await this.deadLetterExhaustedLeases(connection,auth);const now=args.now??new Date();const [rows]=await connection.query<Row[]>(`SELECT j.* FROM ${this.t.jobs} j WHERE ${auth.sql}${needAuthority?" AND j.authority IS NOT NULL":""} AND j.claimable=1 AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM ${this.t.jobs} sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM ${this.t.jobs} ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id${needAuthority?" AND ahead.authority IS NOT NULL":""} AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED`,[...auth.params,now,now,args.limit]);const claimedIds:string[]=[];for(const row of rows){const token=uuidv7();try{const [changed]=await connection.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<UTC_TIMESTAMP(3))`,[args.workerId,token,args.leaseDurationMs,row.id]);if(changed.affectedRows===1)claimedIds.push(row.id)}catch(error){if((error as {errno?:number}).errno!==1062)throw error}}const claimed:StoredJob[]=[];if(claimedIds.length>0){const [fresh]=await connection.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE id IN (?)`,[claimedIds]);const byId=new Map(fresh.map(row=>[String(row.id),row]));for(const id of claimedIds){const row=byId.get(String(id));if(row)claimed.push(decode(row))}}await connection.commit();for(const history of deferredHistory)await this.bestEffortHistory(history);return claimed}catch(error){await connection.rollback();throw error}finally{connection.release()}}
+  private async claimDueOnce(args:ClaimDueJobsArgs):Promise<StoredJob[]>{
+    const auth=requester(args.requester)
+    const connection=await this.pool.getConnection()
+    try{
+      await connection.beginTransaction()
+      const deferredHistory=await this.deadLetterExhaustedLeases(connection,auth)
+      const claimed=await this.takeEligible(connection,args,this.eligible(auth,args.requireAuthority===true,args.now??new Date()),args.limit)
+      await connection.commit()
+      for(const history of deferredHistory)await this.bestEffortHistory(history)
+      return claimed
+    }catch(error){await connection.rollback();throw error}
+    finally{connection.release()}
+  }
+  /** The conditions of a claim over `jobs j`, shared by the plain and the fair claim: scope, authority, due, a free partition and the head of it. */
+  private eligible(auth:{sql:string;params:unknown[]},needAuthority:boolean,now:Date):{where:string;params:unknown[]}{
+    return {where:`${auth.sql}${needAuthority?" AND j.authority IS NOT NULL":""} AND j.claimable=1 AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM ${this.t.jobs} sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM ${this.t.jobs} ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id${needAuthority?" AND ahead.authority IS NOT NULL":""} AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id))))))`,params:[...auth.params,now,now]}
+  }
+  /** Locks up to `limit` eligible jobs in claim order (skipping locked ones) and reserves them, inside the caller's transaction. */
+  private async takeEligible(connection:PoolConnection,args:ClaimDueJobsArgs,eligible:{where:string;params:unknown[]},limit:number):Promise<StoredJob[]>{
+    const [rows]=await connection.query<Row[]>(`SELECT j.* FROM ${this.t.jobs} j WHERE ${eligible.where} ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED`,[...eligible.params,limit])
+    const claimedIds:string[]=[]
+    for(const row of rows){
+      const token=uuidv7()
+      try{
+        const [changed]=await connection.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<UTC_TIMESTAMP(3))`,[args.workerId,token,args.leaseDurationMs,row.id])
+        if(changed.affectedRows===1)claimedIds.push(String(row.id))
+      }catch(error){if((error as {errno?:number}).errno!==1062)throw error}
+    }
+    if(claimedIds.length===0)return []
+    const [fresh]=await connection.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE id IN (?)`,[claimedIds])
+    const byId=new Map(fresh.map(row=>[String(row.id),row]))
+    const claimed:StoredJob[]=[]
+    for(const id of claimedIds){const row=byId.get(id);if(row)claimed.push(decode(row))}
+    return claimed
+  }
+  /**
+   * The fair claim (opt-in): the slots are shared across the tenants that have due work (`fairClaim`), each tenant's share taken by the plain claim's own
+   * statements narrowed to that tenant, all in one transaction. With `maxRunningPerTenant` the tenants picked are first locked by name (a try-lock, so
+   * dispatchers never wait for each other; a tenant another one holds is being served) and only then does the transaction begin, so its snapshot
+   * holds every claim committed under those locks. The locks are released after the commit.
+   */
+  private async claimFairOnce(args:ClaimDueJobsArgs):Promise<StoredJob[]>{
+    const fairness=validateJobClaimFairness(args.fairness)
+    const cap=fairness.maxRunningPerTenant
+    const needAuthority=args.requireAuthority===true
+    const now=args.now??new Date()
+    const auth=fairClaimReachesTenants(args.requester)?{sql:"scope IN ('system','tenant')",params:[] as unknown[]}:requester(args.requester)
+    const eligible=this.eligible(auth,needAuthority,now)
+    const connection=await this.pool.getConnection()
+    const locked:string[]=[]
+    const lockName="CONCAT('xj:',LEFT(SHA2(CONCAT(DATABASE(),'\\n',?),256),60))"
+    let deferredHistory:HistoryRow[]=[]
+    const begin=async()=>{await connection.beginTransaction();deferredHistory=await this.deadLetterExhaustedLeases(connection,auth)}
+    /** Slots a tenant may still take under the limit, counted once under its lock and reduced by what this claim takes. */
+    const room=new Map<string,number>()
+    const groupWhere=(group:FairGroup)=>group===null?{where:`${eligible.where} AND j.tenant_id IS NULL`,params:eligible.params}:{where:`${eligible.where} AND j.tenant_id=?`,params:[...eligible.params,group]}
+    const driver:FairClaimDriver={
+      nextGroup:async(after,through)=>{
+        // The jobs that have no tenant come first in the ring.
+        if(after===undefined){const none=groupWhere(null);const [rows]=await connection.query<Row[]>(`SELECT 1 FROM ${this.t.jobs} j WHERE ${none.where} LIMIT 1`,none.params);if(rows.length>0)return null}
+        if(through===null)return undefined
+        let where=`${eligible.where} AND j.tenant_id IS NOT NULL`
+        const params=[...eligible.params]
+        if(typeof after==="string"){where+=" AND j.tenant_id>?";params.push(after)}
+        if(typeof through==="string"){where+=" AND j.tenant_id<=?";params.push(through)}
+        // One index seek (claimable, tenant, priority, run_at, id): the first tenant past `after`, however many due jobs the tenants before it have.
+        const [rows]=await connection.query<Row[]>(`SELECT j.tenant_id FROM ${this.t.jobs} j WHERE ${where} ORDER BY j.tenant_id LIMIT 1`,params)
+        return rows[0]?String(rows[0].tenant_id):undefined
+      },
+      claimGroup:async(group,quota)=>{
+        const take=group!==null&&cap!==undefined?Math.min(quota,room.get(group)??0):quota
+        if(take<=0)return []
+        const claimed=await this.takeEligible(connection,args,groupWhere(group),take)
+        if(group!==null&&cap!==undefined)room.set(group,(room.get(group)??0)-claimed.length)
+        return claimed
+      },
+      ...(cap===undefined?{}:{prepare:async(groups:readonly FairGroup[])=>{
+        const usable:FairGroup[]=[]
+        for(const group of groups){
+          if(group===null){usable.push(group);continue}
+          const [rows]=await connection.query<Row[]>(`SELECT GET_LOCK(${lockName},0) AS locked`,[group])
+          if(Number(rows[0]?.locked)!==1)continue
+          locked.push(group)
+          usable.push(group)
+        }
+        await begin()
+        const free:FairGroup[]=[]
+        for(const group of usable){
+          if(group===null){free.push(group);continue}
+          const [rows]=await connection.query<Row[]>(`SELECT COUNT(*) AS n FROM ${this.t.jobs} WHERE scope='tenant' AND tenant_id=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(3)`,[group])
+          const left=cap-Number(rows[0]?.n??0)
+          room.set(group,left)
+          if(left>0)free.push(group)
+        }
+        return free
+      }}),
+    }
+    try{
+      const claimed=await claimFairly(this.fairCursors,args,async(options)=>{
+        if(cap===undefined)await begin()
+        const result=await fairClaim(driver,options)
+        await connection.commit()
+        return result
+      })
+      for(const history of deferredHistory)await this.bestEffortHistory(history)
+      return claimed
+    }catch(error){await connection.rollback();throw error}
+    finally{
+      try{for(const group of locked)await connection.query(`SELECT RELEASE_LOCK(${lockName})`,[group])}
+      finally{connection.release()}
+    }
+  }
   /**
    * A running job whose lease expired on its final attempt can never be reclaimed; move it to dead_letter (DB clock)
    * so it stops holding its partition. Required history: the dead-letter UPDATE and its job_executions row commit with the

@@ -22,6 +22,7 @@ import type {
   JobTransitionResult,
 } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
+import { claimFairly, fairClaim, fairClaimReachesTenants, FairClaimCursors, validateJobClaimFairness, type FairClaimDriver } from "@xonava/core/execution"
 import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobPage, type ListJobsArgs, type RequeueJobArgs } from "@xonava/core/execution"
 import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
@@ -66,6 +67,11 @@ function parseMetadata(raw: unknown): Record<string, unknown> | null {
 /** Sanitized execution-history failure: a framework error code only, never provider text (SQL, table or column names). */
 function historyFailure(error: unknown): string {
   return `Execution history persistence failed (${normalizeDrizzleError(error, "d1").code})`
+}
+
+/** The order a claim hands its jobs back in: the claim order of the queue. */
+function byClaimOrder(left: StoredJob, right: StoredJob): number {
+  return left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
 }
 
 /** Most exhausted expired leases dead-lettered by one claimDue call; the rest wait for the next call. */
@@ -168,9 +174,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required" (one D1 batch). */
   get capabilities(): JobStoreCapabilities {
-    return { reserveStart: true, atomicTerminalHistory: this.executionHistory === "required" }
+    return { reserveStart: true, atomicTerminalHistory: this.executionHistory === "required", tenantFairness: true }
   }
 
+  /** Where each dispatcher's tenant ring stands (fair claims only). */
+  private readonly fairCursors = new FairClaimCursors()
   private readonly jobsTable: AnySQLiteTable
   private readonly executionsTable: AnySQLiteTable
   private readonly executionHistory: "best_effort" | "required"
@@ -328,36 +336,19 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     assertDurableIdentifier(args.workerId, "workerId", 100)
     // A non-positive or non-integral limit claims nothing (SQLite would treat LIMIT -1 or NULL as unbounded).
     if (!Number.isSafeInteger(args.limit) || args.limit <= 0) return []
+    if (args.fairness !== undefined) return this.claimFairDue(args)
     const now = args.now ?? new Date()
     const leaseExpiresAt = d1EpochMillisecondsAfter(args.leaseDurationMs)
     const j = this.jobs
     const needAuthority = args.requireAuthority === true
     if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
-     // SQLite uses a partial index only when a top-level term of the WHERE spells the index predicate, so the open-status
-     // test is stated once more here, in the same literal form as `jobs_claim_idx`; it is implied by the arms below.
-     const claimable = sql`${j.status!} IN ('pending', 'retrying', 'running')`
-     const due = and(claimable, or(
-       and(inArray(this.jobs.status!, ["pending", "retrying"]), lte(this.jobs.nextAttemptAt ?? this.jobs.runAt!, now), lt(this.jobs.attempts!, this.jobs.maxAttempts!)),
-        and(eq(this.jobs.status!, "running"), lt(this.jobs.attempts!, this.jobs.maxAttempts!), lt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds())),
-      ), ...(needAuthority ? [isNotNull(j.authority!)] : []))
-     const requesterScope = this.requesterFilters(args.requester)
-     const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
+    const requesterScope = this.requesterFilters(args.requester)
+    const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
     await this.deadLetterExhaustedLeases(scope, now)
-    // queue-overlap serialization: at most one job of the same partition (within the same scope and tenant) may be
-    // running at a time. The NOT EXISTS is evaluated inside the claim UPDATE, so it atomically fences two workers
-    // racing to claim the same partition.
-    // A job with no partition key has no siblings (NULL never equals), so both partition checks are skipped for it instead of probing per row.
-    const noRunningSibling = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()}))`
-    const dueNow = d1DriverValue(j.nextAttemptAt ?? j.runAt!, now)
-    const dueFor = (alias: string) => sql`${needAuthority ? sql`${this.aliased(alias, j.authority!)} IS NOT NULL AND ` : sql``}((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${dueNow})
-      OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < ${d1CurrentEpochMilliseconds()}))`
-    // Only the head of each partition is a candidate, so a busy partition can neither fill the LIMIT (starving jobs
-    // of other partitions behind it) nor have two of its jobs selected in one batch.
-    const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
-      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
-    const eligible = and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead)
+    const { due, noRunningSibling, eligibleIn } = this.claimParts(needAuthority, now, scope)
+    const eligible = eligibleIn(undefined)
     const order = sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.runAt!)}, ${asc(this.jobs.id!)}`
-    const inOrder = (rows: StoredJob[]) => rows.sort((left, right) => left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+    const inOrder = (rows: StoredJob[]) => rows.sort(byClaimOrder)
     const reserve = (claimToken: unknown) => ({ status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken, startedAt: null, nextAttemptAt: null })
     if (typeof this.db.updateReturning === "function") {
       // One statement, one round trip however many rows it claims: the candidate ids (partition heads only, in claim order,
@@ -386,6 +377,84 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       or(...tokenReadback), eq(this.jobs.leaseOwner!, args.workerId),
     )).limit(claimedIds.length)
     return claimed.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
+  }
+
+  /**
+   * The conditions of a claim, shared by the plain and the fair claim: what is due, that a job has no running partition sibling, and that it is the
+   * head of its partition. `eligibleIn(group)` is all of them with the requester's scope and, for a fair claim, one fairness group.
+   */
+  private claimParts(needAuthority: boolean, now: Date, scope: SQL | undefined) {
+    const j = this.jobs
+    // SQLite uses a partial index only when a top-level term of the WHERE spells the index predicate, so the open-status
+    // test is stated once more here, in the same literal form as `jobs_claim_idx`; it is implied by the arms below.
+    const claimable = sql`${j.status!} IN ('pending', 'retrying', 'running')`
+    const due = and(claimable, or(
+      and(inArray(this.jobs.status!, ["pending", "retrying"]), lte(this.jobs.nextAttemptAt ?? this.jobs.runAt!, now), lt(this.jobs.attempts!, this.jobs.maxAttempts!)),
+      and(eq(this.jobs.status!, "running"), lt(this.jobs.attempts!, this.jobs.maxAttempts!), lt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds())),
+    ), ...(needAuthority ? [isNotNull(j.authority!)] : []))
+    // queue-overlap serialization: at most one job of the same partition (within the same scope and tenant) may be
+    // running at a time. The NOT EXISTS is evaluated inside the claim UPDATE, so it atomically fences two workers
+    // racing to claim the same partition.
+    // A job with no partition key has no siblings (NULL never equals), so both partition checks are skipped for it instead of probing per row.
+    const noRunningSibling = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()}))`
+    const dueNow = d1DriverValue(j.nextAttemptAt ?? j.runAt!, now)
+    const dueFor = (alias: string) => sql`${needAuthority ? sql`${this.aliased(alias, j.authority!)} IS NOT NULL AND ` : sql``}((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${dueNow})
+      OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < ${d1CurrentEpochMilliseconds()}))`
+    // Only the head of each partition is a candidate, so a busy partition can neither fill the LIMIT (starving jobs
+    // of other partitions behind it) nor have two of its jobs selected in one batch.
+    const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
+      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
+    const eligibleIn = (group: SQL | undefined) => and(due, ...(scope ? [scope] : []), ...(group ? [group] : []), noRunningSibling, isPartitionHead)
+    return { due, noRunningSibling, eligibleIn }
+  }
+
+  /**
+   * The fair claim (opt-in): the slots are shared across the tenants that have due work (`fairClaim`), each tenant's share claimed by the plain claim's own
+   * statement narrowed to that tenant, so order, partition heads, authority and leases are exactly the plain claim's. `maxRunningPerTenant` is counted inside
+   * that same UPDATE (the LIMIT of its candidates is the share or the room left under the limit, whichever is smaller), and a D1 statement is atomic, so two
+   * dispatchers never lift a tenant over it.
+   */
+  private async claimFairDue(args: ClaimDueJobsArgs): Promise<StoredJob[]> {
+    const fairness = validateJobClaimFairness(args.fairness)
+    if (typeof this.db.updateReturning !== "function") {
+      throw new ConfigurationError("A fair claim needs a session with updateReturning (createD1Session provides it), so that one statement claims a tenant's share and counts its limit. Fix: build the job store over a D1 session from the adapter.")
+    }
+    const j = this.jobs
+    const now = args.now ?? new Date()
+    const needAuthority = args.requireAuthority === true
+    if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
+    const cap = fairness.maxRunningPerTenant
+    const scope = fairClaimReachesTenants(args.requester) ? inArray(j.scope!, ["system", "tenant"]) : and(...this.requesterFilters(args.requester))
+    await this.deadLetterExhaustedLeases(scope, now)
+    const { due, noRunningSibling, eligibleIn } = this.claimParts(needAuthority, now, scope)
+    const leaseExpiresAt = d1EpochMillisecondsAfter(args.leaseDurationMs)
+    const order = sql`${asc(j.priority!)}, ${asc(j.runAt!)}, ${asc(j.id!)}`
+    const driver: FairClaimDriver = {
+      nextGroup: async (after, through) => {
+        const base = eligibleIn(undefined)
+        // The jobs that have no tenant come first in the ring.
+        if (after === undefined) {
+          const none = await this.db.select({ id: j.id! }).from(this.jobsTable).where(and(base, isNull(j.tenantId!))).limit(1)
+          if (none.length > 0) return null
+        }
+        if (through === null) return undefined
+        const lower = typeof after === "string" ? [gt(j.tenantId!, after)] : []
+        const upper = typeof through === "string" ? [lte(j.tenantId!, through)] : []
+        // One index seek (tenant, priority, run_at, id): the first tenant past `after`, however many due jobs the tenants before it have.
+        const rows = await this.db.select({ tenantId: j.tenantId! }).from(this.jobsTable).where(and(base, isNotNull(j.tenantId!), ...lower, ...upper)).orderBy(asc(j.tenantId!)).limit(1).offset(0) as { tenantId: string }[]
+        return rows[0]?.tenantId
+      },
+      claimGroup: async (group, quota) => {
+        // SQLite reads a LIMIT that is a scalar expression; max(0, ...) keeps a negative room from meaning "no limit".
+        const take = cap === undefined || group === null ? sql`${quota}`
+          : sql`max(0, min(${quota}, ${cap} - (SELECT count(*) FROM ${this.jobsTable} running WHERE ${this.aliased("running", j.scope!)} = 'tenant' AND ${this.aliased("running", j.tenantId!)} = ${group} AND ${this.aliased("running", j.status!)} = 'running' AND ${this.aliased("running", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()})))`
+        const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligibleIn(this.tenantFilter(group))} ORDER BY ${order} LIMIT ${take}`
+        const rows = await this.db.updateReturning!(this.jobsTable, { status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: sql`lower(hex(randomblob(16)))`, startedAt: null, nextAttemptAt: null },
+          and(sql`${j.id!} IN (${candidates})`, due, ...(scope ? [scope] : []), noRunningSibling))
+        return rows.map((row) => toStoredJob(row as Record<string, unknown>)).sort(byClaimOrder)
+      },
+    }
+    return claimFairly(this.fairCursors, args, (options) => fairClaim(driver, options))
   }
 
   /**

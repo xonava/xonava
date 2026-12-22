@@ -11,6 +11,7 @@ import { applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
 import { defineLifecycleDifferential, defineLifecycleRegressions, printCoverage, type JobStoreDifferentialDriver, type RawJobRow } from "../shared/jobStoreDifferential.js"
 import { defineJobFencing } from "../shared/fencingContracts.js"
+import { defineJobFairness } from "../shared/jobFairness.js"
 
 /** The storm runs this UPDATE concurrently with claims; InnoDB may pick it as a deadlock victim, so it is repeated like the store's writes. */
 async function retryDeadlock<T>(run: () => Promise<T>): Promise<T> {
@@ -78,6 +79,7 @@ describe("MySQL job store differential", () => {
   })
 
   defineJobFencing("mysql", driverFor("best_effort"))
+  defineJobFairness("mysql", driverFor("best_effort"))
   defineLifecycleRegressions(driverFor("required"))
   defineLifecycleDifferential(driverFor("required"))
   defineLifecycleDifferential(driverFor("best_effort"))
