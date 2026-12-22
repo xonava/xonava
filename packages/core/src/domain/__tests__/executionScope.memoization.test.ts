@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { CanonicalJsonError } from "../../serialization/canonicalJson"
 import { encodeExecutionScopeId, executionScopesEqual, type ExecutionScope } from "../executionScope"
 
@@ -80,5 +80,37 @@ describe("execution scope ids are reused only for a scope that validates to the 
     expect(encodeExecutionScopeId(a)).not.toBe(encodeExecutionScopeId(b))
     expect(executionScopesEqual(a, b)).toBe(false)
     expect(() => encodeExecutionScopeId(Object.freeze({ kind: "tenant", platformKey: "p" }) as unknown as ExecutionScope)).toThrow(CanonicalJsonError)
+  })
+})
+
+describe("the encoding of an already validated scope is done once", () => {
+  /** Each uncached encoding builds its bytes with a TextEncoder; a reused id does not. */
+  const encodings = <T>(run: () => T): { result: T; count: number } => {
+    const spy = vi.spyOn(TextEncoder.prototype, "encode")
+    try { const result = run(); return { result, count: spy.mock.calls.length } } finally { spy.mockRestore() }
+  }
+
+  it("encodes a scope once however often it is asked, for a frozen scope and for a fresh copy of it each time", () => {
+    const scope = { kind: "tenant", tenantId: "once-tenant" } as const
+    const first = encodings(() => encodeExecutionScopeId(scope))
+    expect(first.count).toBeGreaterThan(0)
+    const again = encodings(() => [encodeExecutionScopeId(scope), encodeExecutionScopeId(Object.freeze({ ...scope })), encodeExecutionScopeId({ ...scope }), executionScopesEqual(scope, { ...scope })])
+    expect(again.count).toBe(0)
+    expect(again.result.slice(0, 3)).toEqual([first.result, first.result, first.result])
+  })
+
+  it("forgets its ids once it holds 1024 of them, and encodes the earlier scopes again", async () => {
+    // A module of its own, so that the scopes the other tests remembered do not count towards the bound.
+    vi.resetModules()
+    const { encodeExecutionScopeId: encode } = await import("../executionScope")
+    const scopeOf = (index: number): ExecutionScope => ({ kind: "tenant", tenantId: `t-${index}` })
+    const one = encodings(() => encode(scopeOf(-1))).count
+    for (let index = 0; index < 1023; index += 1) encode(scopeOf(index))
+    // 1024 scopes are remembered now (a smaller bound, or clearing early, would encode some of them again).
+    expect(encodings(() => { for (let index = -1; index < 1023; index += 1) encode(scopeOf(index)) }).count).toBe(0)
+    // One more scope reaches the bound: the set is emptied, so scope 0 is encoded again (and then remembered).
+    encode(scopeOf(5000))
+    expect(encodings(() => encode(scopeOf(0))).count).toBe(one)
+    expect(encodings(() => encode(scopeOf(0))).count).toBe(0)
   })
 })

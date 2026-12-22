@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { bindAbacSecurityDigest } from "../abacBundleIntegrity"
 import type { NormalizedAbacPolicy } from "../abacTypes"
 import { FIELD_READ_DEFAULT_KEY, resolveFieldReadOverrides, selectFieldReadPolicies, type FieldReadOverride } from "../fieldAccess"
@@ -144,5 +144,47 @@ describe("field-read resolution of a verified bundle agrees with the 0.9 resolut
       const record = { id: "1", [`f${shape}`]: 1 }
       expect(resolveFieldReadOverrides({ policies: bundle.policies as NormalizedAbacPolicy[], moduleKey: MODULE, record })).toEqual(legacy(bundle.policies as NormalizedAbacPolicy[], MODULE, record))
     }
+  })
+})
+
+describe("a verified bundle's field-read decisions are computed once per distinct outcome", () => {
+  /** Resolving a decision reads each applying policy's read map with Object.entries; a reused decision does not. */
+  const resolutions = (run: () => void): number => {
+    const spy = vi.spyOn(Object, "entries")
+    try { run(); return spy.mock.calls.length } finally { spy.mockRestore() }
+  }
+  const policy = (read: Record<string, "allow" | "mask" | "omit">, priority: number, when: PredicateNode = Predicate.alwaysTrue()): NormalizedAbacPolicy =>
+    ({ source: { policyId: `p${priority}`, scopeType: "tenant_default" }, moduleKey: MODULE, effect: "allow", priority, payload: { actions: ["read"], capabilities: [], conditions, fieldAccess: { read } }, compiledConditions: when })
+
+  it("reuses the decision of rows with the same applying policies, and computes it again for rows that differ", async () => {
+    const bundle = await bundleOf([policy({ secret: "mask" }, 1), policy({ body: "omit" }, 2, Predicate.eq("status", "open"))])
+    const policies = bundle.policies as NormalizedAbacPolicy[]
+    const open = { id: "1", status: "open", secret: "a", body: "b" }
+    const closed = { id: "2", status: "closed", secret: "a", body: "b" }
+    expect(resolutions(() => resolveFieldReadOverrides({ policies, moduleKey: MODULE, record: open }))).toBeGreaterThan(0)
+    expect(resolutions(() => { for (let n = 0; n < 5; n += 1) resolveFieldReadOverrides({ policies, moduleKey: MODULE, record: { ...open, id: `o${n}` } }) })).toBe(0)
+    expect(resolutions(() => resolveFieldReadOverrides({ policies, moduleKey: MODULE, record: closed }))).toBeGreaterThan(0)
+    expect(resolutions(() => resolveFieldReadOverrides({ policies, moduleKey: MODULE, record: { ...closed, id: "3" } }))).toBe(0)
+  })
+
+  it("keys the decision by the row's fields only when an allowlist applies", async () => {
+    const withAllowlist = await bundleOf([policy({ id: "allow" }, 1)])
+    const noAllowlist = await bundleOf([policy({ secret: "mask" }, 1, Predicate.eq("status", "open"))])
+    const resolve = (bundle: Awaited<ReturnType<typeof bundleOf>>, record: Record<string, unknown>) => resolveFieldReadOverrides({ policies: bundle.policies as NormalizedAbacPolicy[], moduleKey: MODULE, record })
+    resolve(withAllowlist, { id: "1", a: 1 })
+    expect(resolutions(() => resolve(withAllowlist, { id: "2", a: 2 }))).toBe(0)
+    expect(resolutions(() => resolve(withAllowlist, { id: "3", b: 3 }))).toBeGreaterThan(0)
+    // A row that does not match the (non-allow-listing) policy decides identically whatever fields it has.
+    resolve(noAllowlist, { id: "1", status: "closed", a: 1 })
+    expect(resolutions(() => { resolve(noAllowlist, { id: "2", status: "closed", b: 2 }); resolve(noAllowlist, { id: "3", status: "closed" }) })).toBe(0)
+  })
+
+  it("stops remembering new decisions at 256 and never serves a wrong one", async () => {
+    const bundle = await bundleOf([policy({ id: "allow" }, 1)])
+    const resolve = (record: Record<string, unknown>) => resolveFieldReadOverrides({ policies: bundle.policies as NormalizedAbacPolicy[], moduleKey: MODULE, record })
+    for (let shape = 0; shape < 256; shape += 1) resolve({ id: "1", [`f${shape}`]: 1 })
+    expect(resolutions(() => { for (let shape = 0; shape < 256; shape += 1) resolve({ id: "1", [`f${shape}`]: 1 }) })).toBe(0)
+    resolve({ id: "1", extra: 1 })
+    expect(resolutions(() => resolve({ id: "1", extra: 1 }))).toBeGreaterThan(0)
   })
 })
