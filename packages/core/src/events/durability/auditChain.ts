@@ -15,6 +15,8 @@ import type { AuditRecord } from "./audit"
 export const AUDIT_CHAIN_VERSION = 1
 /** The previous-link value of the first link of a scope. */
 export const AUDIT_CHAIN_GENESIS = "genesis"
+/** The scope under which the activation record is stored in the marker table and anchored. It cannot collide with a chain scope (`g`, `t:<tenant>`). */
+export const AUDIT_ACTIVATION_SCOPE = "@activation"
 /** Fields whose content may be erased without breaking the chain; each is covered by a salted keyed digest, not by its content. */
 export const AUDIT_ERASABLE_FIELDS = ["actorId", "resourceId", "oldValue", "newValue", "metadata"] as const
 export type AuditErasableField = (typeof AUDIT_ERASABLE_FIELDS)[number]
@@ -24,6 +26,7 @@ export const AUDIT_ERASED_TEXT = "[erased]"
 const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/
 const MIN_KEY_BYTES = 32
 const HEX64 = /^[0-9a-f]{64}$/
+const MAX_UNSEALED_FINDINGS = 100
 const textEncoder = new TextEncoder()
 
 // ---------------------------------------------------------------------------------------------------------------- keys
@@ -165,23 +168,28 @@ function computeErasureMac(key: Uint8Array, keyId: string, erasure: { id: string
 // ----------------------------------------------------------------------------------------------------------------- seal
 
 export interface AuditSealer {
+  /** Seals a record that already sits in the table (activation adopts the records written before protection). Same seal as `seal`, computed from the stored row. */
+  sealRow(row: AuditChainRow): Promise<AuditSeal>
   /** Seals one record. Pure apart from key resolution and the random salt; it never reads the database, so it adds no contention. */
   seal(record: AuditRecord): Promise<AuditSeal>
 }
 
 export function createAuditSealer(keyring: AuditKeyring, options: { readonly randomBytes?: (length: number) => Uint8Array } = {}): AuditSealer {
   const random = options.randomBytes ?? ((length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length)))
+  const sealValues = async (facts: SealFacts, row: Record<AuditErasableField, unknown>): Promise<AuditSeal> => {
+    const keyId = keyring.activeKeyId
+    const key = await keyring.key(keyId)
+    if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
+    const salt = () => Array.from(random(16), (byte) => byte.toString(16).padStart(2, "0")).join("")
+    const fieldDigests = Object.fromEntries(AUDIT_ERASABLE_FIELDS.map((field) => { const s = salt(); return [field, Object.freeze({ d: auditFieldDigest(key, keyId, s, field, row[field]), s })] })) as Record<AuditErasableField, AuditFieldDigest>
+    return Object.freeze({ seal: computeAuditSeal(key, keyId, facts, fieldDigests), sealKid: keyId, fieldDigests: Object.freeze(fieldDigests), chainScope: auditChainScope(facts.tenantId) })
+  }
   return Object.freeze({
     async seal(record: AuditRecord): Promise<AuditSeal> {
-      const keyId = keyring.activeKeyId
-      const key = await keyring.key(keyId)
-      if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
-      const salt = () => Array.from(random(16), (byte) => byte.toString(16).padStart(2, "0")).join("")
       const row = { actorId: record.actor.id, resourceId: record.resourceId, oldValue: record.oldValue, newValue: record.newValue, metadata: record.metadata ?? null }
-      const fieldDigests = Object.fromEntries(AUDIT_ERASABLE_FIELDS.map((field) => { const s = salt(); return [field, Object.freeze({ d: auditFieldDigest(key, keyId, s, field, row[field]), s })] })) as Record<AuditErasableField, AuditFieldDigest>
-      const facts: SealFacts = { id: record.id, createdAtMs: record.occurredAt.getTime(), tenantId: record.tenantId, action: record.action, resourceType: record.resourceType, actorType: record.actor.kind }
-      return Object.freeze({ seal: computeAuditSeal(key, keyId, facts, fieldDigests), sealKid: keyId, fieldDigests: Object.freeze(fieldDigests), chainScope: auditChainScope(record.tenantId) })
+      return sealValues({ id: record.id, createdAtMs: record.occurredAt.getTime(), tenantId: record.tenantId, action: record.action, resourceType: record.resourceType, actorType: record.actor.kind }, row)
     },
+    async sealRow(row: AuditChainRow): Promise<AuditSeal> { return sealValues(row, row) },
   })
 }
 
@@ -211,6 +219,9 @@ export type AuditFindingKind =
   | "tail-truncated" // an anchor is ahead of the table: the newest records were deleted
   | "anchor-mismatch" // an anchor disagrees with the link at its sequence number
   | "anchor-invalid" // an anchor fails its keyed hash
+  | "unsealed-record" // activation exists and a record without a seal is in the table: it was inserted after activation
+  | "activation-invalid" // the activation record fails its keyed hash
+  | "activation-removed" // an anchor published after activation shows the activation record was removed or replaced
   | "unknown-key" // a record names a key id this keyring does not have; it could not be checked
 
 export interface AuditFinding {
@@ -253,6 +264,10 @@ export interface AuditChainReader {
   markers(scope: string): Promise<readonly AuditPruneMarker[]>
   /** Records without a seal and without a link: written before protection was enabled, or by a sink that was not configured. */
   unprotected(): Promise<{ readonly count: number; readonly newestAtMs: number | null }>
+  /** The signed activation record, when protection was activated. */
+  activation(): Promise<AuditPruneMarker | undefined>
+  /** Records without a seal and without a link, ascending by id after `afterId`, at most `limit`. */
+  unsealed(afterId: string | null, limit: number): Promise<readonly AuditChainRow[]>
 }
 
 export interface AuditScopeReport {
@@ -276,6 +291,10 @@ export interface AuditVerification {
   readonly erased: number
   /** Whether anchors were supplied: without one, deleting the newest records is not detected. */
   readonly anchored: boolean
+  /** Whether an activation record exists. When false, protection was never activated (or its record was removed, which only an anchor exposes) and unsealed records are only counted. */
+  readonly activated: boolean
+  /** Unsealed records found after activation; each is a finding (the first 100 are listed). */
+  readonly unsealed: number
 }
 
 export interface AuditVerifyOptions {
@@ -351,7 +370,9 @@ export async function verifyAuditChain(reader: AuditChainReader, keyring: AuditK
   const reports: AuditScopeReport[] = []
   let erased = 0
   const anchorsByScope = new Map<string, AuditCheckpoint>()
+  const activationAnchors: AuditCheckpoint[] = []
   for (const anchor of options.anchors ?? []) {
+    if (anchor.scope === AUDIT_ACTIVATION_SCOPE) { if (await verifyAuditCheckpoint(keyring, anchor)) activationAnchors.push(anchor); else findings.push({ kind: "anchor-invalid", scope: anchor.scope, seq: anchor.seq, detail: "The activation anchor fails its keyed hash; the anchor store may have been altered." }); continue }
     if (!(await verifyAuditCheckpoint(keyring, anchor))) { findings.push({ kind: "anchor-invalid", scope: anchor.scope, seq: anchor.seq, detail: `The anchor for scope ${anchor.scope} at sequence ${anchor.seq} fails its keyed hash; the anchor store may have been altered.` }); continue }
     const best = anchorsByScope.get(anchor.scope)
     if (!best || anchor.seq > best.seq) anchorsByScope.set(anchor.scope, anchor)
@@ -407,6 +428,24 @@ export async function verifyAuditChain(reader: AuditChainReader, keyring: AuditK
     }
     reports.push({ scope, linked, headSeq, headMac, prunedThroughSeq: floorSeq })
   }
+  const activation = await reader.activation()
+  if (activation && !(await verifyAuditPruneMarker(activation, keyring))) findings.push({ kind: "activation-invalid", scope: AUDIT_ACTIVATION_SCOPE, detail: "The activation record fails its keyed hash." })
+  for (const anchor of activationAnchors) {
+    if (!activation || activation.mac !== anchor.mac) findings.push({ kind: "activation-removed", scope: AUDIT_ACTIVATION_SCOPE, detail: activation ? "The activation record differs from the one an anchor published." : "An anchor published after activation shows the activation record was removed." })
+  }
+  let unsealed = 0
+  if (activation) {
+    for (let afterUnsealed: string | null = null; ;) {
+      options.signal?.throwIfAborted()
+      const rows: readonly AuditChainRow[] = await reader.unsealed(afterUnsealed, pageSize)
+      for (const row of rows) {
+        unsealed += 1
+        if (unsealed <= MAX_UNSEALED_FINDINGS) findings.push({ kind: "unsealed-record", scope: row.chainScope ?? auditChainScope(row.tenantId), recordId: row.id, detail: `Record ${row.id} has no seal but protection was activated: it was inserted after activation, whatever its timestamp says.` })
+      }
+      if (rows.length < pageSize) break
+      afterUnsealed = rows[rows.length - 1]!.id
+    }
+  }
   let pendingCount = 0
   let oldest: number | null = null
   let afterId: string | null = null
@@ -423,9 +462,9 @@ export async function verifyAuditChain(reader: AuditChainReader, keyring: AuditK
     if (rows.length < pageSize) break
     afterId = rows[rows.length - 1]!.id
   }
-  const unprotected = await reader.unprotected()
+  const unprotected = activation ? { count: 0 } : await reader.unprotected()
   const tampered = findings.some((finding) => finding.kind !== "unknown-key")
-  return Object.freeze({ status: tampered ? "tampered" : findings.length > 0 ? "unverifiable" : "verified", findings: Object.freeze(findings), scopes: Object.freeze(reports), unprotected: unprotected.count, pending: Object.freeze({ count: pendingCount, oldestAtMs: oldest }), erased, anchored: anchorsByScope.size > 0 } as AuditVerification)
+  return Object.freeze({ status: tampered ? "tampered" : findings.length > 0 ? "unverifiable" : "verified", findings: Object.freeze(findings), scopes: Object.freeze(reports), unprotected: unprotected.count, pending: Object.freeze({ count: pendingCount, oldestAtMs: oldest }), erased, anchored: anchorsByScope.size > 0 || activationAnchors.length > 0, activated: activation !== undefined, unsealed } as AuditVerification)
 }
 
 // -------------------------------------------------------------------------------------------------------------- chainer
@@ -583,6 +622,12 @@ export async function publishAuditCheckpoints(reader: AuditChainReader, keyring:
     await sink.publish(checkpoint)
     published.push(checkpoint)
   }
+  const activation = await reader.activation()
+  if (activation) {
+    const checkpoint = await signAuditCheckpoint(keyring, { scope: AUDIT_ACTIVATION_SCOPE, seq: activation.throughSeq, mac: activation.mac, at: now() })
+    await sink.publish(checkpoint)
+    published.push(checkpoint)
+  }
   return published
 }
 
@@ -610,12 +655,20 @@ export async function* exportAuditChain(reader: AuditChainReader, keyring: Audit
   if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
   const pageSize = options.pageSize ?? 500
   let prev = AUDIT_CHAIN_GENESIS
-  const counts = { records: 0, pending: 0, markers: 0 }
+  const counts = { records: 0, pending: 0, markers: 0, unsealed: 0 }
   const line = (body: Record<string, unknown>): string => {
     prev = mac(key, "export", [keyId, prev, body])
     return `${JSON.stringify({ ...body, lineMac: prev, lineKid: keyId })}\n`
   }
   yield line({ type: "header", version: AUDIT_CHAIN_VERSION, exportedAt: (options.now ?? Date.now)() })
+  const activation = await reader.activation()
+  if (activation) yield line({ type: "activation", ...activation })
+  for (let afterId: string | null = null; activation;) {
+    const rows: readonly AuditChainRow[] = await reader.unsealed(afterId, pageSize)
+    for (const row of rows) { counts.unsealed += 1; yield line({ type: "unsealed", id: row.id, createdAtMs: row.createdAtMs, tenantId: row.tenantId }) }
+    if (rows.length < pageSize) break
+    afterId = rows[rows.length - 1]!.id
+  }
   for (const scope of await reader.scopes()) {
     for (const marker of await reader.markers(scope)) { counts.markers += 1; yield line({ type: "marker", ...marker }) }
     let after = 0
@@ -636,14 +689,16 @@ export async function* exportAuditChain(reader: AuditChainReader, keyring: Audit
 }
 
 /** Reads an export back as a reader, after checking every line's keyed hash and the trailer. Throws on the first broken line. */
-export async function readAuditExport(text: string, keyring: AuditKeyring): Promise<{ reader: AuditChainReader; counts: { records: number; pending: number; markers: number } }> {
+export async function readAuditExport(text: string, keyring: AuditKeyring): Promise<{ reader: AuditChainReader; counts: { records: number; pending: number; markers: number; unsealed: number } }> {
   const lines = text.split("\n").filter((entry) => entry.trim() !== "")
   let prev = AUDIT_CHAIN_GENESIS
   const linked = new Map<string, AuditChainRow[]>()
   const markers = new Map<string, AuditPruneMarker[]>()
   const pending: AuditChainRow[] = []
-  const counts = { records: 0, pending: 0, markers: 0 }
-  let trailer: { records?: unknown; pending?: unknown; markers?: unknown } | undefined
+  const counts = { records: 0, pending: 0, markers: 0, unsealed: 0 }
+  const unsealed: AuditChainRow[] = []
+  let activation: AuditPruneMarker | undefined
+  let trailer: { records?: unknown; pending?: unknown; markers?: unknown; unsealed?: unknown } | undefined
   for (const [index, entry] of lines.entries()) {
     if (trailer) throw new ConfigurationError(`Audit export line ${index + 1} follows the trailer. Fix: export again; a valid export ends at its trailer.`)
     const parsed = JSON.parse(entry) as Record<string, unknown>
@@ -655,16 +710,20 @@ export async function readAuditExport(text: string, keyring: AuditKeyring): Prom
     if (body.type === "record") { const row = body.row as AuditChainRow; counts.records += 1; const scope = row.chainScope ?? auditChainScope(row.tenantId); linked.set(scope, [...(linked.get(scope) ?? []), row]) }
     else if (body.type === "pending") { counts.pending += 1; pending.push(body.row as AuditChainRow) }
     else if (body.type === "marker") { counts.markers += 1; const { type: _type, ...marker } = body; markers.set(marker.scope as string, [...(markers.get(marker.scope as string) ?? []), marker as unknown as AuditPruneMarker]) }
+    else if (body.type === "activation") { const { type: _type, ...marker } = body; activation = marker as unknown as AuditPruneMarker }
+    else if (body.type === "unsealed") { counts.unsealed += 1; unsealed.push({ id: body.id as string, createdAtMs: body.createdAtMs as number, tenantId: (body.tenantId as string | null) ?? null } as AuditChainRow) }
     else if (body.type === "trailer") trailer = body
   }
   if (!trailer) throw new ConfigurationError("The audit export has no trailer: it was cut off. Fix: export again and check that the write finished.")
-  if (trailer.records !== counts.records || trailer.pending !== counts.pending || trailer.markers !== counts.markers) throw new ConfigurationError("The audit export trailer disagrees with its lines. Fix: export again; do not edit the file.")
+  if (trailer.records !== counts.records || trailer.pending !== counts.pending || trailer.markers !== counts.markers || trailer.unsealed !== counts.unsealed) throw new ConfigurationError("The audit export trailer disagrees with its lines. Fix: export again; do not edit the file.")
   const reader: AuditChainReader = {
     scopes: async () => [...new Set([...linked.keys(), ...markers.keys()])],
     linked: async (scope, afterSeq, limit) => (linked.get(scope) ?? []).filter((row) => row.chainSeq! > afterSeq).sort((a, b) => a.chainSeq! - b.chainSeq!).slice(0, limit),
     pending: async (afterId, limit) => pending.filter((row) => afterId === null || row.id > afterId).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit),
     markers: async (scope) => markers.get(scope) ?? [],
     unprotected: async () => ({ count: 0, newestAtMs: null }),
+    activation: async () => activation,
+    unsealed: async (afterId, limit) => unsealed.filter((row) => afterId === null || row.id > afterId).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit),
   }
   return { reader, counts }
 }
@@ -673,4 +732,44 @@ export async function readAuditExport(text: string, keyring: AuditKeyring): Prom
 export async function verifyAuditExport(text: string, keyring: AuditKeyring, options: AuditVerifyOptions = {}): Promise<AuditVerification> {
   const { reader } = await readAuditExport(text, keyring)
   return verifyAuditChain(reader, keyring, options)
+}
+
+// ------------------------------------------------------------------------------------------------------------ activation
+
+export interface AuditActivationStore {
+  activation(): Promise<AuditPruneMarker | undefined>
+  /** Records without a seal and without a link, the first `limit` by id. Adopted records leave this set. */
+  unsealed(afterId: string | null, limit: number): Promise<readonly AuditChainRow[]>
+  /** Writes each record's seal where it still has none; resolves with how many it wrote. */
+  adopt(seals: readonly { readonly id: string; readonly seal: AuditSeal }[]): Promise<number>
+  /** Stores the activation record; a second one for the same scope is ignored. */
+  writeActivation(marker: AuditPruneMarker): Promise<void>
+}
+
+/**
+ * Turns protection on, once. Every record already in the table is adopted: it gets a seal like a new record and joins its scope's
+ * chain at the next link run, so it is protected from then on. Then the signed activation record is written. From that point a
+ * record without a seal is a finding, whatever its timestamp, and the activation record is anchored with the checkpoints so its
+ * removal is exposed. Run it once every writer has the sealer: a record an unsealed writer inserts afterwards is a finding.
+ */
+export async function activateAuditChain(store: AuditActivationStore, keyring: AuditKeyring, options: { readonly pageSize?: number; readonly now?: () => number } = {}): Promise<{ readonly adopted: number; readonly at: number }> {
+  const pageSize = options.pageSize ?? 100
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new ConfigurationError("Audit activation pageSize must be a positive integer.")
+  if (await store.activation()) throw new ConfigurationError("Audit protection is already activated. Fix: use the verify command; activation is written once.")
+  const keyId = keyring.activeKeyId
+  const key = await keyring.key(keyId)
+  if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
+  const sealer = createAuditSealer(keyring)
+  let adopted = 0
+  for (;;) {
+    const rows = await store.unsealed(null, pageSize)
+    if (rows.length === 0) break
+    const written = await store.adopt(await Promise.all(rows.map(async (row) => ({ id: row.id, seal: await sealer.sealRow(row) }))))
+    if (written === 0) throw new ConfigurationError("Audit activation made no progress: records could not be sealed. Fix: check that the audit table accepts updates and that no other process is writing unsealed records.")
+    adopted += written
+  }
+  const at = (options.now ?? Date.now)()
+  const throughMac = mac(key, "activation", [keyId, at])
+  await store.writeActivation({ scope: AUDIT_ACTIVATION_SCOPE, throughSeq: 0, throughMac, at, kid: keyId, mac: computePruneMarkerMac(key, keyId, { scope: AUDIT_ACTIVATION_SCOPE, throughSeq: 0, throughMac, at }) })
+  return Object.freeze({ adopted, at })
 }

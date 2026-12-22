@@ -413,7 +413,7 @@ describe("signed export", () => {
     await expect(verifyAuditExport(join([...lines, lines[1]!]), keyring)).rejects.toThrow(/follows the trailer|keyed hash/)
     await expect(verifyAuditExport(join(lines.slice(1)), keyring)).rejects.toThrow()
     await expect(verifyAuditExport(join(lines), keyringOf({ k1: KEY_TWO }, "k1"))).rejects.toThrow(/keyed hash/)
-    expect((await readAuditExport(join(lines), keyring)).counts).toEqual({ records: 4, pending: 0, markers: 0 })
+    expect((await readAuditExport(join(lines), keyring)).counts).toEqual({ records: 4, pending: 0, markers: 0, unsealed: 0 })
   })
 
   it("never contains a key", async () => {

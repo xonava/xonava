@@ -1,5 +1,5 @@
 import type { Table } from "drizzle-orm"
-import { chainAuditRecords, exportAuditChain, publishAuditCheckpoints, verifyAuditChain, type AuditAnchorSink, type AuditChainerOptions, type AuditChainResult, type AuditCheckpoint, type AuditKeyring, type AuditVerification, type AuditVerifyOptions } from "@xonava/core/events"
+import { activateAuditChain, chainAuditRecords, exportAuditChain, publishAuditCheckpoints, verifyAuditChain, type AuditAnchorSink, type AuditChainerOptions, type AuditChainResult, type AuditCheckpoint, type AuditKeyring, type AuditVerification, type AuditVerifyOptions } from "@xonava/core/events"
 import { classifyPersistenceFailure } from "./errors"
 import { createDrizzleAuditChainStore, type DrizzleAuditChainDialect, type DrizzleAuditChainStore } from "./auditChainStore"
 
@@ -14,6 +14,11 @@ export interface DrizzleAuditChain {
   verify(options?: AuditVerifyOptions): Promise<AuditVerification>
   /** Publishes a signed checkpoint of every chain's newest link to storage the table's writers cannot edit. */
   publishCheckpoints(sink: AuditAnchorSink): Promise<readonly AuditCheckpoint[]>
+  /**
+   * Turns protection on once: seals every record already in the table (they join the chain at the next `link`) and writes the signed
+   * activation record. After it, a record without a seal is a finding. Run it when every writer has the sealer.
+   */
+  activate(options?: { readonly pageSize?: number }): Promise<{ readonly adopted: number; readonly at: number }>
   /** A signed export, as JSON lines. */
   export(): AsyncGenerator<string>
 }
@@ -25,6 +30,7 @@ export function createDrizzleAuditChain(args: { readonly dialect: DrizzleAuditCh
     link: (options?: AuditChainerOptions) => chainAuditRecords(store, keyring, options),
     verify: (options?: AuditVerifyOptions) => verifyAuditChain(store, keyring, options),
     publishCheckpoints: (sink: AuditAnchorSink) => publishAuditCheckpoints(store, keyring, sink),
+    activate: (options?: { readonly pageSize?: number }) => activateAuditChain(store, keyring, options ?? {}),
     export: () => exportAuditChain(store, keyring),
   })
 }

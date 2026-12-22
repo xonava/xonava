@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, getTableColumns, gt, isNotNull, isNull, lte, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
+import { and, asc, desc, eq, getTableColumns, gt, isNotNull, ne, isNull, lte, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
 import { ConfigurationError } from "@xonava/core/domain"
-import type { AuditChainLink, AuditChainPruneStore, AuditChainReader, AuditChainRow, AuditChainWriter, AuditPruneMarker } from "@xonava/core/events"
+import { AUDIT_ACTIVATION_SCOPE, type AuditActivationStore, type AuditSeal, type AuditChainLink, type AuditChainPruneStore, type AuditChainReader, type AuditChainRow, type AuditChainWriter, type AuditPruneMarker } from "@xonava/core/events"
 
 /** The builder surface the three Drizzle dialects share. The store never writes dialect SQL itself except through `DrizzleAuditChainDialect`. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -53,7 +53,7 @@ export interface DrizzleAuditChainStoreOptions {
   readonly deleteExpiredWhere: (extra: SQL, olderThanMs: number, limit: number) => Promise<number>
 }
 
-export type DrizzleAuditChainStore = AuditChainReader & AuditChainWriter & AuditChainPruneStore
+export type DrizzleAuditChainStore = AuditChainReader & AuditChainWriter & AuditChainPruneStore & AuditActivationStore
 
 /** One implementation of the chain's reads, writes and prune steps for every dialect; the dialect supplies atomicity, the clock and error codes. */
 export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOptions): DrizzleAuditChainStore {
@@ -71,7 +71,7 @@ export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOpti
 
   return {
     async scopes() {
-      const [linked, marked] = await Promise.all([distinct(t.chainScope!, table, isNotNull(t.chainScope!), 100_000), distinct(m.scope!, markers, undefined, 100_000)])
+      const [linked, marked] = await Promise.all([distinct(t.chainScope!, table, isNotNull(t.chainScope!), 100_000), distinct(m.scope!, markers, ne(m.scope!, AUDIT_ACTIVATION_SCOPE), 100_000)])
       return [...new Set([...linked, ...marked])]
     },
     async linked(scope, afterSeq, limit) {
@@ -86,6 +86,22 @@ export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOpti
     async unprotected() {
       const rows = (await db.select({ count: sql<number>`count(*)`, newest: sql<unknown>`max(${t.createdAt!})` }).from(table).where(and(isNull(t.seal!), isNull(t.chainSeq!)))) as { count: unknown; newest: unknown }[]
       return { count: Number(rows[0]?.count ?? 0), newestAtMs: rows[0]?.newest === null || rows[0]?.newest === undefined ? null : millis(rows[0].newest) }
+    },
+    async activation() {
+      const rows = (await db.select().from(markers).where(eq(m.scope!, AUDIT_ACTIVATION_SCOPE)).limit(1)) as Record<string, unknown>[]
+      return rows[0] === undefined ? undefined : toMarker(rows[0])
+    },
+    async unsealed(afterId, limit) {
+      const unsealedWhere = and(isNull(t.seal!), isNull(t.chainSeq!))!
+      const where = afterId === null ? unsealedWhere : and(unsealedWhere, gt(t.id!, afterId))
+      return ((await db.select().from(table).where(where).orderBy(asc(t.id!)).limit(limit)) as Record<string, unknown>[]).map(toRow)
+    },
+    async adopt(seals: readonly { readonly id: string; readonly seal: AuditSeal }[]) {
+      const results = await dialect.atomic((tx) => seals.map(({ id, seal }) => tx.update(table).set({ seal: seal.seal, sealKid: seal.sealKid, fieldDigests: JSON.stringify(seal.fieldDigests), chainScope: seal.chainScope }).where(and(eq(t.id!, id), isNull(t.seal!), isNull(t.chainSeq!)))))
+      return results.reduce<number>((total, result) => total + dialect.affectedRows(result), 0)
+    },
+    async writeActivation(marker: AuditPruneMarker) {
+      await dialect.atomic((tx) => [dialect.insertMarker(tx, markers, { scope: marker.scope, throughSeq: marker.throughSeq, throughMac: marker.throughMac, at: marker.at, kid: marker.kid, mac: marker.mac })])
     },
     async pendingScopes(limit) { return distinct(t.chainScope!, table, sealedPending, limit) },
     async head(scope) {

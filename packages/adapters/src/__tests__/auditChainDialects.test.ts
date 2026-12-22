@@ -102,8 +102,8 @@ describe("sealed columns", () => {
   const record = { id: "a", occurredAt: new Date(0), action: "x", resourceType: "r", resourceId: "1", actor: { id: "u", kind: "human" }, tenantId: "acme", oldValue: null, newValue: null } as never
   it("are empty without a sealer, and carry the seal, its key id, the per-field digests and the scope with one", async () => {
     expect(await sealedAuditColumns(undefined, record)).toEqual({})
-    const columns = await sealedAuditColumns({ async seal() { return { seal: "s", sealKid: "k", fieldDigests: { actorId: { d: "d", s: "x" } }, chainScope: "t:acme" } as never } }, record)
+    const columns = await sealedAuditColumns({ sealRow: async () => ({}) as never, async seal() { return { seal: "s", sealKid: "k", fieldDigests: { actorId: { d: "d", s: "x" } }, chainScope: "t:acme" } as never } }, record)
     expect(columns).toEqual({ seal: "s", sealKid: "k", fieldDigests: "{\"actorId\":{\"d\":\"d\",\"s\":\"x\"}}", chainScope: "t:acme" })
-    await expect(sealedAuditColumns({ async seal() { throw new Error("no key") } }, record)).rejects.toThrow("no key")
+    await expect(sealedAuditColumns({ async seal() { throw new Error("no key") }, sealRow() { throw new Error("no key") } }, record)).rejects.toThrow("no key")
   })
 })

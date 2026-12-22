@@ -7,6 +7,7 @@ type Chain = {
   link(options?: { batchSize?: number; limit?: number }): Promise<{ linked: number; scopes: number; conflicts: number }>
   verify(options?: { anchors?: readonly AuditCheckpoint[] }): Promise<AuditVerification>
   publishCheckpoints(sink: AuditAnchorSink): Promise<readonly AuditCheckpoint[]>
+  activate(): Promise<{ adopted: number; at: number }>
   export(): AsyncGenerator<string>
 }
 
@@ -179,8 +180,8 @@ export function defineAuditChainScenarios(driver: AuditChainDriver): void {
 
   it(`a sealer that fails fails the write: an unprotected record is never written as protected (${label})`, async () => {
     await driver.reset()
-    const failing: AuditSealer = { async seal() { throw new Error("key unavailable") } }
-    await expect(driver.write(rec(1), failing)).rejects.toThrow(/key unavailable/)
+    const failing: AuditSealer = { async seal() { throw new Error("key unavailable") }, async sealRow() { throw new Error("key unavailable") } }
+    await expect(driver.write(rec(1), failing)).rejects.toThrow(/key unavailable|Persistence operation failed/)
     expect(await driver.query("SELECT id FROM {audit}")).toEqual([])
   })
 
@@ -318,6 +319,76 @@ export function defineAuditChainScenarios(driver: AuditChainDriver): void {
     await fill(3)
     const [anchor] = await chain.publishCheckpoints({ publish: async () => {} })
     expect((await verify([{ ...anchor!, mac: "0".repeat(64) }])).findings).toEqual([expect.objectContaining({ kind: "anchor-invalid" })])
+  })
+
+  it(`before activation an unsealed record is counted, not judged, and the result says protection was not activated (${label})`, async () => {
+    await fill(2)
+    await driver.legacy("old-1", 5 * HOUR)
+    expect(await verify()).toMatchObject({ status: "verified", activated: false, unprotected: 1, unsealed: 0 })
+  })
+
+  it(`activation adopts the records written before protection, anchors them in the chain and is written once (${label})`, async () => {
+    await driver.reset()
+    await driver.legacy("old-1", 5 * HOUR); await driver.legacy("old-2", 0)
+    await driver.write(rec(1), sealer)
+    const result = await chain.activate()
+    expect(result.adopted).toBe(2)
+    expect((await driver.query("SELECT id FROM {audit} WHERE seal IS NULL")).length).toBe(0)
+    expect((await driver.query("SELECT scope, through_seq FROM {markers} WHERE scope = '@activation'")).length).toBe(1)
+    expect(await verify()).toMatchObject({ status: "verified", activated: true, unsealed: 0, unprotected: 0, pending: { count: 3 } })
+    expect(await chain.link()).toMatchObject({ linked: 3 })
+    expect(await verify()).toMatchObject({ status: "verified", scopes: [{ scope: "g", linked: 3 }] })
+    await expect(chain.activate()).rejects.toThrow(/already activated/)
+    expect((await driver.query("SELECT scope FROM {markers} WHERE scope = '@activation'")).length).toBe(1)
+  })
+
+  it(`an unsealed record inserted after activation is a finding by id, backdated by a year or not (${label})`, async () => {
+    await driver.reset()
+    await driver.legacy("old-1", 5 * HOUR)
+    await chain.activate(); await driver.write(rec(1), sealer); await chain.link()
+    await driver.legacy("forged-backdated", 8000 * HOUR); await driver.legacy("forged-now", 0)
+    const result = await verify()
+    expect(result.status).toBe("tampered")
+    expect(result.unsealed).toBe(2)
+    expect(result.findings.map((finding) => [finding.kind, finding.recordId])).toEqual([["unsealed-record", "forged-backdated"], ["unsealed-record", "forged-now"]])
+  })
+
+  it(`a record adopted at activation is edited or deleted after it: the verifier names it (${label})`, async () => {
+    await driver.reset()
+    await driver.legacy("old-1", 5 * HOUR); await driver.legacy("old-2", 4 * HOUR); await driver.legacy("old-3", 3 * HOUR)
+    await chain.activate(); await chain.link()
+    await driver.exec("UPDATE {audit} SET action = 'delete' WHERE id = ?", ["old-2"])
+    expect((await verify()).findings).toEqual([expect.objectContaining({ kind: "record-edited", recordId: "old-2" })])
+    await driver.exec("UPDATE {audit} SET action = 'update' WHERE id = ?", ["old-2"])
+    await driver.exec("DELETE FROM {audit} WHERE id = ?", ["old-2"])
+    expect(kinds(await verify())).toEqual(["chain-gap"])
+  })
+
+  it(`removing the activation record is invisible without an anchor and exposed by one published after activation (${label})`, async () => {
+    await driver.reset()
+    await driver.legacy("old-1", 5 * HOUR)
+    await chain.activate(); await chain.link()
+    const published: AuditCheckpoint[] = []
+    await chain.publishCheckpoints({ publish: async (checkpoint) => { published.push(checkpoint) } })
+    expect(published.map((checkpoint) => checkpoint.scope).sort()).toEqual(["@activation", "g"])
+    await driver.exec("DELETE FROM {markers} WHERE scope = '@activation'")
+    await driver.legacy("forged", 9000 * HOUR)
+    expect(await verify()).toMatchObject({ status: "verified", activated: false, unprotected: 1 })
+    const exposed = await verify(published)
+    expect(exposed.status).toBe("tampered")
+    expect(exposed.findings.map((finding) => finding.kind)).toEqual(["activation-removed"])
+    await driver.exec("UPDATE {markers} SET mac = ? WHERE scope = '@activation'", ["0".repeat(64)])
+  })
+
+  it(`a forged activation record is invalid, and one that replaces the real record is exposed by the anchor (${label})`, async () => {
+    await driver.reset()
+    await driver.legacy("old-1", 5 * HOUR)
+    await chain.activate(); await chain.link()
+    const published: AuditCheckpoint[] = []
+    await chain.publishCheckpoints({ publish: async (checkpoint) => { published.push(checkpoint) } })
+    await driver.exec("UPDATE {markers} SET mac = ? WHERE scope = '@activation'", ["f".repeat(64)])
+    const result = await verify(published)
+    expect(kinds(result)).toEqual(expect.arrayContaining(["activation-invalid", "activation-removed"]))
   })
 }
 

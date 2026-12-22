@@ -9,10 +9,11 @@ import { EXIT, type ExitCode } from "./exitCodes"
 /** What the config module exports as `auditChain`: the handle `createDrizzle{Pg,MySql,D1}AuditChain` returns. */
 export type CliAuditChain = DrizzleAuditChain
 
-export type AuditCommandName = "link" | "verify" | "checkpoint" | "export"
+export type AuditCommandName = "activate" | "link" | "verify" | "checkpoint" | "export"
 export interface AuditCommand { readonly name: AuditCommandName; readonly anchors?: string; readonly out?: string; readonly limit?: number }
 
 export const AUDIT_COMMANDS: Readonly<Record<AuditCommandName, { readonly flags: readonly string[]; readonly summary: string }>> = {
+  activate: { flags: [], summary: "Turn audit protection on once: seal the records already in the table and write the signed activation record (run when every writer has the sealer)" },
   link: { flags: ["limit"], summary: "Link sealed audit records into their chains (read-write; safe to run from several processes)" },
   verify: { flags: ["anchors"], summary: "Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)" },
   checkpoint: { flags: ["anchors"], summary: "Append a signed checkpoint of every chain to the --anchors <file>" },
@@ -35,7 +36,7 @@ export interface AuditRun { readonly exitCode: ExitCode; readonly payload: Reado
 
 function describe(result: AuditVerification): string {
   const lines = [`audit chain: ${result.status}`, ...result.scopes.map((scope) => `  scope ${scope.scope}: ${scope.linked} linked, head ${scope.headSeq}${scope.prunedThroughSeq > 0 ? `, pruned through ${scope.prunedThroughSeq}` : ""}`)]
-  lines.push(`  unprotected (no chain, not tampering): ${result.unprotected}`, `  sealed, not linked yet (a deletion here is not detected): ${result.pending.count}`, `  personal fields erased with a receipt: ${result.erased}`)
+  lines.push(result.activated ? `  protection activated: ${result.unsealed} record(s) without a seal` : "  protection was never activated (or its record was removed; only an anchor exposes that): records without a seal are counted, not judged. Fix: run audit activate.", `  unprotected (no chain, not tampering): ${result.unprotected}`, `  sealed, not linked yet (a deletion here is not detected): ${result.pending.count}`, `  personal fields erased with a receipt: ${result.erased}`)
   if (!result.anchored) lines.push("  no anchor given: deleting the newest records would not be detected. Fix: publish checkpoints (audit checkpoint) and pass them with --anchors.")
   for (const finding of result.findings) lines.push(`  ${finding.kind}: ${finding.detail}`)
   return lines.join("\n")
@@ -44,6 +45,10 @@ function describe(result: AuditVerification): string {
 export async function runAuditCommand(command: AuditCommand, chain: CliAuditChain | undefined, write: (text: string) => void): Promise<AuditRun> {
   if (chain === undefined) throw new ConfigurationError("The config module exports no `auditChain`, so there is no audit chain to act on. Fix: export the handle createDrizzlePgAuditChain, createDrizzleMySqlAuditChain or createDrizzleD1AuditChain returns, as a named export `auditChain`.")
   switch (command.name) {
+    case "activate": {
+      const result = await chain.activate()
+      return { exitCode: EXIT.ok, payload: { ...result }, text: `activated audit protection: ${result.adopted} existing record(s) sealed; run audit link, then publish checkpoints (audit checkpoint) so the activation is anchored` }
+    }
     case "link": {
       const result = await chain.link(command.limit === undefined ? {} : { limit: command.limit })
       return { exitCode: EXIT.ok, payload: { ...result }, text: `linked ${result.linked} record(s) in ${result.scopes} scope(s); ${result.conflicts} lost race(s) retried` }

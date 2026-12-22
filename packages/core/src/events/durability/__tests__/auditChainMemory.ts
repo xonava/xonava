@@ -1,4 +1,4 @@
-import { createAuditKeyring, createAuditSealer, auditChainScope, type AuditChainLink, type AuditChainPruneStore, type AuditChainReader, type AuditChainRow, type AuditChainWriter, type AuditKeyring, type AuditPruneMarker, type AuditRecord } from "../../index"
+import { createAuditKeyring, createAuditSealer, auditChainScope, type AuditActivationStore, type AuditSeal, type AuditChainLink, type AuditChainPruneStore, type AuditChainReader, type AuditChainRow, type AuditChainWriter, type AuditKeyring, type AuditPruneMarker, type AuditRecord } from "../../index"
 import type { SecretProvider, SecretValue } from "../../../secrets/secrets"
 import { secretReference } from "../../../secrets/secrets"
 
@@ -19,8 +19,9 @@ export function record(index: number, tenantId: string | null = null): AuditReco
 }
 
 /** An in-memory audit table with the same reader, writer and prune ports the SQL stores implement. Rows are public so a test can tamper with them. */
-export class MemoryAuditTable implements AuditChainReader, AuditChainWriter, AuditChainPruneStore {
+export class MemoryAuditTable implements AuditChainReader, AuditChainWriter, AuditChainPruneStore, AuditActivationStore {
   rows: AuditChainRow[] = []
+  activationRow: AuditPruneMarker | undefined
   markerRows: AuditPruneMarker[] = []
   constructor(private readonly clock: () => number = () => 1_800_000_000_000) {}
   async insert(keyring: AuditKeyring, rec: AuditRecord): Promise<void> {
@@ -37,6 +38,17 @@ export class MemoryAuditTable implements AuditChainReader, AuditChainWriter, Aud
   async linked(scope: string, afterSeq: number, limit: number) { return this.linkedOf(scope).filter((row) => row.chainSeq! > afterSeq).slice(0, limit) }
   async pending(afterId: string | null, limit: number) { return this.rows.filter((row) => row.seal !== null && row.chainSeq === null && (afterId === null || row.id > afterId)).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit) }
   async markers(scope: string) { return this.markerRows.filter((marker) => marker.scope === scope) }
+  async activation() { return this.activationRow }
+  async unsealed(afterId: string | null, limit: number) { return this.rows.filter((row) => row.seal === null && row.chainSeq === null && (afterId === null || row.id > afterId)).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit) }
+  async adopt(seals: readonly { id: string; seal: AuditSeal }[]) {
+    let written = 0
+    for (const { id, seal } of seals) {
+      const row = this.rows.find((candidate) => candidate.id === id)
+      if (row && row.seal === null && row.chainSeq === null) { this.edit(id, { seal: seal.seal, sealKid: seal.sealKid, fieldDigests: seal.fieldDigests, chainScope: seal.chainScope }); written += 1 }
+    }
+    return written
+  }
+  async writeActivation(marker: AuditPruneMarker) { this.activationRow ??= marker }
   async unprotected() { const rows = this.rows.filter((row) => row.seal === null && row.chainSeq === null); return { count: rows.length, newestAtMs: null } }
   async pendingScopes() { return [...new Set(this.rows.filter((row) => row.seal !== null && row.chainSeq === null).map((row) => row.chainScope!))] }
   async head(scope: string) {

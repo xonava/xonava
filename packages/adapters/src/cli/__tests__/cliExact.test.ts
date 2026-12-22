@@ -49,6 +49,7 @@ describe("usage text", () => {
         outbox prune-table           Delete delivered rows of the outbox table [confirm]
         migrate status               List the framework's schema migrations and which are applied
         migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]
+        audit activate               Turn audit protection on once: seal the records already in the table and write the signed activation record (run when every writer has the sealer)
         audit link                   Link sealed audit records into their chains (read-write; safe to run from several processes)
         audit verify                 Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)
         audit checkpoint             Append a signed checkpoint of every chain to the --anchors <file>

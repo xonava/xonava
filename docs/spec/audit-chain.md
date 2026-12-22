@@ -12,6 +12,14 @@ Closes the audit part of TM18b and residual risk R2 in [security.md](security.md
 
 Formula: every MAC is `HMAC-SHA-256(key, canonicalJson(["xonava.audit.<label>.v1", ...parts]))`. A link is `["link", kid, scope, seq, id, seal, prev]`; the first `prev` is `"genesis"`.
 
+## Activation
+
+`audit activate` (or `activateAuditChain`) turns protection on, once. It **adopts** every record already in the table: each gets a seal like a new record and joins its scope's chain at the next `audit link`. Then it writes a signed activation record into the marker table (scope `@activation`; it can never be a chain scope) and `audit checkpoint` publishes it as an anchor next to the chain heads. From then on a record **without a seal is a finding**, whatever its timestamp, because no legacy set is left: adoption removed it. Nothing depends on dates, and nothing grows with the table in memory (adoption and the check page through the table). Later pruning is the ordinary chain prune, because adopted records are chained.
+
+Before activation nothing is judged: unsealed records are counted as `unprotected` and the result says `activated: false`.
+
+**When to activate.** Every writer must run with the sealer first. During a rolling deploy, an old instance that still writes without a sealer after activation produces `unsealed-record` findings (the first 100 are listed, all are counted). So: deploy the sealer everywhere, wait until the old instances are gone, run `audit activate`, run `audit link`, then `audit checkpoint`. Activating earlier is safe for the records but loud.
+
 ## Keys
 
 Keys come through the secrets contract: `createAuditKeyring(provider, { activeKeyId, keys: { kid: SecretReference } })`. Key ids match `[A-Za-z0-9._-]{1,64}`; keys are at least 32 bytes. Each record stores the id of the key that sealed or linked it. **Rotation**: add a key id, move `activeKeyId`; old records verify with the old key, which must stay configured. A record whose key id is not configured is reported as `unknown-key` and the result is `unverifiable`, not `tampered`. A key is never logged, exported, serialised (`toJSON` shows ids only) or stored in the database.
@@ -23,18 +31,24 @@ Keys come through the secrets contract: `createAuditKeyring(provider, { activeKe
 | Edit of a sealed field, or of the seal, link or scope columns | yes | `record-edited`, `link-invalid` |
 | Deletion of a linked record in the middle of a chain | yes | `chain-gap` |
 | Reordering (swapping sequence numbers or timestamps) | yes | `link-invalid`, `chain-break` |
-| Insertion of a forged record | yes | `link-invalid` (linked); `forged-pending` (unlinked: its seal does not verify) |
+| Insertion of a forged **sealed** record | yes | `link-invalid` (linked); `forged-pending` (unlinked: its seal does not verify) |
+| Insertion of an **unsealed** record after activation | yes | `unsealed-record` |
+| The same, with `created_at` backdated to look like legacy data | yes | `unsealed-record` (time is never consulted) |
+| Removal or replacement of the activation record | **only with an anchor** published after activation | `activation-removed`; a record whose hash fails is `activation-invalid`. Without an anchor the result says `activated: false` ("protection was never activated") and unsealed records are only counted |
+| Unsealed insertion **before** activation | no | adopted at activation: the operator vouches for the table's state at that moment |
+| Edit or deletion of a record that existed at activation | yes | adopted records are sealed and chained like new ones: `record-edited`, `chain-gap` |
 | Stripping the seal and chain of a linked record | yes | `seal-stripped` |
 | Truncation of the newest records | **only with an anchor** published after them | `tail-truncated`, `anchor-mismatch` |
 | Forged or edited anchor | yes | `anchor-invalid` |
 | Forged prune marker | yes | `marker-invalid` |
-| Deletion or stripping of a record that is sealed but **not yet linked** | **no** | see the window below |
+| Deletion of a record that is sealed but **not yet linked** | **no** | see the window below |
+| Stripping the seal of such a record | yes after activation (`unsealed-record`), no before | see the window below |
 | Records written before the feature was enabled, or without a sealer | not applicable | counted as `unprotected`, never as tampered |
 | An attacker who holds the key | **no** | can rewrite chain, seals and markers consistently |
 
 Without an anchor the result says `anchored: false` and tail truncation is not detected. With an anchor, an attacker holding the key can still rewrite everything *after* the last anchor they cannot reach; anything anchored earlier stays checkable. Signatures are symmetric HMACs: whoever can verify can also forge. There is no third-party public verification.
 
-**The unprotected window.** A record is protected by its seal from the moment it commits and by the chain from the moment the chainer links it. Between commit and linking, an attacker without the key cannot forge or edit it (the seal fails) but can delete it, or strip its seal so it looks like a legacy record. Run `audit link` at an interval no longer than the window you accept; the chainer holds no lock the writers see.
+**The unprotected window.** A record is protected by its seal from the moment it commits and by the chain from the moment the chainer links it. Between commit and linking, an attacker without the key cannot forge or edit it (the seal fails) but can delete it. Stripping its seal is detected after activation (the record is then unsealed: `unsealed-record`), but not before. Between activation and the first checkpoint that includes the activation anchor, removing the activation record is also not detected. Run `audit link` at an interval no longer than the window you accept; the chainer holds no lock the writers see.
 
 ## Retention and prune
 
@@ -52,4 +66,4 @@ Sequential writes through the real sink and provider, 40 records, per record: Po
 
 - HMAC only; no public-key signatures.
 - Tail truncation and key theft are only bounded by anchors published earlier.
-- The pg and MySQL semantic-batch providers hand the sealer to the same sink class; only D1's provider batch is exercised through the provider in the integration suites.
+- All three providers are exercised through their semantic batch in the integration suites.

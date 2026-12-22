@@ -6,12 +6,13 @@ import { runCli, parseCommandLine, UsageError, EXIT } from ".."
 import { decodeAuditCheckpoints, type AuditVerification } from "@xonava/core/events"
 import type { CliAuditChain } from "../auditChain"
 
-const verified: AuditVerification = { status: "verified", findings: [], scopes: [{ scope: "g", linked: 3, headSeq: 3, headMac: "a".repeat(64), prunedThroughSeq: 1 }], unprotected: 2, pending: { count: 1, oldestAtMs: 5 }, erased: 0, anchored: false }
+const verified: AuditVerification = { status: "verified", findings: [], scopes: [{ scope: "g", linked: 3, headSeq: 3, headMac: "a".repeat(64), prunedThroughSeq: 1 }], unprotected: 2, pending: { count: 1, oldestAtMs: 5 }, erased: 0, anchored: false, activated: false, unsealed: 0 }
 const checkpoint = { scope: "g", seq: 3, mac: "a".repeat(64), at: 1, kid: "k1", sig: "b".repeat(64) }
 
 function fakeChain(over: Partial<CliAuditChain> = {}): CliAuditChain & { calls: unknown[] } {
   const calls: unknown[] = []
   return Object.assign({
+    async activate() { calls.push(["activate"]); return { adopted: 5, at: 1 } },
     async link(options?: unknown) { calls.push(["link", options]); return { linked: 4, scopes: 2, conflicts: 1 } },
     async verify(options?: unknown) { calls.push(["verify", options]); return verified },
     async publishCheckpoints(sink: { publish(c: typeof checkpoint): Promise<void> }) { calls.push(["checkpoint"]); await sink.publish(checkpoint); return [checkpoint] },
@@ -48,6 +49,16 @@ describe("xonava audit", () => {
     expect(run.code).toBe(EXIT.failure)
     expect(run.out).toContain("chain-gap: Sequence 2 of scope g is missing.")
     expect((await exec(["audit", "verify", "--config", "c.mjs"], fakeChain({ async verify() { return { ...verified, status: "unverifiable" } } }))).code).toBe(EXIT.configuration)
+  })
+
+  it("activates once and says what to do next; verify tells when protection was never activated", async () => {
+    const chain = fakeChain()
+    const result = await exec(["audit", "activate", "--config", "c.mjs"], chain)
+    expect(result).toMatchObject({ code: EXIT.ok })
+    expect(result.out).toContain("5 existing record(s) sealed")
+    expect(chain.calls).toEqual([["activate"]])
+    expect((await exec(["audit", "verify", "--config", "c.mjs"], chain)).out).toContain("protection was never activated")
+    expect((await exec(["audit", "verify", "--config", "c.mjs"], fakeChain({ verify: async () => ({ ...verified, activated: true, unsealed: 2 }) }))).out).toContain("protection activated: 2 record(s) without a seal")
   })
 
   it("passes the anchors file to the verifier and appends checkpoints to it", async () => {
