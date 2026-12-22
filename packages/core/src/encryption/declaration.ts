@@ -22,14 +22,15 @@ const DECLARATION_KEYS = new Set(["blindIndex", "acceptPlaintext"])
 const INDEX_KEYS = new Set(["field", "unique"])
 const IDENTITY_TYPES = new Set(["uuid", "string"])
 
-function refuse(entity: EncryptionEntity, message: string): never {
-  throw new ConfigurationError(`Entity "${entity.name}" ${message}`)
+/** `message` states what was refused and why; every caller ends it with its own Fix. */
+function refuse(entity: EncryptionEntity, message: string, fix: string): never {
+  throw new ConfigurationError(`Entity "${entity.name}" has an invalid encryption declaration: ${message}. Fix: change the declaration: ${fix}.`)
 }
 
 function record(entity: EncryptionEntity, value: unknown, keys: ReadonlySet<string>, what: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) refuse(entity, `${what} is not an object. Fix: declare encrypted: true, or an object with blindIndex and acceptPlaintext.`)
+  if (typeof value !== "object" || value === null || Array.isArray(value)) refuse(entity, `${what} is not an object`, `declare encrypted: true, or an object with blindIndex and acceptPlaintext`)
   const unknown = Object.keys(value).find((key) => !keys.has(key))
-  if (unknown !== undefined) refuse(entity, `${what} has the unknown key "${unknown}". Fix: remove it.`)
+  if (unknown !== undefined) refuse(entity, `${what} has the unknown key "${unknown}"`, `remove it`)
   return value as Record<string, unknown>
 }
 
@@ -39,7 +40,7 @@ function assertFilterAvoids(entity: EncryptionEntity, node: PredicateNode, prote
     case "not": return assertFilterAvoids(entity, node.filter, protectedFields)
     case "and":
     case "or": node.filters.forEach((child) => assertFilterAvoids(entity, child, protectedFields)); return
-    case "condition": if (protectedFields.has(node.field)) refuse(entity, `activeRowFilter compares the encrypted or blind-index field "${node.field}". Fix: filter active rows on another field.`)
+    case "condition": if (protectedFields.has(node.field)) refuse(entity, `activeRowFilter compares the encrypted or blind-index field "${node.field}"`, `filter active rows on another field`)
   }
 }
 
@@ -54,17 +55,17 @@ function build(entity: EncryptionEntity): ReadonlyMap<string, EncryptedFieldBind
     const declared = descriptor.encrypted as unknown
     if (declared === undefined) continue
     const options = declared === true ? {} : record(entity, declared, DECLARATION_KEYS, `field "${field}" encrypted setting`)
-    if (descriptor.type !== "string" && descriptor.type !== "custom") refuse(entity, `field "${field}" of type "${descriptor.type}" cannot be encrypted, because the column must hold the text envelope. Fix: use a string field, or a custom field with a durable codec, over a text column.`)
+    if (descriptor.type !== "string" && descriptor.type !== "custom") refuse(entity, `field "${field}" of type "${descriptor.type}" cannot be encrypted, because the column must hold the text envelope`, `use a string field, or a custom field with a durable codec, over a text column`)
     const role = roleOf(field)
-    if (role !== undefined) refuse(entity, `${role} field "${field}" cannot be encrypted, because the framework compares it. Fix: remove encrypted from "${field}".`)
-    if (options.acceptPlaintext !== undefined && typeof options.acceptPlaintext !== "boolean") refuse(entity, `field "${field}" acceptPlaintext is not a boolean. Fix: set it to true or remove it.`)
+    if (role !== undefined) refuse(entity, `${role} field "${field}" cannot be encrypted, because the framework compares it`, `remove encrypted from "${field}"`)
+    if (options.acceptPlaintext !== undefined && typeof options.acceptPlaintext !== "boolean") refuse(entity, `field "${field}" acceptPlaintext is not a boolean`, `set it to true or remove it`)
     let index: EncryptedFieldBinding["index"]
     if (options.blindIndex !== undefined) {
       const declaredIndex = record(entity, options.blindIndex, INDEX_KEYS, `field "${field}" blindIndex setting`)
       const name = declaredIndex.field
       const target = typeof name === "string" && Object.hasOwn(fields, name) ? fields[name] : undefined
-      if (typeof name !== "string" || target === undefined || target.type !== "string" || target.encrypted !== undefined || roleOf(name) !== undefined || indexes.has(name)) refuse(entity, `field "${field}" blindIndex.field must name its own declared, unencrypted string field. Fix: add a nullable string field (and column) used by no other blind index.`)
-      if (declaredIndex.unique !== undefined && typeof declaredIndex.unique !== "boolean") refuse(entity, `field "${field}" blindIndex.unique is not a boolean. Fix: set it to true or remove it.`)
+      if (typeof name !== "string" || target === undefined || target.type !== "string" || target.encrypted !== undefined || roleOf(name) !== undefined || indexes.has(name)) refuse(entity, `field "${field}" blindIndex.field must name its own declared, unencrypted string field`, `add a nullable string field (and column) used by no other blind index`)
+      if (declaredIndex.unique !== undefined && typeof declaredIndex.unique !== "boolean") refuse(entity, `field "${field}" blindIndex.unique is not a boolean`, `set it to true or remove it`)
       indexes.add(name)
       index = Object.freeze({ field: name, unique: declaredIndex.unique === true })
     }
@@ -72,7 +73,7 @@ function build(entity: EncryptionEntity): ReadonlyMap<string, EncryptedFieldBind
   }
   if (bindings.size === 0) return NONE
   const identity = Object.hasOwn(fields, primaryKey) ? fields[primaryKey]!.type : undefined
-  if (identity === undefined || !IDENTITY_TYPES.has(identity)) refuse(entity, `has encrypted fields, so its primary key "${primaryKey}" must be a uuid or string field assigned before the insert: each value is bound to its record id, which a database-generated number does not have yet. Fix: use a uuid or string primary key.`)
+  if (identity === undefined || !IDENTITY_TYPES.has(identity)) refuse(entity, `has encrypted fields, so its primary key "${primaryKey}" must be a uuid or string field assigned before the insert: each value is bound to its record id, which a database-generated number does not have yet`, `use a uuid or string primary key`)
   if (entity.activeRowFilter) assertFilterAvoids(entity, entity.activeRowFilter, new Set([...bindings.keys(), ...indexes]))
   return bindings
 }

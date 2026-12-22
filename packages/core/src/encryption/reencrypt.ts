@@ -41,7 +41,8 @@ export async function reencryptFields<T>(request: ReencryptRequest<T>): Promise<
   const entity = request.entity as unknown as EntityDescriptor<Record<string, unknown>>
   const encryption = persistence.capabilities.fieldEncryption
   if (encryption === undefined || !hasEncryptedFields(entity)) throw new ConfigurationError(`Re-encryption of "${entity.name}" needs encrypted fields and a provider built with fieldEncryption. Fix: declare encrypted on a field and pass fieldEncryption to the provider.`)
-  if ((entity.tenantField === undefined) !== (tenantId === undefined)) throw new ConfigurationError(`Re-encryption of "${entity.name}" takes a tenantId exactly when the entity has a tenant field. Fix: ${entity.tenantField ? "pass the tenantId of one tenant" : "remove tenantId"}.`)
+  if (entity.tenantField !== undefined && tenantId === undefined) throw new ConfigurationError(`Re-encryption of "${entity.name}" rewrites one tenant at a time. Fix: pass the tenantId of one tenant.`)
+  if (entity.tenantField === undefined && tenantId !== undefined) throw new ConfigurationError(`Re-encryption of "${entity.name}" covers an entity without a tenant field. Fix: remove tenantId.`)
   const pageSize = Math.min(persistence.capabilities.maxPageSize ?? 100, 1000)
   const limit = request.limit ?? Math.min(100, pageSize)
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > pageSize) throw new ConfigurationError(`The re-encryption limit must be an integer from 1 to ${pageSize}.`)

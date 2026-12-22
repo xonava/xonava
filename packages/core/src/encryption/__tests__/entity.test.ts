@@ -18,8 +18,8 @@ describe("defineEntity with encrypted fields", () => {
   })
 
   it.each([
-    ["searchable", { searchableColumns: ["secret"] }, /"secret" is encrypted, so it cannot be searchable/],
-    ["a searchable index", { searchableColumns: ["secretIndex"] }, /is a blind index, so it cannot be searchable/],
+    ["searchable", { searchableColumns: ["secret"] }, /"secret" cannot be searchable, because it is encrypted/],
+    ["a searchable index", { searchableColumns: ["secretIndex"] }, /cannot be searchable, because it is a blind index/],
     ["sortable", { sortableColumns: ["secret"] }, /cannot be sortable/],
     ["filterable without an index", { entity: { ...docEntity, fields: { ...docEntity.fields, plain: { type: "string", encrypted: true } } }, filterableColumns: ["plain"] }, /declare a blindIndex for "plain"/],
     ["a filterable index column", { filterableColumns: ["secretIndex"] }, /filter on the encrypted field itself/],

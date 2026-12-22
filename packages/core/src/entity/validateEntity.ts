@@ -98,7 +98,7 @@ function validateEncryptedFields<TRow, TCreateBody, TUpdateBody, TListRow, TDeta
   if (bindings.size === 0) return
   const indexes = blindIndexFields(entity)
   const isProtected = (field: unknown): field is string => typeof field === "string" && (bindings.has(field) || indexes.has(field))
-  const refuse = (field: string, what: string, fix: string): never => { throw new ConfigurationError(`Entity "${entityName}" field "${field}" is ${indexes.has(field) ? "a blind index" : "encrypted"}, so it cannot be ${what}. Fix: ${fix}.`) }
+  const refuse = (field: string, what: string, fix: string): never => { throw new ConfigurationError(`Entity "${entityName}" field "${field}" cannot be ${what}, because it is ${indexes.has(field) ? "a blind index" : "encrypted"}. Fix: change the entity definition: ${fix}.`) }
   for (const column of input.searchableColumns ?? []) if (isProtected(column)) refuse(column, "searchable", `remove "${column}" from searchableColumns, or store a separate plain field to search`)
   for (const column of input.sortableColumns ?? []) if (isProtected(column)) refuse(column, "sortable", `remove "${column}" from sortableColumns`)
   for (const column of input.filterableColumns ?? []) if (isProtected(column) && !bindings.get(column)?.index) refuse(column, "filterable", indexes.has(column) ? "filter on the encrypted field itself" : `declare a blindIndex for "${column}", or remove it from filterableColumns`)
