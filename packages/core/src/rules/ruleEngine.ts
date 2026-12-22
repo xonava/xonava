@@ -1,7 +1,8 @@
-import { ConfigurationError, ValidationError, compareCodePoints, evaluatePredicate, type PredicateNode } from "../domain"
+import { ConfigurationError, ValidationError, compareCodePoints, type PredicateNode } from "../domain"
+import { predicateTruth, registerCompilable } from "../domain/compiledPredicate"
 import { parseIsoInstant } from "../kernel/isoInstant"
 import { snapshotRuleData } from "./snapshot"
-import { active, mayMatch } from "./ruleIndex"
+import { active, currentCandidates, mayMatch } from "./ruleIndex"
 import type { CompiledRuleSet, RuleAction, RuleDefinition, RuleEvaluationResult, RuleEvaluationTraceEntry, RuleMatch, RuleSetDefinition } from "./types"
 
 /**
@@ -90,6 +91,7 @@ export function compileRuleSet<TAction extends RuleAction>(definition: RuleSetDe
   }
   const compiled = snapshotRuleData(definition, "Rule set", { maxNodes: ruleSetNodeBudget(definition.rules.length) })
   compiledRuleSets.add(compiled)
+  registerCompilable(compiled.rules)
   return compiled
 }
 
@@ -113,22 +115,28 @@ export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRu
   const data = snapshotRuleData(facts, "Rule facts", { errorType: ValidationError })
   const now = evaluatedAt.getTime()
   const trace = new Map<RuleDefinition<TAction>, RuleEvaluationTraceEntry>()
-  const activeRules = compiled.rules.filter(rule => {
-    if (!active(rule, now)) { trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: "inactive", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) }); return false }
-    return true
-  })
-  const current = new Map<string, RuleDefinition<TAction>>()
-  for (const rule of activeRules) {
-    const previous = current.get(rule.key)
-    if (!previous || rule.version > previous.version) {
-      if (previous) trace.set(previous, { key: previous.key, version: previous.version, priority: previous.priority, disposition: "superseded", ...(previous.conflictKey ? { conflictKey: previous.conflictKey } : {}) })
-      current.set(rule.key, rule)
-    } else trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: "superseded", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
+  const note = (rule: RuleDefinition<TAction>, disposition: RuleEvaluationTraceEntry["disposition"]) => {
+    trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition, ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
   }
-  const matching: RuleDefinition<TAction>[] = []
-  for (const rule of current.values()) {
-    if (mayMatch(rule, data) && evaluatePredicate(data, rule.when)) matching.push(rule)
-    else trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: "not-matched", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
+  const matches = (rule: RuleDefinition<TAction>) => mayMatch(rule, data) && predicateTruth(rule, data, rule.when) === true
+  let matching: RuleDefinition<TAction>[]
+  // A full trace lists every rule, so it visits every rule; without one the index skips those that cannot take part.
+  if (options.trace === "none") matching = currentCandidates(compiled, data, now).filter(matches)
+  else {
+    const current = new Map<string, RuleDefinition<TAction>>()
+    for (const rule of compiled.rules) {
+      if (!active(rule, now)) { note(rule, "inactive"); continue }
+      const previous = current.get(rule.key)
+      if (!previous || rule.version > previous.version) {
+        if (previous) note(previous, "superseded")
+        current.set(rule.key, rule)
+      } else note(rule, "superseded")
+    }
+    matching = []
+    for (const rule of current.values()) {
+      if (matches(rule)) matching.push(rule)
+      else note(rule, "not-matched")
+    }
   }
   let selected: RuleDefinition<TAction>[]
   const resolution = compiled.conflictResolution
@@ -144,7 +152,7 @@ export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRu
     selected = [...groups.entries()].map(([key, rules]) => selectWinner(rules, resolution.onPriorityTie, key.startsWith(IMPLICIT_CONFLICT_GROUP) ? `rule "${rules[0]!.key}"` : `conflict key "${key}"`)).sort(compareRules)
   }
   const selectedSet = new Set(selected)
-  for (const rule of matching) trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: selectedSet.has(rule) ? "selected" : "conflict-discarded", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
-  const matches: RuleMatch<TAction>[] = selected.map(rule => ({ key: rule.key, version: rule.version, priority: rule.priority, ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}), actions: rule.actions }))
-  return snapshotRuleData({ ruleSetKey: compiled.key, ruleSetVersion: compiled.version, evaluatedAt: new Date(evaluatedAt), matches, actions: matches.flatMap(match => match.actions), trace: options.trace === "none" ? [] : compiled.rules.map(rule => trace.get(rule)!) }, "Rule evaluation result", { maxNodes: ruleSetNodeBudget(compiled.rules.length) })
+  for (const rule of matching) note(rule, selectedSet.has(rule) ? "selected" : "conflict-discarded")
+  const results: RuleMatch<TAction>[] = selected.map(rule => ({ key: rule.key, version: rule.version, priority: rule.priority, ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}), actions: rule.actions }))
+  return snapshotRuleData({ ruleSetKey: compiled.key, ruleSetVersion: compiled.version, evaluatedAt: new Date(evaluatedAt), matches: results, actions: results.flatMap(match => match.actions), trace: options.trace === "none" ? [] : compiled.rules.map(rule => trace.get(rule)!) }, "Rule evaluation result", { maxNodes: ruleSetNodeBudget(compiled.rules.length) })
 }

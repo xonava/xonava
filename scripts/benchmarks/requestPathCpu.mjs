@@ -9,10 +9,12 @@
  * `--root` is a directory where `npm install @xonava/core@<version> @xonava/adapters@<version> zod` was run (compareReleases installs one
  * under the system temporary directory). Run it once per release and compare the medians; both runs use the same machine and the same requests.
  * Reported per operation: the median over the rounds of the mean milliseconds per request, and the spread between the fastest and slowest round.
+ * A second table times decisions alone (`decisionOperations.mjs`); `--only decisions` skips the requests.
  */
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { performance } from "node:perf_hooks"
+import { createDecisionOperations } from "./decisionOperations.mjs"
 import { createHttpRoutes, loadFrom } from "./httpRoutes.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -54,10 +56,18 @@ const operations = {
 }
 const run = async (call, count) => { for (let n = 0; n < count; n += 1) { const response = await call(n); const text = await response.text(); if (response.status !== 200) throw new Error(`HTTP ${response.status} ${text.slice(0, 200)}`) } }
 console.log(`root ${rootArgument}, ${iterations} requests per round, ${rounds} rounds, node ${process.version}`)
-for (const [name, call] of Object.entries(operations)) {
+for (const [name, call] of argument("only") === "decisions" ? [] : Object.entries(operations)) {
   await run(call, 300)
   const perRound = []
   for (let round = 0; round < rounds; round += 1) { const start = performance.now(); await run(call, iterations); perRound.push((performance.now() - start) / iterations) }
   perRound.sort((a, b) => a - b)
   console.log(`${name.padEnd(46)} median ${perRound[Math.floor(perRound.length / 2)].toFixed(3)} ms/request  (fastest ${perRound[0].toFixed(3)}, slowest ${perRound.at(-1).toFixed(3)})`)
+}
+// A cold operation consumes inputs that must never have been used before, so it takes no warm-up.
+for (const [name, { call, count, cold }] of Object.entries(await createDecisionOperations(loadFrom(root)))) {
+  if (!cold) for (let n = 0; n < Math.min(count, 100); n += 1) call()
+  const perRound = []
+  for (let round = 0; round < rounds; round += 1) { const start = performance.now(); for (let n = 0; n < count; n += 1) call(); perRound.push((performance.now() - start) / count) }
+  perRound.sort((a, b) => a - b)
+  console.log(`${name.padEnd(48)} median ${perRound[Math.floor(perRound.length / 2)].toFixed(4)} ms  (fastest ${perRound[0].toFixed(4)}, slowest ${perRound.at(-1).toFixed(4)})`)
 }

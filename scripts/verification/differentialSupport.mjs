@@ -75,7 +75,7 @@ const EXCLUDED_DIRECTORIES = new Set(["node_modules", "dist", "coverage", "artif
 
 /** Core sources the differential suites exercise, as [directory, file filter] or exact files. */
 const COVERED_SOURCES = [
-  ["packages/core/src/domain", name => /^(?:predicate|evaluatePredicate|predicateSimplifier|trustedPredicate|fieldAccess|abac[A-Za-z]*)\.ts$/.test(name)],
+  ["packages/core/src/domain", name => /^(?:predicate|evaluatePredicate|compiledPredicate|compiledScopes|policyIndex|predicateSimplifier|trustedPredicate|fieldAccess|abac[A-Za-z]*)\.ts$/.test(name)],
   "packages/core/src/operation/authorizationPlanEnforcement.ts",
   ["packages/core/src/query", isProductionTs],
   ["packages/core/src/serialization", isProductionTs],

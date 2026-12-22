@@ -10,6 +10,8 @@ Compilation MUST reject malformed predicates, duplicate `(rule key, rule version
 
 Evaluation is deterministic and side-effect-free. The caller MUST provide a trusted valid evaluation timestamp; the engine MUST NOT consult the ambient clock. Facts MUST be defensively snapshotted before predicate evaluation and MUST contain data only. Predicate evaluation uses the canonical `@xonava/core/domain` predicate semantics, including UNKNOWN collapsing to no match.
 
+An engine MAY index rules by the equalities they require when no full trace is asked for; matches, actions and errors MUST equal those of evaluating every rule.
+
 For each rule key, the highest active version is current. Inactive versions are ignored; lower active versions are superseded. Current matching rules are ordered by descending priority, then lexical rule key, then descending version.
 
 Conflict resolution is explicit:

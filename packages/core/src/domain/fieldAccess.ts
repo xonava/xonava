@@ -1,6 +1,7 @@
-import { evaluatePredicateTruth } from "./evaluatePredicate"
+import { predicateTruth } from "./compiledPredicate"
+import { candidatePolicies, candidatePositions, markIndexable, policiesNaming } from "./policyIndex"
 import { isVerifiedPolicyList } from "./abacBundleIntegrity"
-import { evaluateWriteConditionTruth } from "./abacWriteMatch"
+import { evaluatePolicyWriteTruth } from "./abacWriteMatch"
 import { ForbiddenError } from "./errors"
 import type { NormalizedAbacPolicy } from "./abacTypes"
 import type { FieldDescriptor, FieldFormat } from "../persistence/provider"
@@ -46,7 +47,10 @@ function orderedFieldReadPolicies(policies: readonly NormalizedAbacPolicy[], mod
   let byModule = fieldReadPolicyCache.get(policies)
   if (!byModule) fieldReadPolicyCache.set(policies, byModule = new Map())
   let selected = byModule.get(moduleKey)
-  if (!selected) byModule.set(moduleKey, selected = Object.freeze(compute()))
+  if (!selected) {
+    byModule.set(moduleKey, selected = Object.freeze(compute()))
+    markIndexable(selected)
+  }
   return selected
 }
 
@@ -69,11 +73,16 @@ export function resolveFieldReadOverrides(args: {
   // nothing.
   const matches: NormalizedAbacPolicy[] = []
   let outcome = ""
-  for (const policy of ordered) {
-    const truth = evaluatePredicateTruth(args.record, policy.compiledConditions)
-    const applies = truth === true || (truth === null && policy.effect !== "allow")
-    if (applies) matches.push(policy)
-    outcome += applies ? "1" : "0"
+  // The index leaves out only policies that are FALSE for this record, so they would not be among the matches.
+  const candidates = candidatePositions(ordered, args.record)
+  const count = candidates === undefined ? ordered.length : candidates.length
+  for (let at = 0; at < count; at++) {
+    const position = candidates === undefined ? at : candidates[at]!
+    const policy = ordered[position]!
+    const truth = predicateTruth(policy, args.record, policy.compiledConditions)
+    if (truth !== true && (truth !== null || policy.effect === "allow")) continue
+    matches.push(policy)
+    outcome += `${position},`
   }
   const allowlistPriority = matches.find((policy) => policy.effect === "allow")?.priority
   // The result depends on which policies apply and, when an allowlist applies, on which fields the record has: rows that agree on both
@@ -249,9 +258,8 @@ function collectDeniedWriteFields(
   // scope), an UNKNOWN deny applies, and an UNKNOWN allow grants nothing.
   // Creates ignore UNKNOWN from absent fields (evaluateWriteConditionTruth).
   const truths = new Map<NormalizedAbacPolicy, boolean | null>()
-  for (const p of policies) {
-    if (p.moduleKey !== moduleKey || !p.payload.actions.includes(action)) continue
-    const truth = evaluateWriteConditionTruth(record, p.compiledConditions, action)
+  for (const p of candidatePolicies(policiesNaming(policies, moduleKey, "actions", action), record)) {
+    const truth = evaluatePolicyWriteTruth(record, p, action)
     if (truth !== false) truths.set(p, truth)
   }
   const relevant = Array.from(truths.keys())

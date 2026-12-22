@@ -1,6 +1,7 @@
 import { type PredicateNode } from "./predicate"
 import { resolveTieredDecision } from "./abacTierDecision"
-import { evaluatePredicateTruth } from "./evaluatePredicate"
+import { predicateTruth, registerCompiledScope } from "./compiledPredicate"
+import { policiesNaming, resolveRecordDecision } from "./policyIndex"
 import { buildActionScope, policiesForAction } from "./abacReadScope"
 import { freezePredicateTree } from "./freezePredicateTree"
 import { markTrustedPredicate } from "./trustedPredicate"
@@ -30,7 +31,7 @@ export interface AbacDecision {
 
 /** Three-valued match (`null` is UNKNOWN) so record decisions agree with the query scope. */
 function policyMatchesRecord(policy: NormalizedAbacPolicy, record: Record<string, unknown>): boolean | null {
-  return evaluatePredicateTruth(record, policy.compiledConditions)
+  return predicateTruth(policy, record, policy.compiledConditions)
 }
 
 /**
@@ -66,13 +67,7 @@ export function evaluateAbacRecordAction(args: {
 }): AbacDecision {
   const relevant = policiesForAction(args.bundle, args.action)
 
-  const result = resolveTieredDecision({
-    policies: relevant,
-    getPriority: (p) => p.priority,
-    getEffect: (p) => p.effect,
-    matches: (p) => policyMatchesRecord(p, args.record),
-    defaultEffect: args.bundle.defaultEffect,
-  })
+  const result = resolveRecordDecision(relevant, args.record, (p) => policyMatchesRecord(p, args.record), args.bundle.defaultEffect)
 
   const decision: AbacDecision = {
     allowed: result.allowed,
@@ -90,9 +85,7 @@ export function evaluateGlobalAbacCapability(args: {
   bundle: AbacPolicyBundle
   capability: string
 }): AbacDecision {
-  const relevant = args.bundle.policies.filter(
-    (p) => p.moduleKey === args.bundle.moduleKey && p.payload.capabilities.includes(args.capability),
-  )
+  const relevant = policiesNaming(args.bundle.policies, args.bundle.moduleKey, "capabilities", args.capability)
 
   const result = resolveTieredDecision({
     policies: relevant,
@@ -119,17 +112,9 @@ export function evaluateAbacRecordCapability(args: {
   capability: string
   record: Record<string, unknown>
 }): AbacDecision {
-  const relevant = args.bundle.policies.filter(
-    (p) => p.moduleKey === args.bundle.moduleKey && p.payload.capabilities.includes(args.capability),
-  )
+  const relevant = policiesNaming(args.bundle.policies, args.bundle.moduleKey, "capabilities", args.capability)
 
-  const result = resolveTieredDecision({
-    policies: relevant,
-    getPriority: (p) => p.priority,
-    getEffect: (p) => p.effect,
-    matches: (p) => policyMatchesRecord(p, args.record),
-    defaultEffect: "deny",
-  })
+  const result = resolveRecordDecision(relevant, args.record, (p) => policyMatchesRecord(p, args.record), "deny")
 
   const decision: AbacDecision = {
     allowed: result.allowed,
@@ -168,6 +153,9 @@ export function evaluateAbacActionForCollection(args: {
   // `buildActionScope` returns the one frozen filter of a verified bundle and action, so its simplified form is computed once.
   let simplified = simplifiedScopes.get(scope.filter)
   if (!simplified) simplifiedScopes.set(scope.filter, simplified = freezePredicateTree(simplifyPredicate(scope.filter)))
+  // Asked for a second time: the bundle outlived one request, so its scope is worth compiling. `buildActionScope` accepted
+  // the bundle as verified, so the scope is made of its frozen conditions.
+  else registerCompiledScope(simplified)
   const simplifiedScope = markTrustedPredicate(simplified)
 
   if (isAlwaysFalse(simplifiedScope)) {
@@ -179,9 +167,8 @@ export function evaluateAbacActionForCollection(args: {
     }
   }
 
-  const hasAllowPolicy = args.bundle.policies.some(
-    (p) => p.moduleKey === args.bundle.moduleKey && p.payload.actions.includes(args.action) && p.effect === "allow",
-  )
+  const relevant = policiesForAction(args.bundle, args.action)
+  const hasAllowPolicy = relevant.some((p) => p.effect === "allow")
 
   const defaultEffect = args.bundle.defaultEffect
 
@@ -198,9 +185,7 @@ export function evaluateAbacActionForCollection(args: {
     allowed: true,
     scope: simplifiedScope,
     reasonCode: "ACTION_SCOPE_AVAILABLE",
-    evidence: args.bundle.policies
-      .filter((p) => p.moduleKey === args.bundle.moduleKey && p.payload.actions.includes(args.action))
-      .map((p) => {
+    evidence: relevant.map((p) => {
         const evidence: AbacCollectionDecision["evidence"][number] = {
         policyId: p.source.policyId,
         effect: p.effect,
