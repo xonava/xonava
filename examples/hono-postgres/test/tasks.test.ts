@@ -5,11 +5,15 @@ import { createApp } from "../src/app.js"
 import { tasksBundle } from "../src/authorization.js"
 import { migrate } from "../src/migrate.js"
 import type { VerifiedLogin } from "../src/session.js"
+import { existsSync } from "node:fs"
+
+// Tests read .env.test, never .env: the application's database must not be the test database. A variable set in the shell wins.
+if (existsSync(".env.test") && process.env.DATABASE_URL === undefined) process.loadEnvFile(".env.test")
 
 // The suite owns this schema: it drops and recreates it. Point DATABASE_URL at a throwaway database.
 const SCHEMA = "example_hono_postgres"
 const connectionString = process.env.DATABASE_URL
-if (!connectionString) throw new Error("DATABASE_URL is required: the tests run against a real PostgreSQL database and do not skip")
+if (!connectionString) throw new Error("DATABASE_URL is required: set it in the shell or in .env.test (copy .env.example and point DATABASE_URL at a throwaway PostgreSQL database). The tests run against a real database and do not skip.")
 
 const logins: Record<string, VerifiedLogin> = {
   alice: { userId: "alice", tenantId: "acme", sessionId: "s-alice" },

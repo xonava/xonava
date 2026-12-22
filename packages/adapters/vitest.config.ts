@@ -30,6 +30,9 @@ export default defineConfig({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // The starter proof builds and type-checks whole projects in subprocesses (seconds per test): mutation runs keep to the unit tests,
+    // and the proof runs in `npm run test:starter` and in CI.
+    exclude: ["**/node_modules/**", "**/dist/**", ...(process.env.XONAVA_MUTATION_RUN === "1" ? ["src/cli/starter/__tests__/generatedProject.test.ts"] : [])],
     // Hot-path benchmarks run through `npm run bench` (scripts/verification/verifyBenchmarks.mjs), never through `npm test`.
     benchmark: { include: ["src/**/__tests__/bench/*.bench.ts"] },
     env: {

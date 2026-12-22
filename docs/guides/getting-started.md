@@ -10,6 +10,21 @@ Every code block comes from a runnable application in this repository, [`example
 - The `@xonava` packages are on npmjs.org; [installing the packages](installing.md) lists the peer dependencies by adapter.
 - Xonava is experimental (`0.x`): pin exact versions, as the install commands below do, and read [known limitations](../KNOWN-LIMITATIONS.md) before you adopt it.
 
+## Or start from the starter
+
+`xonava init` writes the project this guide builds, so you can run it first and read the rest of the guide against the files it made. The commands are not part of the walkthrough's code blocks, which stay copies of the example.
+
+```sh
+npx xonava init shop --database pg
+cd shop
+npm install
+cp .env.example .env   # Windows: copy .env.example .env; then set DATABASE_URL in .env
+npm run migrate
+npm start
+```
+
+`--database mysql` writes the MySQL version and `--database d1` the Cloudflare Worker one. To add an entity later, `xonava generate entity invoices --field title:string --dir shop` writes its table, migration and test; the [CLI reference](../reference/cli.md#starting-a-project-and-generating-an-entity) lists what it leaves for you to wire by hand.
+
 ## 1. Create the project
 
 ```sh
@@ -575,10 +590,14 @@ The migrator is the same one the operations command line runs. Once you add it t
 
 <!-- example: hono-postgres/src/server.ts -->
 ```ts
+import { existsSync } from "node:fs"
 import { serve } from "@hono/node-server"
 import pg from "pg"
 import { createApp } from "./app.js"
 import type { VerifiedLogin } from "./session.js"
+
+// Reads .env when there is one (copy .env.example to .env); a variable already set in the shell wins.
+if (existsSync(".env")) process.loadEnvFile(".env")
 
 // Demo authentication only: three members of two tenants, picked by bearer token. Replace it with your own session check
 // (a cookie, a JWT, your identity provider). Whatever it returns is trusted, so it must verify the caller.
