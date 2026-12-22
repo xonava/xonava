@@ -148,6 +148,19 @@ describe("raw SQL as the application role", () => {
     } finally { client.removeAllListeners("notice"); client.release() }
   })
 
+  it("is not fooled by operators a session puts ahead of the built-in ones", async () => {
+    await admin.query(`CREATE SCHEMA rls_it_evil AUTHORIZATION ${APP_ROLE}`)
+    try {
+      await app.query(`CREATE FUNCTION rls_it_evil.pick(jsonb, text) RETURNS text LANGUAGE sql AS 'SELECT ''${T2}''::text';
+        CREATE OPERATOR rls_it_evil.->> (leftarg = jsonb, rightarg = text, function = rls_it_evil.pick)`)
+      const rows = await rowSecurity.transaction(appDb, await claimsFor("u1", T1), async (tx) => {
+        await tx.execute(sql.raw("SET LOCAL search_path = rls_it_evil, pg_catalog"))
+        return (await tx.execute(sql`SELECT id FROM ${docs} ORDER BY id`)) as unknown as { rows: { id: string }[] }
+      })
+      expect(rows.rows.map((row) => row.id)).toEqual(["a1", "a2", "a3"])
+    } finally { await admin.query("DROP SCHEMA rls_it_evil CASCADE") }
+  })
+
   it("is read the same under a parallel plan", async () => {
     const rows = await rowSecurity.transaction(appDb, await claimsFor("u1", T1), async (tx) => {
       await tx.execute(sql.raw("SET LOCAL debug_parallel_query = on"))

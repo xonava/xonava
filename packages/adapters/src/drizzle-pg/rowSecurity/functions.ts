@@ -6,10 +6,14 @@ export interface RowSecurityFunction {
   readonly statement: string
 }
 
-const define = (name: string, parameters: string, argumentTypes: string, returns: string, attributes: string, body: string): RowSecurityFunction => ({
+/**
+ * Every function has a fixed search_path. A SQL body given as text is parsed when it runs, so without one a session could put its own
+ * operator or function ahead of the built-in one and change what the policies read.
+ */
+const define = (name: string, parameters: string, argumentTypes: string, returns: string, attributes: string, body: string, searchPath = "pg_catalog, pg_temp"): RowSecurityFunction => ({
   name,
   argumentTypes,
-  statement: `CREATE OR REPLACE FUNCTION ${S}.${name}(${parameters}) RETURNS ${returns} LANGUAGE sql ${attributes} AS $body$\n${body}\n$body$;`,
+  statement: `CREATE OR REPLACE FUNCTION ${S}.${name}(${parameters}) RETURNS ${returns} LANGUAGE sql ${attributes} SET search_path = ${searchPath} AS $body$\n${body}\n$body$;`,
 })
 
 /** The text a context signature covers besides the context: this backend and this transaction, so it cannot be replayed in another. */
@@ -23,7 +27,7 @@ const READ = "STABLE PARALLEL RESTRICTED"
  * returns the context only when its HMAC-SHA-256, made with the key the application role cannot read, matches this transaction.
  */
 export const ROW_SECURITY_FUNCTIONS: readonly RowSecurityFunction[] = [
-  define("claims", "", "", "jsonb", `${READ} SECURITY DEFINER SET search_path = pg_catalog, pg_temp`,
+  define("claims", "", "", "jsonb", `${READ} SECURITY DEFINER`,
     `  SELECT CASE WHEN EXISTS (
     SELECT 1 FROM ${S}.signing_key k WHERE sha256(convert_to(encode(sha256(k.outer_key || sha256(k.inner_key || convert_to(${BINDING_SQL} || E'\\n' || current_setting('xonava.context', true), 'UTF8'))), 'hex'), 'UTF8'))
       = sha256(convert_to(current_setting('xonava.mac', true), 'UTF8'))
@@ -37,11 +41,11 @@ export const ROW_SECURITY_FUNCTIONS: readonly RowSecurityFunction[] = [
   FROM (SELECT ${S}.claims() -> 'p' -> policy_key AS active) AS s`),
   define("uuid_or_null", "value text", "text", "uuid", "IMMUTABLE PARALLEL SAFE",
     "  SELECT CASE WHEN value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN value::uuid END"),
-  define("has_key", "", "", "boolean", `STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp`, `  SELECT EXISTS (SELECT 1 FROM ${S}.signing_key)`),
+  define("has_key", "", "", "boolean", "STABLE SECURITY DEFINER", `  SELECT EXISTS (SELECT 1 FROM ${S}.signing_key)`),
   // A fixed search_path, so the deparsed expressions compare equal whatever the caller's is.
-  define("policy_fingerprint", "relation regclass, policy name", "regclass, name", "text", "STABLE SET search_path = pg_catalog",
+  define("policy_fingerprint", "relation regclass, policy name", "regclass, name", "text", "STABLE",
     `  SELECT md5(concat_ws('|', pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid), p.polcmd::text, p.polpermissive::text,
     (SELECT string_agg(r.role::regrole::text, ',' ORDER BY 1) FROM unnest(p.polroles) AS r(role))))
-  FROM pg_policy p WHERE p.polrelid = relation AND p.polname = policy`),
-  define("function_fingerprint", "fn regprocedure", "regprocedure", "text", "STABLE SET search_path = pg_catalog", "  SELECT md5(pg_get_functiondef(fn))"),
+  FROM pg_policy p WHERE p.polrelid = relation AND p.polname = policy`, "pg_catalog"),
+  define("function_fingerprint", "fn regprocedure", "regprocedure", "text", "STABLE", "  SELECT md5(pg_get_functiondef(fn))", "pg_catalog"),
 ]

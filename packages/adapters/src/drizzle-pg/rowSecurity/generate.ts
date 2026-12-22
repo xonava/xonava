@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { getTableConfig } from "drizzle-orm/pg-core"
 import {
   ConfigurationError, buildTieredPolicyOutcome, normalizeAbacPolicy,
   type AbacContext, type AbacPolicy, type NormalizedAbacPolicy, type PredicateCondition, type PredicateNode,
@@ -236,7 +237,8 @@ export function generatePgRowSecurity(definition: PgRowSecurityDefinition, polic
     }
     if (maintenance !== undefined) add("xonava_maintenance", "all", maintenance, "USING (TRUE)\n  WITH CHECK (TRUE)")
     statements.push(...own)
-    const schema = tableSql.includes("\".\"") ? tableSql.slice(0, tableSql.indexOf("\".\"") + 1) : undefined
+    const schemaName = getTableConfig(entry.table).schema
+    const schema = schemaName === undefined ? undefined : quoteIdentifier(schemaName)
     tables.push([
       `ALTER TABLE ${tableSql} ENABLE ROW LEVEL SECURITY;`,
       `ALTER TABLE ${tableSql} FORCE ROW LEVEL SECURITY;`,
