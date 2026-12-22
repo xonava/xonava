@@ -106,12 +106,22 @@ function attributeComparison(at: Compile, condition: PredicateCondition, name: C
   if (enumColumn || !(/^(text|varchar|character varying)\b/.test(type) || type === "uuid") || (column as { dataType?: unknown }).dataType !== "string") {
     throw new ConfigurationError(`Policy "${at.policyId}" compares field "${condition.field}" (${type}) with user.${name}; only text, varchar and uuid columns compare exactly with a session value. Fix: use such a column, or write the value into the policy.`)
   }
-  return compileLeaf(at, condition)
+  const compared = compileLeaf(at, condition)
+  if (type !== "uuid" || condition.op !== "eq") return compared
+  // The column is compared as text, which no index on it serves. This implied equality does: a uuid's text form is canonical, so
+  // whenever the comparison is true the column equals the attribute read as a uuid, and it is FALSE or NULL only when the whole is.
+  return `(${tableNames(at.entry.table).sql}.${quoteIdentifier(column.name)} = (SELECT xonava_rls.uuid_or_null(${attributeSql(name)})) AND ${compared})`
 }
 
-/** A clause whose attribute is unresolved is the fail-closed constant of the policy's effect, whatever its operator, as in the application. */
+/**
+ * A clause whose attribute is unresolved is the fail-closed constant of the policy's effect, whatever its operator, as in the
+ * application. Written with AND and OR rather than CASE, so that an allowed comparison stays a condition an index can serve: a
+ * comparison with a NULL attribute is NULL, and `NULL AND FALSE` is FALSE, `NULL OR TRUE` is TRUE.
+ */
 const whenResolved = (at: Compile, names: readonly ContextAttribute[], otherwise: string): string =>
-  `CASE WHEN ${names.map((name) => `${attributeSql(name)} IS NULL`).join(" OR ")} THEN ${at.effect === "deny" ? "TRUE" : "FALSE"} ELSE ${otherwise} END`
+  at.effect === "deny"
+    ? `(${otherwise} OR ${names.map((name) => `${attributeSql(name)} IS NULL`).join(" OR ")})`
+    : `(${otherwise} AND ${names.map((name) => `${attributeSql(name)} IS NOT NULL`).join(" AND ")})`
 
 function compileCondition(at: Compile, condition: PredicateCondition): string {
   columnFor(at, condition.field)

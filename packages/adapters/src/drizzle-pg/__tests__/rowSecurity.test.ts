@@ -138,20 +138,23 @@ describe("generated SQL", () => {
 
   it("reads a user attribute from the context, with the constant of the effect when it is unresolved", () => {
     const clause = { field: "ownerId", operator: "notEquals", userAttr: "user.branchId" }
-    expect(conditionSql(clause)).toContain("CASE WHEN (SELECT xonava_rls.attr('branchId')) IS NULL THEN FALSE ELSE (\"docs\".\"owner_id\" <> (SELECT xonava_rls.attr('branchId'))) END")
-    expect(conditionSql(clause, "deny")).toContain("IS NULL THEN TRUE ELSE")
+    const attribute = "(SELECT xonava_rls.attr('branchId'))"
+    expect(conditionSql(clause)).toContain(`(("docs"."owner_id" <> ${attribute}) AND ${attribute} IS NOT NULL)`)
+    expect(conditionSql(clause, "deny")).toContain(`(("docs"."owner_id" <> ${attribute}) OR ${attribute} IS NULL)`)
     // The `value: "user.id"` spelling is the same clause.
-    expect(select([policy([{ field: "ownerId", operator: "equals", value: "user.id" }])])).toContain("attr('id')) IS NULL")
-    expect(conditionSql({ field: "ref", operator: "equals", userAttr: "user.id" })).toContain("format('%s', \"docs\".\"ref\")")
+    expect(select([policy([{ field: "ownerId", operator: "equals", value: "user.id" }])])).toContain("attr('id')) IS NOT NULL")
+    // A uuid column is compared as text, with an implied equality its index can serve.
+    expect(conditionSql({ field: "ref", operator: "equals", userAttr: "user.id" })).toMatch(/"docs"\."ref" = \(SELECT xonava_rls\.uuid_or_null\(\(SELECT xonava_rls\.attr\('id'\)\)\)\) AND .*format\('%s', "docs"\."ref"\)/)
+    expect(conditionSql({ field: "ref", operator: "notEquals", userAttr: "user.id" })).not.toContain("uuid_or_null((SELECT xonava_rls.attr")
   })
 
   it("expands a list holding attributes as the application resolves it", () => {
     const clause = { field: "ownerId", operator: "in", values: ["x", "user.id", "user.roleId"] }
-    const allow = conditionSql(clause)
-    expect(allow).toContain("((\"docs\".\"owner_id\" in ('x')) OR CASE WHEN (SELECT xonava_rls.attr('id')) IS NULL THEN FALSE ELSE")
-    expect(allow).toContain("OR CASE WHEN (SELECT xonava_rls.attr('roleId')) IS NULL THEN FALSE ELSE")
-    expect(conditionSql(clause, "deny")).toContain("CASE WHEN (SELECT xonava_rls.attr('id')) IS NULL OR (SELECT xonava_rls.attr('roleId')) IS NULL THEN TRUE ELSE ((\"docs\".\"owner_id\" in ('x')) OR ")
-    expect(conditionSql({ field: "ownerId", operator: "in", values: ["user.id"] })).toContain("(CASE WHEN")
+    const member = (name: string) => `("docs"."owner_id" = (SELECT xonava_rls.attr('${name}')))`
+    const unresolved = (name: string) => `(SELECT xonava_rls.attr('${name}')) IS`
+    expect(conditionSql(clause)).toContain(`(("docs"."owner_id" in ('x')) OR (${member("id")} AND ${unresolved("id")} NOT NULL) OR (${member("roleId")} AND ${unresolved("roleId")} NOT NULL))`)
+    expect(conditionSql(clause, "deny")).toContain(`((("docs"."owner_id" in ('x')) OR ${member("id")} OR ${member("roleId")}) OR ${unresolved("id")} NULL OR ${unresolved("roleId")} NULL)`)
+    expect(conditionSql({ field: "ownerId", operator: "in", values: ["user.id"] })).toContain(`((${member("id")} AND ${unresolved("id")} NOT NULL))`)
   })
 
   it("compares a uuid tenant column so that its index can serve it", () => {
