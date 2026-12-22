@@ -13,7 +13,7 @@ import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schem
 import { applyShippedMySqlMigrations } from "../integration/mysql/frameworkMigrations.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql/database.js"
 import { recordMySqlPool } from "./recorders.js"
-import { seedScaleTables } from "./seedAll.js"
+import { seedFairnessRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
@@ -67,6 +67,8 @@ async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Prom
 const jobStore = new DrizzleMySqlJobStore(pool, { executionHistory: "required" })
 const outbox = createMySqlOutboxStore(pool)
 
+let fairnessSeeded: Promise<void> | undefined
+
 beforeAll(async () => {
   await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
   await admin.query(`CREATE DATABASE \`${DATABASE}\` CHARACTER SET utf8mb4`)
@@ -96,6 +98,7 @@ const scenarios = buildScenarios({
     prune: (request) => createDrizzleMySqlAuditRetention(drizzle(pool) as never, schema.audit, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
   },
   outboxTableRetention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, schema.outbox, { delivery: outbox as never }),
+  seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
   fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })
 defineScaleSuite({ label: "mysql", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

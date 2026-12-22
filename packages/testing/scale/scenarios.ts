@@ -60,6 +60,8 @@ export interface ScaleStores {
   auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
+  /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
+  seedFairness(): Promise<void>
 }
 
 /**
@@ -105,5 +107,17 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
+  // Last, because their backlog stays. A system requester's claim walks the tenants: 10 slots, so 10 tenants of the 3001 with work are offered a share.
+  const fairClaim = async (workerId: string, fairness: { maxRunningPerTenant?: number }, turns: number) => {
+    await stores.seedFairness()
+    for (let turn = 0; turn < turns; turn += 1) {
+      const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: now(), fairness }) as readonly unknown[]
+      if (claimed.length !== 10) throw new Error(`the fair claim took ${claimed.length} of 10 slots`)
+    }
+  }
+  scenarios.push(
+    { name: "fair job claim: a huge tenant among thousands of small ones", touches: /\bjobs\b/i, rowsReadBudget: 1500, run: () => fairClaim("fair-worker", {}, 1) },
+    { name: "fair job claim from the middle of the ring, with a running limit per tenant", touches: /\bjobs\b/i, rowsReadBudget: 4500, run: () => fairClaim("fair-capped", { maxRunningPerTenant: 5 }, 3) },
+  )
   return scenarios.map((scenario) => { const gap = gaps[scenario.name]; return gap === undefined ? scenario : { ...scenario, knownGap: gap } })
 }

@@ -13,7 +13,7 @@ import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
 import { recordD1 } from "./recorders.js"
-import { seedScaleTables } from "./seedAll.js"
+import { seedFairnessRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
@@ -60,6 +60,8 @@ async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Prom
   return { fullScans, plan: details.join("\n") }
 }
 
+let fairnessSeeded: Promise<void> | undefined
+
 beforeAll(async () => {
   fixture = await openShippedD1Database()
   db = recordD1(fixture.db as never, statements, reads) as never
@@ -94,6 +96,7 @@ beforeAll(async () => {
       prune: (request) => createDrizzleD1AuditRetention(drizzle(db as never) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
     },
     outboxTableRetention: createDrizzleD1OutboxTableRetention(drizzle(db as never) as never, schema.outboxEvents, { delivery: outbox as never }),
+    seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect(), "jobs"); await fixture.db.exec("ANALYZE") })()),
     fullText: createD1FullTextSearchPort(drizzle(db as never) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
   }
 })

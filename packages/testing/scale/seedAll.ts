@@ -79,3 +79,18 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
     id: d.cat("'d-'", d.pad(i, 9)), tenant_id: d.cat("'t'", `(${i} % 10)`), title: d.cat("'word'", d.pad(`(${i} % 1000)`, 4), "' title'"), body: d.cat("'lorem ipsum word'", d.pad(`((${i} * 7) % 1000)`, 4)),
   })
 }
+
+/** The due jobs of the fairness scenarios: one tenant with a large backlog and thousands of tenants with one job each, older than the rows seeded above. */
+export const FAIR_HUGE_JOBS = 20_000
+export const FAIR_SMALL_TENANTS = 3_000
+
+/** Seeded by the fairness scenarios themselves, after the plain claim scenarios, so their open backlog does not change what those read. */
+export async function seedFairnessRows(d: SeedDialect, jobs: string, attempts = "attempts"): Promise<void> {
+  const rows = async (prefix: string, tenant: string, count: number) => seedTable(d, jobs, count, {
+    id: d.cat(`'${prefix}'`, d.pad("i", 9)), scope: "'tenant'", tenant_id: tenant, payload: d.json("'{}'"), priority: "0",
+    idempotency_key: d.cat(`'${prefix}k'`, "i"), idempotency_scope: "'scale-fair'", fingerprint: "'f'", status: "'pending'", [attempts]: "0", max_attempts: "3",
+    run_at: d.ts("-(7200 + (i % 1000))"), next_attempt_at: d.ts("-(7200 + (i % 1000))"), created_at: d.ts("-7200"),
+  })
+  await rows("fair-huge-", "'huge'", FAIR_HUGE_JOBS)
+  await rows("fair-small-", d.cat("'s'", d.pad("i", 6)), FAIR_SMALL_TENANTS)
+}
