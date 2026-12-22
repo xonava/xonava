@@ -11,7 +11,7 @@ async function lookup(filter: PredicateNode): Promise<{ sql: string; params: unk
   let where: SQL | undefined
   const db = { select: () => ({ from: () => ({ where: (condition: SQL) => { where = condition; return { limit: async () => [] } } }) }) }
   const provider = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: new DrizzleMySqlEntityRegistry().register({ name: "t", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, count: { type: "number" } } }, table, { id: table.id, tenantId: table.tenantId, name: table.name, count: table.count }) })
-  await provider.repository({ name: "t" } as never).updateOneWhere!(filter, { name: "n" } as never)
+  await provider.repository({ name: "t" } as never).updateOneWhere!(filter, { name: "n" } as never, {} as never)
   return new MySqlDialect().sqlToQuery(where!)
 }
 const NATIVE = "`t`.`id` = ?"
