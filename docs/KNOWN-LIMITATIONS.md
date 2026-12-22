@@ -507,3 +507,11 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The served document is a snapshot** taken when the handlers are created; regenerate and rebuild them to serve a changed document.
 - **The comparison reads what an OpenAPI 3.1 document states, not what handlers do.** It resolves local `$ref`s only, compares `oneOf`/`anyOf` alternatives by their text, treats a changed `allOf` and any changed keyword it does not understand (`const`, `not`, `if`, ...) as breaking, and ignores descriptions, examples, vendor extensions and components no operation reaches. A response enum value added is classified breaking, because a client with an exhaustive switch fails on it.
 - **The baseline check holds the framework's generated contract for a fixture application**, not your application's. Use `diffOpenApiDocuments` against a baseline of your own document for that.
+
+## Tamper-evident audit (0.10)
+
+- **Opt-in, symmetric.** Sealing needs a sealer and the chainer needs a schedule. Seals and checkpoints are HMACs: whoever can verify can forge, and an attacker holding the key can rewrite the chain. Only an anchor published earlier to storage the attacker cannot edit bounds that.
+- **Tail truncation is detected only against an anchor.** Without one, `audit verify` says `anchored: false`.
+- **Unprotected window.** A sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept.
+- **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
+- **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
