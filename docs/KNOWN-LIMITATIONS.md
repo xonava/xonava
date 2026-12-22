@@ -509,6 +509,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Listing order** is by id (jobs newest first, workflow instances and outbox deliveries ascending), not by creation time of the work; a row inserted behind the cursor while paging is not shown in that listing.
 - **Cancelling a job with a live lease** requires `--force` and fences the worker out; work the worker already did is not undone.
 - The CLI is not a daemon and keeps no state: scripts must read the exit code (and `--json`) of each command.
+- **`xonava init` and `generate entity` (0.10) write files and wire nothing.** `init` makes a Hono project only; `generate entity` supports the `string`, `integer` and `boolean` field types, creates a new table and never edits an existing file, so the route, the module registration and the policy are added by hand (the command prints them). The projects are tested by `npm run test:starter`, which needs a PostgreSQL or MySQL 8 server for those two databases; `npm test` does not run it.
 
 ## Child workflows (0.8.0, opt-in)
 

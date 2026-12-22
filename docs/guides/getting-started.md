@@ -10,6 +10,21 @@ Every code block comes from a runnable application in this repository, [`example
 - The `@xonava` packages are on npmjs.org; [installing the packages](installing.md) lists the peer dependencies by adapter.
 - Xonava is experimental (`0.x`): pin exact versions, as the install commands below do, and read [known limitations](../KNOWN-LIMITATIONS.md) before you adopt it.
 
+## Or start from the starter
+
+`xonava init` writes the project this guide builds, so you can run it first and read the rest of the guide against the files it made. The commands are not part of the walkthrough's code blocks, which stay copies of the example.
+
+```sh
+npx xonava init shop --database pg
+cd shop
+npm install
+export DATABASE_URL=postgres://user:password@localhost:5432/app
+npm run migrate
+npm start
+```
+
+`--database mysql` writes the MySQL version and `--database d1` the Cloudflare Worker one. To add an entity later, `xonava generate entity invoices --field title:string --dir shop` writes its table, migration and test; the [CLI reference](../reference/cli.md#starting-a-project-and-generating-an-entity) lists what it leaves for you to wire by hand.
+
 ## 1. Create the project
 
 ```sh

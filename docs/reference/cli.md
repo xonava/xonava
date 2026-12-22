@@ -130,6 +130,22 @@ export const project = {
 xonava openapi diff openapi.released.json openapi.json || echo "breaking API change"
 ```
 
+## Starting a project and generating an entity
+
+`xonava init` and `xonava generate entity` create files rather than act on a running application, so they take no `--config` and need no database.
+
+```sh
+npx xonava init shop --database pg          # or mysql, or d1
+xonava generate entity invoices --field title:string --field paid:boolean --field amountCents:integer --dir shop
+```
+
+- `init <dir>` writes a small working project into `<dir>`: one entity (`tasks`) with an ownership policy, one migration, one test and a README. The files are the `hono-postgres`, `hono-mysql` or `cloudflare-d1` example, rendered from the repository's examples (`scripts/starter`, checked by `npm run verify:starter`), so the project and the examples cannot drift apart. The HTTP framework is Hono. `--database` is `pg` (the default), `mysql` or `d1`.
+- The `@xonava/*` packages are pinned to the version of the `xonava` command that wrote the project; the other dependencies are the versions the examples use. Nothing is installed or fetched: run `npm install` yourself. `.env.example` holds placeholders only.
+- `generate entity <name> --field name:type ...` writes `src/<name>.ts` (the table, the entity and its ABAC catalog), a migration `migrations/NNNN_<name>.sql` and `test/<name>.test.ts`, into the project in `--dir` (default: the current directory). The project must have been made by `init`: the command reads its database from `xonava.project.json`. Field types are `string`, `integer` and `boolean`; `id`, `tenantId`, `ownerId` and `version` are added for you. The policy denies every action until you list an allow policy in `<name>Policies`, and the test checks that it does.
+- The command prints the lines it cannot apply safely: the route in `src/app.ts`, the module in `resolveAbacBundle` and `resolveModuleAuthorizationFacts` in `src/authorization.ts`, and the migration run. It never edits a file that exists.
+
+Both commands plan every file first. A path that would leave the directory, pass through a symbolic link, or name an existing file refuses the whole plan (exit 5, the conflicts listed) and writes nothing; files are created with an exclusive open, so one that appears in between is refused too. Names are validated against SQL and TypeScript reserved words and SQL identifiers, and an entity whose table a migration already creates is refused. `--dry-run` lists the files and changes nothing. `--json` prints the plan as one document, with `files`, `conflicts`, `problems` and `wiring`.
+
 ## Output and exit codes
 
 Text output is a table or `key: value` lines. With `--json` exactly one JSON document is written to stdout, always ending in a newline:
