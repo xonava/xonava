@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+/**
+ * The framework's own CPU per HTTP request, with the database taken out: the CRUD handlers of `compareReleases` over a store that answers from memory.
+ * A request through a real database spends nearly all of its time waiting for it, so a saving in the framework cannot show in `bench:compare`
+ * (its rows read "no clear change" or "inconclusive"). This run times only what the framework does between the request and the response.
+ *
+ *   node scripts/benchmarks/requestPathCpu.mjs [--root workspace|<directory with node_modules>] [--iterations 4000] [--rounds 5]
+ *
+ * `--root` is a directory where `npm install @xonava/core@<version> @xonava/adapters@<version> zod` was run (compareReleases installs one
+ * under the system temporary directory). Run it once per release and compare the medians; both runs use the same machine and the same requests.
+ * Reported per operation: the median over the rounds of the mean milliseconds per request, and the spread between the fastest and slowest round.
+ */
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { performance } from "node:perf_hooks"
+import { createHttpRoutes, loadFrom } from "./httpRoutes.mjs"
+
+const here = dirname(fileURLToPath(import.meta.url))
+const argument = (name, fallback) => { const index = process.argv.indexOf(`--${name}`); return index === -1 ? fallback : process.argv[index + 1] }
+const rootArgument = argument("root", "workspace")
+const root = rootArgument === "workspace" ? resolve(here, "../..") : resolve(rootArgument)
+const iterations = Number(argument("iterations", 4000))
+const rounds = Number(argument("rounds", 5))
+if (![iterations, rounds].every((value) => Number.isInteger(value) && value > 0)) { console.error("--iterations and --rounds must be positive integers"); process.exit(2) }
+
+const ROWS = 2000
+const pad = (n) => String(n).padStart(9, "0")
+const stored = Array.from({ length: ROWS }, (_, i) => ({ id: `doc-${pad(i + 1)}`, tenantId: "t1", version: 1, grp: `g${i % 100}`, seq: i + 1, name: `nm${pad(i + 1)}`, secret: `secret-${pad(i + 1)}`, body: `body ${i} `.repeat(12) }))
+const byId = new Map(stored.map((row) => [row.id, row]))
+const repository = {
+  findMany: async (query) => {
+    const paging = query?.pagination
+    const size = paging?.pageSize ?? paging?.limit ?? 25
+    const start = ((paging?.page ?? 1) - 1) * size
+    const pick = (row) => (query?.projection ? Object.fromEntries(query.projection.fields.map((field) => [field, row[field]])) : { ...row })
+    return { rows: stored.slice(start, start + size).map(pick), page: paging?.page ?? 1, pageSize: size, ...(paging?.includeTotal ? { rowCount: ROWS } : {}) }
+  },
+  countUpTo: async () => ROWS,
+  findById: async (id) => byId.get(id) ?? null,
+  findOneWhere: async () => stored[0],
+}
+const provider = {
+  dialect: "memory", repository: () => repository,
+  capabilities: { interactiveTransactions: false, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, maxPageSize: 100 },
+}
+const { plainRoutes, abacRoutes } = await createHttpRoutes({ load: loadFrom(root), provider, idempotencyPort: undefined })
+const BASE = "https://bench.test"
+const id = (n) => `doc-${pad(1 + (n % 1000))}`
+const operations = {
+  "list, 25 rows, no field policy": () => plainRoutes.list(new Request(`${BASE}/docs?page=3&pageSize=25`)),
+  "list, 50 rows, masked field": () => abacRoutes.list(new Request(`${BASE}/docs?page=3&pageSize=50`)),
+  "list, 50 rows, masked field, 4 of 8 fields": () => abacRoutes.list(new Request(`${BASE}/docs?page=3&pageSize=50&fields=id,grp,seq,name`)),
+  "detail, masked field": (n) => abacRoutes.detail(new Request(`${BASE}/docs/${id(n)}`), { id: id(n) }),
+}
+const run = async (call, count) => { for (let n = 0; n < count; n += 1) { const response = await call(n); const text = await response.text(); if (response.status !== 200) throw new Error(`HTTP ${response.status} ${text.slice(0, 200)}`) } }
+console.log(`root ${rootArgument}, ${iterations} requests per round, ${rounds} rounds, node ${process.version}`)
+for (const [name, call] of Object.entries(operations)) {
+  await run(call, 300)
+  const perRound = []
+  for (let round = 0; round < rounds; round += 1) { const start = performance.now(); await run(call, iterations); perRound.push((performance.now() - start) / iterations) }
+  perRound.sort((a, b) => a - b)
+  console.log(`${name.padEnd(46)} median ${perRound[Math.floor(perRound.length / 2)].toFixed(3)} ms/request  (fastest ${perRound[0].toFixed(3)}, slowest ${perRound.at(-1).toFixed(3)})`)
+}

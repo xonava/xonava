@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
   - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
   - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
   - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
@@ -267,6 +268,16 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.10.0: ABAC list projection
+
+Projection pushdown on ABAC list routes is now the default. Responses are byte-identical to 0.9; what changes is the select a database sees and the cache keys.
+
+- **What it does.** A list under an ABAC bundle that names `fields` reads only those columns, the primary key, the version column, the columns the bundle's policies and the requested includes read, and a cursor route's sort fields. A list without `fields` reads every column, as before.
+- **When it still reads the full row.** When a policy condition names something that is not a declared column, and when `crud.list.projectResult` is declared without `list.projectResultReads`.
+- **What to check.** A `projectResult` hook that declares `projectResultReads` now receives rows that carry only the requested fields, the declared columns and the columns the read needs. Declare every column the hook reads; one it did not declare is missing from its rows.
+- **Caches miss once.** The cached page of an ABAC list that names `fields` is keyed by its read set, so every such page is read again after the upgrade. During a rolling deployment the two versions use different keys for these pages and never serve each other's entries.
+- **To restore 0.9.** Set `list: { abacProjection: "full" }` on the entity. The keys are then the 0.9 keys.
 
 ### Upgrading to 0.9.0: from 0.8.x
 

@@ -92,14 +92,19 @@ async function measure(count, operations) {
   const readyB = await b.ready()
   const server = readyA.server
   const data = new Set()
-  const take = async (worker, only) => { const reply = await worker.round(only); data.add(reply.data); return reply.report }
+  const take = async (worker, only) => { const reply = await worker.round(only); data.add(reply.data); return { report: reply.report, answers: reply.answers ?? {} } }
   await take(a, operations)
   await take(b, operations)
   const paired = []
   for (let n = 0; n < count; n += 1) {
     const first = n % 2 === 0 ? ["baseline", "candidate"] : ["candidate", "baseline"]
-    const pair = {}
-    for (const side of first) pair[side] = await take(side === "baseline" ? a : b, operations)
+    const taken = {}
+    for (const side of first) taken[side] = await take(side === "baseline" ? a : b, operations)
+    // A request the two releases answer differently is not the same request: the row is not comparable, whatever its timing says.
+    const pair = { baseline: { ...taken.baseline.report }, candidate: { ...taken.candidate.report } }
+    for (const [name, digest] of Object.entries(taken.baseline.answers)) {
+      if (digest !== taken.candidate.answers[name]) pair.baseline[name] = pair.candidate[name] = "error: the two releases answered this request differently"
+    }
     paired.push(pair)
   }
   await a.close()

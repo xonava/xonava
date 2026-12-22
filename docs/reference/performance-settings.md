@@ -1,7 +1,7 @@
 # Performance settings
 
 Every limit that bounds how much work a request, a batch or a background tick does is a setting, or is listed at the
-end as a guard that is fixed on purpose. Each default is the 0.8 value unless the table says it changed in 0.9; a
+end as a guard that is fixed on purpose. Each default is the 0.8 value unless the table says it changed in 0.9 or 0.10; a
 setting that is not set changes nothing. A bad value fails when the entity, operation, store or adapter is built, with
 a message that ends in a `Fix:` sentence. Nothing is validated lazily on the first request.
 
@@ -17,7 +17,7 @@ a message that ends in a `Fix:` sentence. Nothing is validated lazily on the fir
 | `queryLimits.maxOffset`, `maxCount` | unset | entity `queryLimits` | An offset ceiling and a count guard for the entity. |
 | `queryLimits.maxPredicateDepth`, `maxPredicateNodes`, `maxOrBranches`, `maxInValues`, `maxSortFields`, `maxProjectionFields`, `maxSearchBytes` | 5, 50, 20, 100, 5, 50, 4096 | entity `queryLimits` | The size of one filter, sort, projection or search a caller may send. |
 | `queryLimits.maxSearchableColumns`, `minSearchChars` | 3, 2 | entity `queryLimits` | Columns one search may touch and the shortest search text. |
-| `list.abacProjection` | `"full"` | entity `list` | `"pushdown"` reads only the requested fields from the database on an ABAC list route. |
+| `list.abacProjection` | `"pushdown"` (0.9: `"full"`) | entity `list` | `"pushdown"`: an ABAC list route that names `fields` reads only the columns it needs. `"full"` reads every column, as 0.9 did. |
 | Repository `maxPageSize` | 100 | D1 `limits.maxPageSize`; the other repositories take `maxPageSize` | Rows in one page. |
 | `deleteWhere(filter, { maxRows })` | unset (no cap) | the call | Rows one `deleteWhere` deletes; `deletedCount` tells the caller to call again. |
 | `lagProbeTtlMs` | 0 (probe each read) | `createPgReplicationLagPort`, `createMySqlReplicationLagPort` | How long one replica-lag reading is shared between reads. |
