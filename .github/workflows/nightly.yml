@@ -21,10 +21,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run build
       - run: npm run test:coverage --workspaces --if-present
@@ -40,9 +37,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
+      - uses: ./.github/actions/setup-toolchain
       - id: plan
         run: node scripts/ci/mutationSlices.mjs --github-output
 
@@ -59,10 +54,7 @@ jobs:
       XONAVA_MUTATION_BREAK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run build
       - name: Mutate ${{ matrix.name }}
@@ -86,10 +78,7 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run build
       - run: npm run bench
@@ -130,10 +119,7 @@ jobs:
       FRAMEWORK_CONFORMANCE_PHASE: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run build
       - name: Load MySQL time-zone tables

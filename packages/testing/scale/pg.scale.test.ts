@@ -8,13 +8,16 @@ import {
   PgAtomicRecordBackend, DrizzlePgWorkflowStore, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgAuditRetention, createDrizzlePgInboxStore,
   createDrizzlePgOutboxStore, createDrizzlePgOutboxTableRetention, createDrizzleScheduleStore, createPgFullTextSearchPort, createPgSession, pgCursorSortIndexSql, pgFullTextIndexSql, pgPrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-pg"
+import { DrizzleAuditSink, createDrizzlePgAuditChain } from "@xonava/adapters/drizzle-pg"
+import { createAuditSealer } from "@xonava/core/events"
+import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { fullScansOf, isBounded, readPgPlan } from "@xonava/adapters/cli"
 import { applyShippedPgMigrations } from "../integration/pg/frameworkMigrations.js"
 import { pgCertificationUrl } from "../integration/pg/database.js"
 import { recordPgPool } from "./recorders.js"
 import { seedScaleTables } from "./seedAll.js"
-import { buildScenarios, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -62,6 +65,8 @@ const outboxRecords = new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliver
 const outbox = createDrizzlePgOutboxStore(outboxRecords)
 const inbox = createDrizzlePgInboxStore(new PgAtomicRecordBackend<InboxKey, InboxRecord>({ pool, table: `${SCHEMA}.inbox_records`, encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}` }))
 const jobStore = createDrizzleJobStore(session, jobConfig)
+const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
+const chainHandle = createDrizzlePgAuditChain({ db: drizzle(pool), table: schema.auditRecords, markers: schema.auditChainMarkers, keyring: chainKeyring })
 
 beforeAll(async () => {
   await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`)
@@ -83,6 +88,11 @@ const scenarios = buildScenarios({
   outbox: outbox as never,
   inbox: inbox as never,
   auditRetention: createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords),
+  auditChain: {
+    seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleAuditSink(drizzle(pool) as never, schema.auditRecords, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
+    link: () => chainHandle.link(),
+    prune: (request) => createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
+  },
   outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),
   fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })

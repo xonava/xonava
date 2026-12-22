@@ -60,15 +60,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-tags: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-toolchain
         with:
-          node-version: 22
-          cache: npm
           registry-url: https://registry.npmjs.org
           scope: "@xonava"
-      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; Node 22 ships npm 10. Pinned, not "latest".
-      - name: Use an npm that supports trusted publishing
-        run: npm install -g npm@11.21.3 && npm --version
+      # npm comes from the setup-toolchain action (package.json `packageManager`), the same one CI runs.
       # Authentication: a package with a trusted publisher configured on npmjs.com (this repository, publish.yml) is
       # published with the run's OIDC identity and needs no secret. The NPM_TOKEN secret is only for a package that has
       # no trusted publisher yet, such as the first publish of a new package; leave it unset once every package has one.

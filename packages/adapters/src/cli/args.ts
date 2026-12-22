@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util"
 import type { AdminActionName } from "@xonava/core/admin"
+import { AUDIT_COMMANDS, parseAuditCommand, type AuditCommand } from "./auditChain"
 
 /** A command line the operator got wrong: reported with the usage exit code, never run. */
 export class UsageError extends Error {
@@ -72,13 +73,14 @@ export type ParsedCommand =
   | { readonly kind: "doctor"; readonly globals: CliGlobals }
   | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined }
   | { readonly kind: "openapi-diff"; readonly globals: CliGlobals; readonly base: string; readonly next: string }
+  | { readonly kind: "audit"; readonly globals: CliGlobals; readonly command: AuditCommand }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
   yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "keep-periods": { type: "string" }, "min-rows": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
-  "dry-run": { type: "boolean" },
+  "dry-run": { type: "boolean" }, anchors: { type: "string" }, out: { type: "string" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
 
@@ -134,6 +136,7 @@ export function usage(): string {
       lines.push(`  ${`${group} ${name} ${spec.positionals.map((p) => `<${p}>`).join(" ")}`.trim().padEnd(28)} ${spec.summary}${confirm}`)
     }
   }
+  for (const [name, spec] of Object.entries(AUDIT_COMMANDS)) lines.push(`  ${`audit ${name}`.padEnd(28)} ${spec.summary}`)
   lines.push(`  ${"doctor".padEnd(28)} Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)`)
   lines.push(`  ${"explain".padEnd(28)} Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)`)
   lines.push(`  ${"openapi diff <base> <next>".padEnd(28)} Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)`)
@@ -148,6 +151,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   const { values, positionals } = parsed
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
+  if (group === "audit") return { kind: "audit", globals: globalsOf(values, env), command: parseAuditCommand(positionals, values, GLOBAL_FLAGS, parseCount) }
   if (group === "doctor") {
     if (positionals.length !== 1) throw new UsageError("doctor takes no arguments, because it checks the whole configuration. Fix: run xonava doctor with only the global flags.")
     for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor, which only reads the configuration. Fix: remove --${flag} from the doctor command.`)

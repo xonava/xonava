@@ -1,10 +1,16 @@
 import { defineEntity } from "@xonava/core/entity"
+import type { AuditRecord } from "@xonava/core/events"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import type { SearchPort } from "@xonava/core/query"
 import { CRUD } from "../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../adapters/src/http/__tests__/canonicalRequest.js"
 import { cursorIntegrity } from "../../adapters/src/http/__tests__/publicReadFixture.js"
 import type { ScaleScenario } from "./scaleSuite.js"
+
+/** A record for the audit chain scenarios: new, so a prune of old records never takes it. */
+export function scaleAuditRecord(index: number): AuditRecord {
+  return { id: `chain-${Date.now()}-${index}`, occurredAt: new Date(), action: "update", resourceType: "item", resourceId: `r${index}`, actor: { id: "scale", kind: "human", authentication: { kind: "anonymous" } } as AuditRecord["actor"], tenantId: "t1", oldValue: { n: index }, newValue: { n: index + 1 } }
+}
 
 /** The paged entity of the scale suite: `id`, a group of about 1000 rows, a seq, and a unique text name. */
 export type ScaleItem = { id: string; grp: string; seq: number; name: string }
@@ -50,6 +56,8 @@ export interface ScaleStores {
   outbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   inbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   auditRetention: { prune(request: unknown): Promise<unknown> }
+  /** The tamper-evident audit chain: `seal` writes sealed records through the real sink, `link` is the chainer, `prune` the chain-aware retention. */
+  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
 }
@@ -93,6 +101,8 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "outbox delivery prune", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.outbox.prune({ publishedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "inbox prune", touches: /inbox_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.inbox.prune({ processedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
+    { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
+    { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
   return scenarios.map((scenario) => { const gap = gaps[scenario.name]; return gap === undefined ? scenario : { ...scenario, knownGap: gap } })

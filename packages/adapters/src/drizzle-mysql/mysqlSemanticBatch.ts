@@ -1,6 +1,6 @@
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
-import type { OutboxRecord } from "@xonava/core/events"
+import type { AuditSealer, OutboxRecord } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { TagGenerationStore } from "../cache/dbTagGenerationStore"
 import { rethrowMySqlWriteError } from "../drizzle-shared/errors"
@@ -15,6 +15,8 @@ import { getMySqlAffectedRows } from "./mysqlUtils"
 /** The tables and stores a semantic batch writes besides the entity tables. Each is needed only by the command kind that uses it. */
 export interface MySqlSemanticBatchTables {
   readonly auditTable?: AnyMySqlTable
+  /** Seals audit records for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
+  readonly auditSealer?: AuditSealer
   readonly outboxTable?: AnyMySqlTable
   readonly mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
   readonly idempotencyTable?: AnyMySqlTable
@@ -60,7 +62,7 @@ export function createMySqlSemanticDialect(args: {
       }
     },
     async audit(record) {
-      await new DrizzleMySqlAuditSink(session, tables.auditTable ?? required("auditTable", "audit")).write(record)
+      await new DrizzleMySqlAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer).write(record)
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")

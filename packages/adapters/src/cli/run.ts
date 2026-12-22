@@ -8,12 +8,15 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { runExplain } from "../explain/explain"
 import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
 import type { OpenApiDocument } from "../openapi/types"
+import { runAuditCommand, type CliAuditChain } from "./auditChain"
 
 /** An operations config as loaded from the user's module, with the optional hook that releases its connections. */
 export interface LoadedOperations {
   readonly config: OperationsConfig
   /** What the project's code needs from its stores, for `xonava doctor`; absent when the module exports none. */
   readonly project?: DoctorProject
+  /** The tamper-evident audit chain handle, for `xonava audit ...`; absent when the module exports none. */
+  readonly auditChain?: CliAuditChain
   readonly close?: () => Promise<void> | void
 }
 
@@ -108,6 +111,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       const exitCode = report.refused + report.errors > 0 ? EXIT.configuration : report.fullScans > 0 ? EXIT.findings : EXIT.ok
       emit(io, json, exitCode === EXIT.ok, { action: "explain", exitCode, result: report }, renderExplain(report), true)
       return exitCode
+    }
+    if (command.kind === "audit") {
+      loaded = await io.loadConfig(command.globals.config)
+      const run = await runAuditCommand(command.command, loaded.auditChain, io.stdout)
+      // An export to stdout is the file itself: nothing is added to it.
+      if (run.text !== "") emit(io, json, run.exitCode === EXIT.ok, { action: `audit.${command.command.name}`, exitCode: run.exitCode, result: run.payload }, run.text, true)
+      return run.exitCode
     }
     loaded = await io.loadConfig(command.globals.config)
     const config = defineOperationsConfig(loaded.config)
