@@ -1,4 +1,5 @@
 import type { IoContext } from "../../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../../operation/pruneCount"
 import { ConfigurationError } from "../../domain/errors"
 import { MAX_DELIVERY_RETRY_DELAY_MS } from "./delivery"
 
@@ -40,6 +41,11 @@ export interface InboxPruneRequest {
 /** An outbox store that can delete published delivery records. Calls are safe to repeat and to overlap. */
 export interface OutboxRetentionPort {
   prune(request: OutboxPruneRequest, io?: IoContext): Promise<DeliveryPruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: OutboxPruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 /** An inbox store that can delete processed records. Calls are safe to repeat and to overlap. */
@@ -95,6 +101,11 @@ export interface OutboxTablePruneResult {
 /** A store that can delete delivered rows of the transactional outbox table. Calls are safe to repeat and to overlap. */
 export interface OutboxTableRetentionPort {
   prune(request: OutboxTablePruneRequest, io?: IoContext): Promise<OutboxTablePruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: OutboxTablePruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 export function validateOutboxTablePrune(request: OutboxTablePruneRequest): { readonly olderThanMs: number; readonly limit: number } {

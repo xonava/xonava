@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../operation/pruneCount"
 import { ConfigurationError } from "../domain/errors"
 import type { WorkflowStatus } from "./types"
 
@@ -33,6 +34,11 @@ export interface WorkflowInstancePruneResult {
 /** A workflow store that can delete finished instances. Calls are safe to repeat and to overlap with dispatch, delivery and signal prunes. */
 export interface WorkflowInstanceRetentionPort {
   pruneInstances(request: WorkflowInstancePruneRequest, io?: IoContext): Promise<WorkflowInstancePruneResult>
+  /**
+   * Dry run: how many rows `pruneInstances` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunableInstances?(request: WorkflowInstancePruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 export function validateWorkflowInstancePrune(request: WorkflowInstancePruneRequest): { readonly olderThanMs: number; readonly limit: number } {

@@ -23,6 +23,7 @@ import type {
 } from "@xonava/core/execution"
 import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobPage, type ListJobsArgs, type RequeueJobArgs } from "@xonava/core/execution"
 import { pageFromRows } from "@xonava/core/domain"
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
@@ -462,6 +463,20 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     return getAffectedRows(result) > 0
   }
 
+  /** The jobs a prune selects: terminal, completed longer ago than the window by the database clock. The prune and its dry-run count both use it. */
+  private expiredJobs(completedTtlMs: number) {
+    return and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < now() - (${completedTtlMs} * interval '1 millisecond')`)
+  }
+
+  /** Dry run: how many jobs `prune` would select now (its own condition), at most `cap`; reads only, takes no lock. */
+  async countPrunable(request: JobPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { completedTtlMs } = validateJobPrune(request)
+    const id = this.jobs.id!
+    // The bound sits inside ARRAY(...) exactly as in `prune`, so the count reads at most `cap` rows however large the backlog is.
+    const [row] = await this.db.select({ n: sql<number>`count(*)::int` }).from(this.jobsTable).where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${this.expiredJobs(completedTtlMs)} LIMIT ${request.cap}))`).limit(1) as Array<{ n: unknown }>
+    return pruneCountOf(Number(row?.n), request.cap)
+  }
+
   /**
    * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
    * their execution history. Jobs go first: a crash in between leaves only history rows without a job, which the
@@ -470,7 +485,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
     const id = this.jobs.id!
-    const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < now() - (${completedTtlMs} * interval '1 millisecond')`)
+    const expired = this.expiredJobs(completedTtlMs)
     const removed = await this.db.delete(this.jobsTable)
       .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })

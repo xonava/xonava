@@ -14,6 +14,7 @@ import ts from "typescript"
 
 /** Errors a developer or operator fixes by changing code, configuration or a call: the rule applies in full. */
 export const REFUSAL_CLASSES = new Set([
+  "UnsafeQueryError",
   "ConfigurationError", "ReadConsistencyUnprovableError", "InvalidPolicyConfigurationError", "UnsupportedCapabilityError",
   "RuntimeCapabilityError", "TenantScopeViolationError", "TransactionUnavailableError", "AuditSinkMissingError", "AuditActorMissingError",
   "OutboxSinkMissingError", "UntypedEffectError", "EffectNotDeferrableError", "WorkflowDefinitionError", "WorkflowVersionError",

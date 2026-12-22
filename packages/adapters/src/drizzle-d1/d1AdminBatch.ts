@@ -1,7 +1,8 @@
-import { and, asc, getTableColumns, inArray, lt, type AnyColumn } from "drizzle-orm"
+import { and, asc, getTableColumns, inArray, lt, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { uuidv7 } from "uuidv7"
 import type { AdminBatchPlan, AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "@xonava/core/admin"
+import { pruneCountOf, type PruneCount } from "@xonava/core/operation"
 import { ConfigurationError, ConflictError, Predicate, type PredicateNode } from "@xonava/core/domain"
 import { requeueOutboxDelivery, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
 import { REQUEUEABLE_JOB_STATUSES, TERMINAL_JOB_STATUSES, requesterJobScope, requesterTenantId, type JobRequester, type StoredJob } from "@xonava/core/execution"
@@ -44,6 +45,9 @@ export const D1_ADMIN_WRITABLE_FIELDS: ReadonlySet<string> = Object.freeze(new S
 ])) as ReadonlySet<string>
 
 /** Each delete or update costs a statement and its guard; the audit record costs one. */
+/** The delivery records an outbox prune selects (`?` state, `?` cutoff). The prune and its dry-run count both use it. */
+const PUBLISHED_EXPIRED = "json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ?"
+
 function pruneRowBudget(maxBatchItems: number | undefined): number {
   const budget = Math.floor(((maxBatchItems ?? 100) - 1) / 2)
   if (budget < 1) throw new ConfigurationError("D1 operator prune needs a batch of at least 3 statements (maxBatchItems)")
@@ -105,6 +109,8 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
   const value = (field: string, input: unknown) => d1ColumnInputValue(column(field), input)
   const executionValue = (field: string, input: unknown) => d1ColumnInputValue(config.columnMap.executions[field]!, input)
   const terminal = [...TERMINAL_JOB_STATUSES]
+  /** The jobs a prune selects: terminal and completed before the cutoff. The prune's read and its dry-run count both use it. */
+  const expired = (cutoff: Date): SQL | undefined => and(inArray(column("status"), terminal), lt(column("completedAt"), d1ColumnInputValue(column("completedAt"), cutoff) as never))
 
   return {
     async requeue({ job, requester, now }) {
@@ -141,6 +147,14 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
       }
     },
 
+    /** Dry run: how many jobs `prune` would select now (the same condition and cutoff), at most `cap`; reads only, plans no batch. */
+    async countPrunable({ completedTtlMs, cap, now }) {
+      const id = column("id")
+      const bounded = sql`${id} IN (SELECT ${id} FROM ${config.jobsTable} WHERE ${expired(new Date(now.getTime() - completedTtlMs))} LIMIT ${cap})`
+      const [row] = await config.db.select({ n: sql<number>`count(*)` } as never).from(config.jobsTable).where(bounded as never).limit(1) as Array<{ n: unknown }>
+      return pruneCountOf(Number(row?.n), cap)
+    },
+
     /**
      * Deletes the finished jobs older than the window, oldest id first, with the execution history of each: the candidates are read
      * first (bounded by the limit and by what one batch holds), then each is deleted by id with the window as its condition, so a
@@ -152,7 +166,7 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
       const id = column("id"), status = column("status"), completedAt = column("completedAt")
       const cutoff = new Date(now.getTime() - completedTtlMs)
       const selected = (await config.db.select({ id } as never).from(config.jobsTable)
-        .where(and(inArray(status, terminal), lt(completedAt, d1ColumnInputValue(completedAt, cutoff) as never)))
+        .where(expired(cutoff))
         .orderBy(asc(id)).limit(wanted).offset(0) as Array<{ id: string }>).map((row) => row.id)
       if (selected.length === 0) return { commands: [], result: { deleted: 0, drained: true } }
       const execJobId = config.columnMap.executions.jobId!, execId = config.columnMap.executions.id!
@@ -270,10 +284,17 @@ export function createD1OutboxAdminBatch(config: D1OutboxAdminBatchConfig): Admi
       return { result: true, commands: [updateCommand({ entity: records, id: recordKey, expectedVersion: row.revision, values: { record: JSON.stringify(next) } })] }
     },
 
+    /** Dry run: how many delivery records `prune` would select now (the same condition and cutoff), at most `cap`; reads only, plans no batch. */
+    async countPrunable({ publishedTtlMs, cap, now }) {
+      const statement = config.database.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${table} WHERE ${PUBLISHED_EXPIRED} LIMIT ?)`).bind("published", deliveryPruneCutoff(now, publishedTtlMs), cap)
+      if (typeof statement.all !== "function") throw new ConfigurationError("This D1 statement cannot list rows, so the operator dry run cannot count the delivery records a prune would delete. Fix: pass a D1 database binding whose prepared statements support all() (the Cloudflare binding does).")
+      return pruneCountOf(Number(((await statement.all<{ n: number }>()).results ?? [])[0]?.n), cap)
+    },
+
     /** Deletes published delivery records older than the window, each pinned to the revision it was read at. */
     async prune({ publishedTtlMs, limit, now }) {
       const wanted = Math.min(limit, pruneRowBudget(config.maxBatchItems))
-      const statement = config.database.prepare(`SELECT record_key, revision FROM ${table} WHERE json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ? ORDER BY record_key LIMIT ?`)
+      const statement = config.database.prepare(`SELECT record_key, revision FROM ${table} WHERE ${PUBLISHED_EXPIRED} ORDER BY record_key LIMIT ?`)
         .bind("published", deliveryPruneCutoff(now, publishedTtlMs), wanted)
       if (typeof statement.all !== "function") throw new ConfigurationError("This D1 statement cannot list rows, so the operator prune cannot select the delivery records to delete. Fix: pass a D1 database binding whose prepared statements support all() (the Cloudflare D1 binding or an equivalent).")
       const rows = (await statement.all<{ record_key: string; revision: number }>()).results ?? []

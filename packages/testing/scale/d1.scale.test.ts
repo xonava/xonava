@@ -15,6 +15,7 @@ import { openShippedD1Database, type D1Fixture } from "../integration/d1/databas
 import { recordD1 } from "./recorders.js"
 import { seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
+import { fullScansOf, isBounded, readSqlitePlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -50,14 +51,8 @@ const dialect = (): SeedDialect => ({
 
 async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Promise<PlanVerdict> {
   const result = await fixture.db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).bind(...statement.params).all()
-  const details = ((result.results ?? []) as { detail: string }[]).map((row) => String(row.detail))
-  const bounded = /\blimit\b/i.test(statement.sql)
-  const fullScans = details.filter((detail) => {
-    const scan = /^SCAN (\S+)(.*)$/.exec(detail)
-    if (scan === null || !big.has(scan[1]!)) return false
-    return !scan[2]!.includes("USING") || (!bounded && !allowIndexWalk)
-  })
-  return { fullScans, plan: details.join("\n") }
+  const plan = readSqlitePlan(((result.results ?? []) as { detail: string }[]).map((row) => String(row.detail)))
+  return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql), allowIndexWalk }).map((access) => access.label), plan: plan.text }
 }
 
 beforeAll(async () => {

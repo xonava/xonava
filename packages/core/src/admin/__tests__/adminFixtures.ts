@@ -98,8 +98,8 @@ export function memoryJobs(seed: StoredJob[] = []) {
       return { applied: true }
     }),
   }
-  const retention = { prune: vi.fn(async () => ({ deleted: 0 })) }
-  const progressRetention = { prune: vi.fn(async () => ({ deleted: 0 })) }
+  const retention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
+  const progressRetention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
   return { jobs, store, admin, retention, progressRetention }
 }
 
@@ -135,8 +135,16 @@ export function memoryWorkflows(seed: WorkflowInstance[] = []) {
       return true
     }),
   }
-  const signalRetention = { prune: vi.fn(async () => ({ deleted: 0 })) }
-  return { instances, store, admin, signalRetention }
+  const signalRetention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
+  const instanceRetention = { pruneInstances: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })), countPrunableInstances: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
+  return { instances, store, admin, signalRetention, instanceRetention }
+}
+
+export const MONTHLY_SEQUENCE = { name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" } as const
+
+export function memoryTemporal() { return { retention: { prune: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) } } }
+export function memorySequence() {
+  return { retention: { prune: vi.fn(async (_request: { name: string; beforePeriod: string; limit?: number }) => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }, definitions: [MONTHLY_SEQUENCE, { name: "forever", reset: "never", timeZone: "UTC" }] as never }
 }
 
 export function delivery(messageId: string, scope: ExecutionScope, overrides: Partial<OutboxDeliveryRecord> = {}): OutboxDeliveryRecord {
@@ -159,7 +167,7 @@ export function memoryOutbox(seed: OutboxDeliveryRecord[] = []) {
     }),
     requeue: vi.fn(async (key) => { const id = `${key.scopeId}|${key.messageId}`; const found = records.get(id); if (!found) throw new Error("missing"); const next = requeueOutboxDelivery(found); records.set(id, next); return next }),
   }
-  const retention = { prune: vi.fn(async () => ({ deleted: 0 })) }
+  const retention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
   const tableRetention = { prune: vi.fn(async () => ({ deleted: 0, undelivered: 0 })) }
   return { records, store, admin, retention, tableRetention }
 }
@@ -178,6 +186,8 @@ export interface Harness {
   readonly jobs: ReturnType<typeof memoryJobs>
   readonly workflows: ReturnType<typeof memoryWorkflows>
   readonly outbox: ReturnType<typeof memoryOutbox>
+  readonly temporal: ReturnType<typeof memoryTemporal>
+  readonly sequence: ReturnType<typeof memorySequence>
   readonly operators: OperatorRequest[]
   /** The persistence the environment runs on (the semantic provider records its batches in `received`). */
   readonly persistence: PersistenceProvider
@@ -189,6 +199,8 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
   const jobs = memoryJobs(options.jobSeed)
   const workflows = memoryWorkflows(options.workflowSeed)
   const outbox = memoryOutbox(options.outboxSeed)
+  const temporal = memoryTemporal()
+  const sequence = memorySequence()
   const persistence = options.semantic === true ? createSemanticTestProvider() : transactionProvider()
   const environment = createOperationContext({
     persistence: persistence as PersistenceProvider, runtimeCapabilities: { deferredExecution: false, cache: false },
@@ -198,10 +210,11 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
   const config = defineOperationsConfig({
     environment, operator: (request) => { operators.push(request); return requestFor(request, options.scope, undefined, options.actor) }, authorize: options.authorize ?? allowAll,
     jobs: bound({ store: jobs.store, admin: jobs.admin, retention: jobs.retention, progressRetention: jobs.progressRetention }),
-    workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention, ...(options.registry === undefined ? {} : { registry: options.registry }) }),
+    workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention, instanceRetention: workflows.instanceRetention, ...(options.registry === undefined ? {} : { registry: options.registry }) }),
     outbox: bound({ store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention }),
+    temporal: bound(temporal), sequence: bound(sequence),
   })
-  return { config, audits, jobs, workflows, outbox, operators, persistence: persistence as PersistenceProvider }
+  return { config, audits, jobs, workflows, outbox, temporal, sequence, operators, persistence: persistence as PersistenceProvider }
 }
 
 export { createAuthorizedExecutionPlan }

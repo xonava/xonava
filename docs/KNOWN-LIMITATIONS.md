@@ -297,7 +297,10 @@ None at present.
   model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
   [Certification scope](#certification-scope)).
 - **Workflow, temporal and sequence retention (0.9).** `workflowInstanceRetentionPrune`, `temporalRetentionPrune` and
-  `sequenceRetentionPrune` are runner prunes only; like the audit, idempotency and inbox prunes they have no admin or CLI action.
+  `sequenceRetentionPrune` run as runner prunes and, since 0.10, as `xonava workflows prune-instances`, `temporal prune` and
+  `sequence prune` (with `--dry-run`). The audit, idempotency and inbox prunes still have no admin or CLI action. On D1 the three
+  CLI prunes are refused: a D1 batch can guard only the row it read, and these depend on a parent, a snapshot or a three-column key.
+  A dry run (every prune) reports a capped count (10,000 or more) from the store's own selection; it is a snapshot, a tree of finished workflow instances is counted level by level, the outbox table prune and a custom store without `countPrunable` refuse it, and D1 counts only `jobs prune` and `outbox prune`.
   Only finished workflow instances older than the window (at least 24 hours) are deleted, with their signals, once their children are gone.
   Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
   A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
@@ -486,6 +489,14 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
 
+- **`xonava explain` and `doctor` read a plan, not a workload (0.10).** `explain` plans only the statements the project declares, with the
+  parameter values it gives, so a plan can differ from the one a different value gets; it flags a table only when a bounded count finds at
+  least `--min-rows` rows (default 1000), so on a small or freshly created copy it reports `not meaningful`. The index it suggests comes from
+  the statement's equality, range and order columns alone: it reads no statistics, does not weigh the write cost of the index, and gives no
+  suggestion for an `OR` filter or a leading-wildcard match (the full-text generators serve those). `doctor` compares index names, not
+  definitions: an index with the right name and the wrong columns passes. A PostgreSQL table outside the search path with no
+  `frameworkSchema` or schema in its declaration, and copies in several schemas, counts an index only when every copy has it. `openapi diff` reads JSON only and compares two documents the
+  caller supplies; it does not fetch the released document.
 - **On D1 four actions are still refused.** D1 has no interactive transactions, so the job retry and cancel, workflow retry and outbox retry and prune actions run as one atomic D1 batch with their audit record (`atomicBatchAdminPorts`, `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`). `workflows.cancel` (it also closes a variable set of pending signal receipts, and a concurrent signal insert does not touch the instance row, so a race cannot be guarded) and the three prunes whose prunability depends on another table's row (`jobs.prune-progress`, `workflows.prune-signals`, `outbox.prune-table`) are refused with a configuration error (exit 6) before anything is touched. A D1 prune is one bounded batch of at most 49 rows (100 statements, two per delete plus the audit record); run it again for more. The application's authorization plan must list `D1_ADMIN_WRITABLE_FIELDS` as writable.
 - **A prune is one batch per transaction**, each with its own audit record (at most `--limit` rows, at most `--max-batches` batches); a failure or Ctrl-C stops it at a batch boundary and the batches already done stay deleted and audited. On D1 a prune is one atomic batch of at most 49 rows (`--max-batches` has no effect); run it again while `moreRemaining` is true.
 - **Denied actions are not audited**, consistent with the core pipeline: it authorizes before the transaction and audits only operations that ran.
