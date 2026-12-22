@@ -44,6 +44,12 @@ export interface FrameworkRequestNormalization {
   readonly routeBindings: CrudRouteBindings & Readonly<Record<string, CompiledRouteBinding>>
   readonly resolverBindings: ReadonlyMap<string, CompiledScopeResolverBinding>
   readonly trustedHeaders?: readonly string[]
+  /**
+   * Set when `resolveTrustedSession`, `resolveAdmissionEvidence` or delegation checks read the request body. Write handlers
+   * then read it (bounded by the route's limit) before calling them, so an unauthenticated caller's body is read too.
+   * Read it through `request.clone()`.
+   */
+  readonly readsRequestBody?: boolean
   resolveTrustedSession(args: { readonly request: Request; readonly route: CompiledRouteBinding }): Promise<TrustedFrameworkSession | undefined>
   resolveAdmissionEvidence(args: {
     readonly request: Request
@@ -81,7 +87,10 @@ export interface FrameworkAdapterDeps {
   /** Resolves the client IP from trusted runtime context. Forwarded headers are never used by the framework. */
   resolveClientIp?: TrustedClientIpResolver
   resolveHttpMetadata?: (request: Request) => HttpRequestMetadata | undefined
-  assertValidCsrf(request: Request): void
+  /** Throws (or rejects) to refuse a write. Runs after session resolution and before the body is read. */
+  assertValidCsrf(request: Request): void | Promise<void>
+  /** Set when `assertValidCsrf` reads a token from the request body (through `request.clone()`); write handlers then read it first. */
+  csrfReadsRequestBody?: boolean
   resolveAbacBundle(args: {
     moduleKey: string
     context: RequestContext

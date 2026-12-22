@@ -81,6 +81,10 @@
       "types": "./dist/contracts/object-store/index.d.ts",
       "default": "./dist/contracts/object-store/index.js"
     },
+    "./contracts/secret-provider": {
+      "types": "./dist/contracts/secret-provider.d.ts",
+      "default": "./dist/contracts/secret-provider.js"
+    },
     "./contracts/shared-conformance": {
       "types": "./dist/contracts/shared-conformance.d.ts",
       "default": "./dist/contracts/shared-conformance.js"

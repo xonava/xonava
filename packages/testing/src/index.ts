@@ -42,3 +42,5 @@ export type {
   AtomicRollbackContractOptions,
   TenantOccContractOptions,
 } from "./contracts/shared-conformance"
+export { runSecretProviderConformanceTests } from "./contracts/secret-provider"
+export type { SecretProviderHarness } from "./contracts/secret-provider"

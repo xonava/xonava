@@ -36,12 +36,13 @@
       "./openfeature",
       "./opentelemetry",
       "./pg-certificate",
+      "./secrets",
       "./server",
       "./storage"
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",
-      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/shared-conformance", "./openapi", "./predicates",
+      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/secret-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]
   }

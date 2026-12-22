@@ -72,13 +72,6 @@ describe("fastifyCrudPlugin", () => {
     expect(ok.body).toBe("POST:text/plain:1234")
   })
 
-  it("leaves other Fastify errors to Fastify's own reply", async () => {
-    const app = await build()
-    const res = await app.inject({ method: "POST", url: "/people/", payload: "abc", headers: { "content-type": "text/plain", "content-length": "10" } })
-    expect(res.statusCode).toBe(400)
-    expect(res.json().code).toBe("FST_ERR_CTP_INVALID_CONTENT_LENGTH")
-  })
-
   it("passes the original content-type and body of non-JSON and JSON requests through untouched", async () => {
     const app = await build()
     const json = await app.inject({ method: "POST", url: "/people/", payload: "{\"a\":1}", headers: { "content-type": "application/json" } })

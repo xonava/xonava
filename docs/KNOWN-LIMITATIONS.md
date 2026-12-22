@@ -476,6 +476,9 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 ## HTTP adapters
 
+- **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it before the caller is admitted, and this cannot be detected; it is bounded by the route's limit. The one way around that bound is `new Request(request)` (or passing the request to `fetch`) inside such a step when no `Content-Length` is declared: the platform copies the original body, past any replacement on the object. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.
+- **Overload protection (0.10, opt-in) is per process.** A stream silent for `streamIdleTimeoutMs` is cancelled, so quiet event streams need a heartbeat or an unwrapped route. It counts requests to the handlers you pass it to, not jobs, consumers or hand-written routes you do not wrap. The database signal is a probe you supply (D1 has no pool to ask), and it counts waiting callers, not waiting time. A refusal is not audited.
+
 - **`reportError` is request-scoped to an adapter.** The reporter is read from the adapter that received the request. A CRUD or write handler called directly (not through the Hono, Fetch, Next.js, Express or Fastify adapter) answers its own errors without reporting them. Errors that a reporter itself throws or rejects with are dropped, not logged.
 
 ## Idempotency policy
@@ -536,3 +539,19 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
 - **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+
+## Secrets providers (0.10)
+
+- **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public
+  API documentation, and the request signing against AWS's published test vectors. No Vault server, AWS account or real
+  credential was used. Read one secret of each kind in your own environment before you rely on them.
+- **Read-only.** The contract resolves secrets; it cannot create, list or delete them. A per-tenant key is created by
+  your provisioning step before the tenant's first write.
+- **No retries.** A failed read is reported; wrap the provider with a [resilience](spec/resilience.md) policy to retry.
+- **Vault:** KV version 2 only; you supply the token (no AppRole or Kubernetes login, no renewal).
+- **AWS:** `GetSecretValue` only. You supply credentials or a function that returns them; instance, container and
+  web-identity roles need the AWS SDK's credential chain passed in that function.
+- **Memory:** `dispose` overwrites binary values. Text cannot be overwritten in JavaScript, and copies made by the
+  platform (request bodies, decoded responses) are left to the garbage collector.
+- **Rotation is noticed after the cache expires** (`ttlMs`, 5 minutes by default) unless you call `refresh` or
+  `invalidate` in each process.

@@ -5,7 +5,7 @@ import type { ReadableStream } from "node:stream/web"
 import { createFrameworkErrorHandler } from "../http/handleFrameworkCoreError"
 import { API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH, createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
 import { crudHttpRoutes, invokeHttpHandler, type HttpHandler, type HttpCrudHandlers } from "../http/frameworkAdapter"
-import { nodeAbortSignal, nodeRequest, readNodeBody, responseHeaders, validateNodeOptions, type NodeHttpAdapterOptions } from "../http/nodeAdapter"
+import { nodeAbortSignal, nodeRequest, mustCloseConnection, nodeRequestBody, responseHeaders, validateNodeOptions, type NodeHttpAdapterOptions } from "../http/nodeAdapter"
 
 export type ExpressAdapterOptions = NodeHttpAdapterOptions
 
@@ -17,12 +17,13 @@ export function createExpressHandler(handler: HttpHandler, options: ExpressAdapt
     const run = async () => {
       let response: Response
       try {
-        const body = await readNodeBody(request, request.body as unknown, maxBodyBytes)
+        const body = nodeRequestBody(request, request.body as unknown, maxBodyBytes)
         const fetchRequest = nodeRequest(request, request.originalUrl, origin, body, abort.signal)
         response = await invokeHttpHandler(handler, fetchRequest, request.params as Record<string, string>, options)
       } catch (error) {
         response = createFrameworkErrorHandler(options)(error)
       }
+      if (mustCloseConnection(request)) reply.setHeader('connection', 'close')
       reply.status(response.status)
       for (const [name, value] of responseHeaders(response.headers)) reply.setHeader(name, value)
       if (request.method === 'HEAD' || !response.body) {

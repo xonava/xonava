@@ -68,7 +68,7 @@ describe.each(['fastify', 'express'])('%s live Node transport', kind => {
   })
 
   it('enforces body limits for chunked requests without Content-Length', async () => {
-    const handler = vi.fn(() => new Response('unexpected'))
+    const handler = vi.fn(async (req: Request) => { await req.arrayBuffer(); return new Response('unexpected') })
     const url = await liveServer(kind, handler, 4)
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const client = httpRequest(url, { method: 'POST', headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' } }, response => { response.resume(); resolve(response.statusCode) })
@@ -76,8 +76,8 @@ describe.each(['fastify', 'express'])('%s live Node transport', kind => {
       client.write('123')
       client.end('45')
     })
+    // Without a declared length the limit is found where the body is read.
     expect(status).toBe(413)
-    expect(handler).not.toHaveBeenCalled()
   })
 
   it('preserves invalid UTF-8 bytes for strict framework validation', async () => {
