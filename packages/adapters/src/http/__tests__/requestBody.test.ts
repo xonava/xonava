@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
-import { RequestBodyNotAcceptedError, UnsupportedMediaTypeError, parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
+import { RequestBodyNotAcceptedError, UnsupportedMediaTypeError, limitRequestBody, parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import type { FrameworkAdapterDeps } from "../../server"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { resolveTrustedClientIp } from "../trustedClientIp"
@@ -353,5 +353,57 @@ describe("HTTP request boundary helpers", () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: "Invalid JSON body", code: "INVALID_JSON" })
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+describe("limitRequestBody", () => {
+  const streamed = (text: string, headers: Record<string, string> = {}, cancel = vi.fn()) => new Request("https://example.test", { method: "POST", headers, duplex: "half", body: new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(new TextEncoder().encode(text)); controller.close() }, cancel,
+  }, { highWaterMark: 0 }) } as RequestInit)
+
+  it.each([
+    ["no declared length", {}],
+    ["a chunked body that also declares a length", { "content-length": "1", "transfer-encoding": "chunked" }],
+    ["an unreadable length", { "content-length": "abc" }],
+    ["a negative length", { "content-length": "-1" }],
+  ])("bounds a body with %s", async (_name, headers: Record<string, string>) => {
+    const request = streamed("12345", headers)
+    limitRequestBody(request, 4)
+    await expect(request.text()).rejects.toMatchObject({ code: "REQUEST_BODY_TOO_LARGE" })
+  })
+
+  it.each([["0"], ["4"]])("leaves a body with a declared length of %s to the transport", (length) => {
+    const request = streamed("1234", { "content-length": length })
+    limitRequestBody(request, 4)
+    expect(Object.keys(request)).not.toContain("json")
+    expect(Object.getOwnPropertyDescriptor(request, "json")).toBeUndefined()
+  })
+
+  it("serves bytes and form data through the bound, up to and including the limit", async () => {
+    const bytes = streamed("abcd")
+    limitRequestBody(bytes, 4)
+    const reader = bytes as unknown as { bytes?: () => Promise<Uint8Array> }
+    if ("bytes" in Request.prototype) expect([...await reader.bytes!()]).toEqual([97, 98, 99, 100])
+    const form = streamed("a=1", { "content-type": "application/x-www-form-urlencoded" })
+    limitRequestBody(form, 3)
+    expect((await form.formData()).get("a")).toBe("1")
+    expect(form.bodyUsed).toBe(true)
+  })
+
+  it("passes a cancellation on to the original body", async () => {
+    const cancel = vi.fn()
+    const request = streamed("x", {}, cancel)
+    limitRequestBody(request, 4)
+    await request.body!.cancel("done")
+    expect(cancel).toHaveBeenCalledWith("done")
+  })
+
+  it("does nothing to a request without a body or with a used one", async () => {
+    const empty = new Request("https://example.test")
+    limitRequestBody(empty, 4)
+    expect(empty.body).toBeNull()
+    const used = streamed("x")
+    await used.text()
+    expect(() => limitRequestBody(used, 4)).not.toThrow()
   })
 })
