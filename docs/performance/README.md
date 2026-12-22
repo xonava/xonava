@@ -48,7 +48,7 @@ stores), so one script runs against any release; a release that cannot serve a r
 
 ## The regression limit in the release check
 
-The pg share of `npm run verify:release` runs `compareReleases.mjs --gate` against the latest published release (about two and a half minutes on a shared 4 vCPU machine; the budget is three).
+The pg share of `npm run verify:release` runs `compareReleases.mjs --gate` against the latest published release (about two minutes on a shared 4 vCPU machine; the budget is three).
 
 - It blocks only when an operation is `slower` and even the first quartile of its ratios is beyond **25%**.
 - A flagged operation is then measured again, from scratch (a new set of rounds). It blocks only if the second measurement flags it too, so

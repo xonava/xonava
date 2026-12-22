@@ -372,7 +372,7 @@ None at present.
 
 - **Hash masking costs one HMAC per masked value, only where an operation supplies a `maskingKey`.** The CRUD routes never do (a `mask` field policy there is a fixed replacement), so the cost is not on the HTTP path and was not reduced: it is about 20 microseconds per value (four SHA-256 blocks in portable JavaScript), and a faster HMAC needs a key-pad API that is not part of 0.10.
 - **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
-- **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it.
+- **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
 ## Jobs and schedules
 
