@@ -15,7 +15,6 @@ const cases: ReadonlyArray<readonly [string, string, string]> = [
   ["idempotency completed prune", `SELECT 1 FROM ${S}.idempotency_receipts WHERE status = 'completed' AND completed_at < now() - interval '1 day' LIMIT 10`, "idempotency_receipts_completed_idx"],
   ["idempotency abandoned prune", `SELECT 1 FROM ${S}.idempotency_receipts WHERE status = 'in-progress' AND created_at < now() - interval '1 day' LIMIT 10`, "idempotency_receipts_abandoned_idx"],
   ["idempotency finalizer poll", `SELECT 1 FROM ${S}.idempotency_receipts WHERE status = 'business-committed' AND pending_invalidations IS NOT NULL AND (finalizer_claim_expires_at IS NULL OR finalizer_claim_expires_at < now()) LIMIT 10`, "idempotency_receipts_finalizer_idx"],
-  ["job prune", `SELECT id FROM ${S}.jobs WHERE status IN ('succeeded','failed','dead_letter','cancelled') AND completed_at < now() - interval '1 day' LIMIT 10`, "jobs_completed_idx"],
   ["outbox table prune", `SELECT id FROM ${S}.outbox_events WHERE created_at < now() - interval '1 day' ORDER BY created_at, id LIMIT 10`, "outbox_events_created_idx"],
   ["inbox delivery prune", `SELECT record_key FROM ${S}.inbox_records WHERE record->>'state' = 'processed' AND record->>'processedAt' < '2026-01-01T00:00:00.000Z' LIMIT 10`, "inbox_records_processed_idx"],
   ["outbox delivery prune", `SELECT record_key FROM ${S}.outbox_delivery_records WHERE record->>'state' = 'published' AND record->>'publishedAt' < '2026-01-01T00:00:00.000Z' LIMIT 10`, "outbox_delivery_records_published_idx"],
@@ -47,6 +46,22 @@ describe("PostgreSQL retention and admin indexes (0013)", () => {
   }
 
   it.each(cases)("%s uses its index", async (_label, sql, index) => { expect(await plan(sql)).toContain(index) })
+
+  it("job prune uses its index", async () => {
+    // On a nearly empty table every index costs the same and the planner may take any of them: give it finished jobs, few of them old.
+    const client = await pool.connect()
+    try {
+      await client.query("BEGIN")
+      await client.query(`INSERT INTO ${S}.jobs (id, job_type, job_version, tenant_id, scope, payload, status, run_at, idempotency_scope, fingerprint, completed_at)
+        SELECT 'prune-plan-' || n, 'plan', 1, 't' || n % 20, 'tenant', '{}', 'succeeded', now(), 'plan', 'f', now() - CASE WHEN n % 100 = 0 THEN interval '2 days' ELSE interval '1 hour' END FROM generate_series(1, 5000) AS n`)
+      await client.query(`ANALYZE ${S}.jobs`)
+      const plan = (await client.query(`EXPLAIN SELECT id FROM ${S}.jobs WHERE status IN ('succeeded','failed','dead_letter','cancelled') AND completed_at < now() - interval '1 day' LIMIT 10`)).rows.map((row) => String(row["QUERY PLAN"])).join("\n")
+      expect(plan).toContain("jobs_completed_idx")
+    } finally {
+      await client.query("ROLLBACK")
+      client.release()
+    }
+  })
 
   it("the idempotency prune's OR of completed and abandoned receipts is served by both partial indexes", async () => {
     const text = await plan(`SELECT 1 FROM ${S}.idempotency_receipts WHERE ((status = 'completed' AND completed_at < now() - interval '1 day') OR (status = 'in-progress' AND created_at < now() - interval '1 day')) LIMIT 10`)

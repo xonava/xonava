@@ -139,7 +139,7 @@ export const STARTER_TEMPLATES: Readonly<Record<"pg" | "mysql" | "d1", StarterTe
         "@cloudflare/workers-types": "5.20261217.1",
         "@xonava/testing": "*",
         "esbuild": "0.28.2",
-        "miniflare": "5.20261208.1",
+        "miniflare": "5.20261216.0",
         "vitest": "^5.1.2"
       }
     }
