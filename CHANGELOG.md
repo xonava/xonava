@@ -19,6 +19,8 @@ A patch release. No default changes and no migration.
 - **D1: claiming many due schedules or jobs at once.** A schedule claim failed from about 30 rows, and a job claim through a
   session without `UPDATE ... RETURNING` from about 50, because D1 allows 100 bound parameters in one statement. A claim now
   binds its ids and tokens as one JSON parameter.
+- **Secrets cache:** when a caller's deadline passed just as a read started, the cancelled read was left as an unhandled
+  promise rejection, which can stop a Node.js process.
 
 ### Added
 
