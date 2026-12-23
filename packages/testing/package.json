@@ -87,6 +87,10 @@
       "types": "./dist/contracts/secret-provider.d.ts",
       "default": "./dist/contracts/secret-provider.js"
     },
+    "./contracts/approvals": {
+      "types": "./dist/contracts/approvals.d.ts",
+      "default": "./dist/contracts/approvals.js"
+    },
     "./contracts/shared-conformance": {
       "types": "./dist/contracts/shared-conformance.d.ts",
       "default": "./dist/contracts/shared-conformance.js"

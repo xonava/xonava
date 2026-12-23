@@ -9,6 +9,9 @@ import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/t
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, startSpan } from "../telemetry/tracing"
 import { ConfigurationError, FrameworkCoreError } from "../domain/errors"
 import { assertExecutionActive } from "./deadline"
+import { consumeApplyGrant, type ApplyGrant } from "./applyGrant"
+import { canonicalJsonString } from "../serialization/canonicalJson"
+import { sha256Hex } from "../serialization/sha256"
 
 export type { OperationDefinition, StandardAtomicity, StandardAtomicityMode, AtomicBatchAtomicity, OperationAtomicity, OperationKind, StandardOperationDefinition, StandardReadOperationDefinition, StandardMutationOperationDefinition, AtomicBatchOperationDefinition, OperationAuditConfig, OperationAuthorizationPort } from "./operationDefinition"
 export type { AuditGuarantee } from "./operationDefinition"
@@ -125,10 +128,11 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   const startedAt = safeNow(operation)
   let joinedPendingParent = false
   try {
+    const grant = admitApproval(args.definition, args.operation, args.input)
     if (joinedParent && isAtomicBatchDefinition(args.definition)) throw new ConfigurationError(`Atomic-batch operation ${args.definition.key} refused: it cannot join another operation's transaction, because a batch commits on its own. Fix: invoke it from outside a transaction, or declare standard atomicity.`)
     const result = isAtomicBatchDefinition(args.definition)
-      ? await runAtomicBatchOperation({ operation, definition: args.definition, input: args.input, ...(notRouteBound ? { nested: true } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
-      : await runStandardOperation({ operation, definition: args.definition, input: args.input, createNestedInvoke, ...(notRouteBound ? { nested: true } : {}), ...(joinedParent && args.nested ? { joinedParent, joinedScope: args.nested.scope.assertOpen } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
+      ? await runAtomicBatchOperation({ operation, definition: args.definition, input: args.input, ...(grant ? { grant } : {}), ...(notRouteBound ? { nested: true } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
+      : await runStandardOperation({ operation, definition: args.definition, input: args.input, createNestedInvoke, ...(grant ? { grant } : {}), ...(notRouteBound ? { nested: true } : {}), ...(joinedParent && args.nested ? { joinedParent, joinedScope: args.nested.scope.assertOpen } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
     joinedPendingParent = joinedParent !== undefined
     emitCompleted(operation, args.definition, startedAt, operation.effectFailures.length > 0 ? "committed_with_effect_failures" : "success")
     endSpanOk(span)
@@ -146,6 +150,13 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
     if (joinedPendingParent && joinedParent) joinedParent.effects.onDispose(() => operation.dispose())
     else operation.dispose()
   }
+}
+
+/** An operation that declares `approval` needs a genuine grant for exactly this run; a nested run never carries one. */
+function admitApproval<TInput>(definition: { readonly key: string; readonly approval?: unknown }, environment: OperationEnvironment, input: TInput): ApplyGrant | undefined {
+  if (definition.approval === undefined) return undefined
+  const scope = environment.request?.scope
+  return consumeApplyGrant(environment.applyGrant, { operationKey: definition.key, tenantId: scope?.kind === "tenant" ? scope.tenantId : undefined, inputDigest: () => sha256Hex(new TextEncoder().encode(canonicalJsonString(input))) })
 }
 
 /**

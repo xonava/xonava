@@ -25,3 +25,4 @@ export { mysqlCursorSortIndexSql, type CursorSortIndexEntity, type CursorSortInd
 export * from "./fullTextSearch"
 export * from "./drizzleAuditChain"
 export * from "./drizzleWebhookStore"
+export * from "./approvalEntities"

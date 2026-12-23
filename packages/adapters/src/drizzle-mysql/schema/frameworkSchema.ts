@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { bigint, binary, boolean, check, customType, datetime, double, foreignKey, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
 import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
 
@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0022_webhooks"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0022_webhooks"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -33,6 +33,8 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   schedules: "schedules",
   webhookEndpoints: "webhook_endpoints",
   webhookDeliveries: "webhook_deliveries",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
 })
 
@@ -414,12 +416,56 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
   ])
 
+  const approvals = table(names.approvals, {
+    id: id("id", 100).primaryKey(),
+    tenantId: id("tenant_id", 100).notNull(),
+    operationKey: id("operation_key", 255).notNull(),
+    definitionVersion: int("definition_version").notNull(),
+    status: id("status", 16).notNull(),
+    revision: int("revision").notNull(),
+    payload: mediumtext("payload").notNull(),
+    inputDigest: id("input_digest", 100).notNull(),
+    proposerId: id("proposer_id", 255).notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: id("resource_type", 128).notNull(),
+    resourceId: id("resource_id", 255).notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: int("required_approvals").notNull(),
+    createdAtMs: bigintNumber("created_at_ms").notNull(),
+    expiresAtMs: bigintNumber("expires_at_ms").notNull(),
+    closedAtMs: bigintNumber("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = table(names.approvalDecisions, {
+    id: id("id", 100).primaryKey(),
+    tenantId: id("tenant_id", 100).notNull(),
+    approvalId: id("approval_id", 100).notNull(),
+    approverId: id("approver_id", 255).notNull(),
+    approver: text("approver").notNull(),
+    decision: id("decision", 8).notNull(),
+    inputDigest: id("input_digest", 100).notNull(),
+    reason: text("reason"),
+    decidedAtMs: bigintNumber("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fk`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: id("migration_id", 100).primaryKey(),
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, schemaVersion }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -445,4 +491,6 @@ export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.j
 export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
 export const xonavaWebhookEndpoints: MySqlFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
 export const xonavaWebhookDeliveries: MySqlFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaApprovals: MySqlFrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: MySqlFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion

@@ -61,6 +61,10 @@
       "types": "./dist/aggregate/index.d.ts",
       "default": "./dist/aggregate/index.js"
     },
+    "./approval": {
+      "types": "./dist/approval/index.d.ts",
+      "default": "./dist/approval/index.js"
+    },
     "./domain": {
       "types": "./dist/domain/index.d.ts",
       "default": "./dist/domain/index.js"

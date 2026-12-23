@@ -576,6 +576,23 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
 - **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
 
+## Approvals (0.11)
+
+- `approval: "required"` and the apply grant cover writes made through operations. SQL an administrator runs, and a provider
+  the application holds outside an operation, are not covered. The list of protected entities is per process and keyed by
+  `namespace:name`.
+- While a proposal is applied, only the held operation itself may write protected entities: an operation it invokes may not.
+- Encrypted fields in a held input are recognised by name from the entities listed in `approval.writes`, and secrets by
+  credential-like key names. An input that hides either under another name is stored in clear unless the service has
+  `fieldEncryption`.
+- `get` returns the held input to whoever `authorize` lets read, without field masking.
+- On PostgreSQL the apply is serializable: a concurrent direct change to the target that the business write does not touch
+  may be ordered after the apply instead of refusing it. On MySQL such a change waits for the apply.
+- Applying over HTTP does not invalidate CRUD cache tags of the written entity; a cached route needs its own invalidation.
+- Proposals need a tenant request.
+- When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
+- Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
+
 ## Secrets providers (0.10)
 
 - **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public

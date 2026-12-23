@@ -18,3 +18,5 @@ export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtec
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
 export { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts, DEFAULT_WEBHOOK_BASE_PATH } from "./webhooks"
 export type { WebhookHttpHandlers, WebhookHttpHandlersOptions } from "./webhooks"
+export { createApprovalHandlers } from "./approvalHandlers"
+export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"

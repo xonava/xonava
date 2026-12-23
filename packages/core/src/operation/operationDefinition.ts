@@ -7,6 +7,7 @@ import type { AuditFieldClassifications, AuditValueLimits } from "../events/dura
 import type { AuditReasonConfig } from "../events/durability/auditReason"
 import type { OperationDataAccessDeclaration } from "./operationResources"
 import type { AuthorizedExecutionPlan } from "../security"
+import type { OperationApprovalConfig } from "./approvalDefinition"
 
 export type MaybePromise<T> = T | Promise<T>
 
@@ -116,6 +117,11 @@ export interface BaseOperationDefinition<TInput, TResult, TBeforeOperation = Pre
   outbox?: { required: boolean }
   /** Explicit logical datasource and resource authority requested by this operation. */
   dataAccess?: OperationDataAccessDeclaration
+  /**
+   * The operation runs only by applying an approved proposal (`@xonava/core/approval`); running it directly is refused.
+   * Mutations only.
+   */
+  approval?: OperationApprovalConfig<TInput>
 }
 
 export interface StandardReadOperationDefinition<TInput, TResult> extends BaseOperationDefinition<TInput, TResult, PreparationOperationContext> {

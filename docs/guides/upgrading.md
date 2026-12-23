@@ -283,7 +283,7 @@ Newest version first. Each note names what fails after the upgrade and the steps
 
 ### Upgrading to 0.11.0: from 0.10.x
 
-Apply the migrations below on your database before deploying; the schema version check lists them. The first adds the nullable
+Apply three migrations on your database before deploying; the schema version check lists them. The first adds the nullable
 `audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
 `NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
 
@@ -292,6 +292,16 @@ Apply the migrations below on your database before deploying; the schema version
 | PostgreSQL | `0017_audit_reason.sql`   | Safe to re-run                       |
 | MySQL      | `0019_audit_reason.sql`   | Apply exactly once, after `0018`     |
 | D1         | `0018_audit_reason.sql`   | Apply exactly once, after `0017`     |
+
+The second creates the two tables of [approvals](approvals.md), which stay empty unless you use the approval service:
+
+| Database   | Migration             | Notes                            |
+|------------|-----------------------|----------------------------------|
+| PostgreSQL | `0018_approvals.sql`  | Safe to re-run                   |
+| MySQL      | `0020_approvals.sql`  | Safe to re-run, after `0019`     |
+| D1         | `0019_approvals.sql`  | Safe to re-run, after `0018`     |
+
+Approvals are opt-in: nothing changes for an operation or entity that does not declare `approval`.
 
 Also apply the [webhooks](webhooks.md) migration, whether or not you use webhooks: the schema version check lists it. It
 only creates two tables: PostgreSQL `0020_webhooks.sql`, MySQL `0022_webhooks.sql`, D1 `0021_webhooks.sql`.
