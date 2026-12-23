@@ -270,7 +270,7 @@ export async function assertMembershipRace(store: MembershipStore): Promise<void
       const repository = scoped.repository<Appointment>(appointments.entity as never)
       expect(await repository.findOneWhere!(guarded)).not.toBeNull()
       // Outside the transaction, so on another pooled connection, and committed when it returns.
-      await store.provider.repository<Link>(linkDescriptor as never).deleteWhere!(Predicate.eq("appointmentId", "r-1"))
+      await store.provider.repository<Link>(linkDescriptor as never).deleteWhere!(Predicate.eq("appointmentId", "r-1"), {} as never)
       const options = { optimisticConcurrency: { expectedVersion: 1 } }
       written = write === "update"
         ? await repository.updateOneWhereReturning!(guarded, { note: "late" }, options)
@@ -301,7 +301,7 @@ const assignments = defineEntity<Link, never, never>({
 export async function assertMembershipPagesAndIncludes(store: MembershipStore): Promise<void> {
   const { rows, links } = seed(40)
   await store.reset(rows, links)
-  const open: AbacPolicy = { source: { policyId: "assignments", scopeType: "tenant_default" }, moduleKey: "app.assignments", effect: "allow", priority: 1, payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: all, userFilters: all } } }
+  const open: AbacPolicy = { source: { policyId: "assignments", scopeType: "tenant_default" }, moduleKey: "app.assignments", effect: "allow", priority: 1, payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: all, userFilters: all } } as never }
   for (const variant of variants.slice(0, 3)) {
     const me = "s-1"
     const expected = rows.filter((row) => row.tenantId === "t-a" && variant.visible(modelOf(row, links), me)).map((row) => row.id)
