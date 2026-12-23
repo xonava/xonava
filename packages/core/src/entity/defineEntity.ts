@@ -1,3 +1,4 @@
+import { protectApprovalEntity } from "../operation/approvalEntities"
 import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
 import { assertEntityMemberships } from "./memberships"
 import { assertAuditReasonConfig } from "../events/durability/auditReason"
@@ -265,6 +266,11 @@ moduleKey: string
   rateLimit?: EntityRateLimitConfig
   crud?: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes?: Partial<EntityRouteConfig>
+  /**
+   * Every write to this entity needs an approved proposal: generated create, update and delete routes are refused, and at run
+   * time only an operation applying an approved proposal may write its rows (`@xonava/core/approval`).
+   */
+  approval?: "required"
   searchableColumns?: string[]
   queryLimits?: EntityQueryLimits
   searchStrategy?: EntitySearchStrategy
@@ -459,6 +465,10 @@ export function defineEntity<
   if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.`)
   if (input.includeLimits !== undefined && (input.includeLimits === null || typeof input.includeLimits !== "object" || Array.isArray(input.includeLimits))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.`)
   const routes = normalizeRoutes(input.routes)
+  if (input.approval !== undefined) {
+    if (input.approval !== "required") throw new ConfigurationError(`Entity "${input.entity.name}" approval must be "required". Fix: use approval: "required", or omit it.`)
+    if (routes.create || routes.update || routes.delete) throw new ConfigurationError(`Entity "${input.entity.name}" requires approval, and a generated create, update or delete route would write it directly. Fix: set routes.create, routes.update and routes.delete to false, and write through operations that declare approval.`)
+  }
   const concurrencyVersionField = input.optimisticConcurrency?.versionField
   if (input.entity.versionField !== undefined &&
       concurrencyVersionField !== undefined &&
@@ -537,6 +547,7 @@ export function defineEntity<
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })
   registerEntityDefinition(normalized)
+  if (input.approval === "required") protectApprovalEntity(normalized.entity)
   // The relation and include types are carried by the type only: the compiled value is the one `compileEntity` returns.
   return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>) as CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>
 }

@@ -13,6 +13,8 @@ import type { StandardOperationDefinition, StandardAtomicityMode } from "./opera
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { runAtomicBatchOperation } from "./atomicBatchOperationPipeline"
 import { abortSignalError, assertExecutionActive } from "./deadline"
+import { approvalAuditMetadata, isApprovalServiceDefinition, markApprovalServiceDefinition, type ApplyGrant } from "./applyGrant"
+import { createApprovalGuardedPersistenceProvider, hasApprovalProtectedEntities } from "./approvalEntities"
 import { applyAuthorizationPlanToResult, authorizeOperation, createPlanConstrainedPersistenceProvider, revalidateAuthorizationFacts } from "./authorizationPlanEnforcement"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/telemetry"
 import { commitOnlyEffect } from "./operationEffect"
@@ -39,6 +41,8 @@ export async function runStandardOperation<TInput, TResult>(args: {
   createNestedInvoke?: NestedInvokeFactory
   /** Invoked by another operation: the request's route is bound to the root operation, not to this one. */
   nested?: boolean
+  /** The consumed grant of an operation that declares `approval`. */
+  grant?: ApplyGrant
 }): Promise<TResult> {
   assertExecutionActive(args.operation.signal, args.operation.deadline, args.operation.services.clock)
   if (args.nested !== true) assertRequestBoundToOperation(args.operation, args.definition.key)
@@ -62,11 +66,14 @@ export async function runStandardOperation<TInput, TResult>(args: {
       prepare: args.definition.atomicBatch.prepare,
       ...(args.definition.atomicBatch.commands === "semantic" ? { commands: "semantic" as const } : {}),
     }
+    // The fallback is the same operation in another shape.
+    if (isApprovalServiceDefinition(args.definition)) markApprovalServiceDefinition(batchDefinition)
     return runAtomicBatchOperation({
       operation: args.operation,
       definition: batchDefinition,
       input: args.input,
       ...(args.nested === true ? { nested: true } : {}),
+      ...(args.grant ? { grant: args.grant } : {}),
       ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}),
     })
   }
@@ -74,6 +81,8 @@ export async function runStandardOperation<TInput, TResult>(args: {
     throw new ConfigurationError(`Operation ${args.definition.key} requires interactive transactions.`)
   }
 
+  const grant = args.grant
+  const unguarded = grant !== undefined || isApprovalServiceDefinition(args.definition)
   // Refused here, before any transaction or business write.
   const reason = resolveAuditReason(args.definition.audit, args.input, args.operation.auditSanitizer)
   const auditMode = resolveAuditDelivery(args.definition, supportsTransactions, inTransaction)
@@ -87,7 +96,8 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // adapters resolve their session from that exact object. A savepoint's raw provider gets the same chain (`userView`).
     const userBase = (raw: InternalOperationRunContext): InternalOperationRunContext => {
       const joined = joinedScope ? raw.withPersistence(guardPersistence(raw.persistence, joinedScope)) : raw
-      return joined.withPersistence(guardPersistenceIo(joined.persistence, ioBindingOf(raw)))
+      const io = joined.withPersistence(guardPersistenceIo(joined.persistence, ioBindingOf(raw)))
+      return unguarded || !hasApprovalProtectedEntities() ? io : io.withPersistence(createApprovalGuardedPersistenceProvider(io.persistence))
     }
     const userOperation = userBase(operation)
     const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan, ...(span !== undefined ? { traceParent: span } : {}) })
@@ -98,6 +108,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     const executionOperation = constrain(userOperation)
     preflight({ operation, definition: args.definition, mode, auditMode })
     if (plan?.operationKind === "mutation" && plan.dynamicFacts.some(fact => fact.revalidation?.kind !== "mutation-predicate") && !operation.authorizationFactRevalidator) throw new ConfigurationError("Authorization plan requires a dynamic-fact revalidator.")
+    if (grant) await grant.precondition(createPreparationOperationContext(executionOperation))
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(executionOperation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     let result: TResult
@@ -121,7 +132,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     await revalidateAuthorizationFacts({ plan, operation, ...(operation.authorizationFactRevalidator !== undefined ? { revalidator: operation.authorizationFactRevalidator } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const finalResult = await runAfterHooks({ operation: createRepresentationContext(operation), input, result, ...(args.definition.after !== undefined ? { hooks: args.definition.after } : {}) })
-    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode, reason })
+    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode, reason, grant })
     // Checked after buildAudit: an outbox-delivered audit adds its own outbox record, and it must be refused here too
     // rather than appended outside a transaction.
     if (!inTransaction && operation.outboxRecords.length > 0) {
@@ -212,6 +223,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
       definition: args.definition,
       input: args.input,
       run,
+      grant,
       ...(transactionRetry !== undefined ? { retry: transactionRetry } : {}),
       ...(args.definition.atomicity?.transactionOptions !== undefined ? { transactionOptions: args.definition.atomicity.transactionOptions } : {}),
     })
@@ -263,15 +275,16 @@ function preflight<TInput, TResult>(args: { operation: InternalOperationRunConte
   if (args.definition.outbox?.required && (!args.operation.outboxSinkFactory || args.mode !== "required")) throw new ConfigurationError("Required outbox refused: it needs required standard atomicity and an outbox sink, and one is missing. Fix: declare atomicity { kind: \"standard\", mode: \"required\" } and bind an outbox sink factory.")
 }
 
-function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string; reason: string | undefined }): AuditRecord | null {
+function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string; reason: string | undefined; grant: ApplyGrant | undefined }): AuditRecord | null {
   const config = args.definition.audit
   const actor = args.operation.request?.identity.actor
   if (!config || !actor) return null
   const limits = resolveAuditValueLimits(config.valueLimits, `Operation ${args.definition.key}`)
   const sanitize = (value: unknown) => sanitizeAuditValue(value, { sanitizer: args.operation.auditSanitizer, classifications: config.fieldClassification, limits })
+  const resourceId = config.resolveResourceId({ input: args.input, result: args.result })
   const record: AuditRecord = {
     id: args.operation.services.idGenerator(), occurredAt: args.operation.services.clock.now(), actor,
-    action: config.action, resourceType: config.resourceType, resourceId: config.resolveResourceId({ input: args.input, result: args.result }),
+    action: config.action, resourceType: config.resourceType, resourceId, ...approvalAuditMetadata(args.definition, args.grant, resourceId),
     tenantId: args.operation.request?.scope.kind === "tenant" ? args.operation.request.scope.tenantId : null,
     oldValue: config.extractOldValue ? sanitize(config.extractOldValue({ input: args.input }) ?? {}) as Record<string, unknown> : null,
     newValue: config.extractNewValue ? sanitize(config.extractNewValue({ input: args.input, result: args.result }) ?? {}) as Record<string, unknown> : null,
@@ -360,6 +373,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   /** Whole-operation retry (the operation's `atomicity.retry`). */
   retry?: ResolvedTransactionRetry
   transactionOptions?: import("../persistence/provider").TransactionOptions
+  grant?: ApplyGrant | undefined
 }): Promise<{ operation: InternalOperationRunContext; result: { input: TInput; result: TResult; operation: InternalOperationRunContext } }> {
   // Transaction retry safety (P1-07, revised).
   //
@@ -412,7 +426,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
         }
       }, transactionOptionsFor(args.provider, args.operation, args.definition.kind === "read"
         ? { ...args.transactionOptions, accessMode: "read only" }
-        : args.transactionOptions))
+        : args.grant ? { ...args.transactionOptions, isolationLevel: "serializable" } : args.transactionOptions))
       endSpanOk(transactionSpan)
       return committed
     } catch (error) {
