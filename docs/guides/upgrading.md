@@ -293,6 +293,9 @@ Apply one migration on your database before deploying; the schema version check 
 | MySQL      | `0019_audit_reason.sql`   | Apply exactly once, after `0018`     |
 | D1         | `0018_audit_reason.sql`   | Apply exactly once, after `0017`     |
 
+[Machine identity](machine-identity.md) is opt-in. Its tables come from `0019_machine_identity.sql` (PostgreSQL),
+`0021_machine_identity.sql` (MySQL) and `0020_machine_identity.sql` (D1).
+
 ### Upgrading to 0.10.2: from 0.10.1
 
 Nothing to change: no default or migration differs. Audit records written before a field was declared `reveal` stay redacted.
