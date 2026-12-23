@@ -1,4 +1,4 @@
-import { buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildBoundedKey, serializeCacheKeyPart } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -599,15 +599,19 @@ export function createListHandler<
       // A read that declares a class is never served from the cache: a cached page cannot prove its freshness or say what served it.
       const useCache =
         options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+      // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
+      // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
+      const cacheKey = useCache
+        ? buildBoundedKey(
+            options.cache.keyPrefix,
+            () => listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
+            { type: "list", query: validatedTransformedQuery, total: cursorStrategy ? null : { mode: totalMode, cap: totals.cap }, ...(abacReadSet ? { readSet: abacReadSet } : {}) }
+          )
+        : undefined
       const result =
-        useCache
+        cacheKey !== undefined
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
-              buildKey(
-                options.cache.keyPrefix,
-                listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
-                // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
-                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, total: cursorStrategy ? null : { mode: totalMode, cap: totals.cap }, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
-              ),
+              cacheKey,
               resolveList,
               shared.buildReadTags(requestContext, undefined, abacBundle)
             )
