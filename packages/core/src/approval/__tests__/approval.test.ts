@@ -15,6 +15,7 @@ import type { PersistenceProvider, VersionedEntityDescriptor } from "../../persi
 import { createUnrestrictedMutationPlan } from "../../security/authorizedExecutionPlan"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { sha256Hex } from "../../serialization/sha256"
+import { createApprovalGuardedPersistenceProvider, protectApprovalEntity } from "../../operation/approvalEntities"
 import { defineEntity } from "../../entity/defineEntity"
 import { createRetentionRunner } from "../../execution/retentionRunner"
 import { APPROVAL_DECISION_ENTITY, APPROVAL_ENTITY, APPROVAL_WRITABLE_FIELDS, approvalRetentionPrune, createApprovalService, type ApprovalAction, type ApprovalServiceOptions, type ApprovalView, type OperationApprovalConfig } from ".."
@@ -506,6 +507,27 @@ describe("no way around it", () => {
       expect(define({ approval: "required", routes: { create: false, update: false, delete: false, [route]: true } })).toThrow("Fix: set routes.create")
     }
     expect(define({ approval: "always", routes: { create: false, update: false, delete: false } })).toThrow('approval must be "required"')
+  })
+})
+
+describe("the guarded provider", () => {
+  const PROTECTED: VersionedEntityDescriptor<Row> = { name: "guarded-rows", primaryKey: "id", versionField: "version", fields: { id: { type: "string" }, version: { type: "integer" } } }
+  const defineProtected = () => protectApprovalEntity(PROTECTED)
+  const run = async (items: readonly unknown[]) => items
+  const provider = { dialect: "memory", capabilities: {}, connection: "raw", repository: () => ({ insert: () => "written" }), executeSemanticAtomicBatch: run, executeAtomicBatch: run, runInSavepoint: run } as unknown as PersistenceProvider
+  const guarded = createApprovalGuardedPersistenceProvider(provider) as unknown as Record<string, (...args: unknown[]) => unknown> & { connection: string }
+
+  it("passes through what it does not guard", () => {
+    expect(guarded.connection).toBe("raw")
+    expect((guarded.repository!({ name: "unprotected" }) as { insert(): string }).insert()).toBe("written")
+    expect(guarded.runInSavepoint).toBeUndefined()
+  })
+
+  it("refuses a batch that writes a protected entity, or one it cannot inspect", async () => {
+    defineProtected()
+    await expect(guarded.executeSemanticAtomicBatch!([checkCommand({ entity: PROTECTED, id: "a", expectedVersion: 1 })])).resolves.toHaveLength(1)
+    expect(() => guarded.executeSemanticAtomicBatch!([deleteCommand({ entity: PROTECTED, id: "a" })])).toThrow(/requires approval/)
+    expect(() => guarded.executeAtomicBatch!([{}])).toThrow(/requires approval/)
   })
 })
 
