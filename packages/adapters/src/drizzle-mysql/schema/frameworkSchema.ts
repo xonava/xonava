@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0021_machine_identity"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -18,6 +18,9 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  serviceAccounts: "service_accounts",
+  apiKeys: "api_keys",
+  machineIdentityClaims: "machine_identity_claims",
   audit: "audit",
   auditChainMarkers: "audit_chain_markers",
   outbox: "outbox",
@@ -378,12 +381,57 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     quarantineReason: id("quarantine_reason", 32),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
+  const serviceAccounts = table(names.serviceAccounts, {
+    id: id("id", 64).notNull(),
+    scopeId: id("scope_id", 512).notNull(),
+    name: id("name", 200).notNull(),
+    status: id("status", 16).notNull(),
+    owner: id("owner", 200).notNull(),
+    attributes: json("attributes").notNull(),
+    createdBy: id("created_by", 512).notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    revision: int("revision").notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.serviceAccounts}_scope_idx`).on(t.scopeId, t.id),
+    check(`${names.serviceAccounts}_status_check`, sql.raw("status IN ('active','disabled')")),
+  ])
+
+  const apiKeys = table(names.apiKeys, {
+    id: id("id", 64).notNull(),
+    scopeId: id("scope_id", 512).notNull(),
+    accountId: id("account_id", 64).notNull(),
+    secretHash: id("secret_hash", 64).notNull(),
+    lastFour: id("last_four", 4).notNull(),
+    scopes: json("scopes").notNull(),
+    createdBy: id("created_by", 512).notNull(),
+    createdAt: ms("created_at").notNull(),
+    expiresAt: ms("expires_at"),
+    revokedAt: ms("revoked_at"),
+    revokedBy: id("revoked_by", 512),
+    lastUsedAt: ms("last_used_at"),
+    successorKeyId: id("successor_key_id", 64),
+    revision: int("revision").notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.apiKeys}_account_idx`).on(t.scopeId, t.accountId, t.id),
+    index(`${names.apiKeys}_expires_idx`).on(t.expiresAt),
+    index(`${names.apiKeys}_revoked_idx`).on(t.revokedAt),
+  ])
+
+  const machineIdentityClaims = table(names.machineIdentityClaims, {
+    id: id("id", 64).notNull(),
+    fingerprint: id("fingerprint", 64).notNull(),
+    targetId: id("target_id", 64).notNull(),
+  }, (t) => [primaryKey({ columns: [t.id] }), index(`${names.machineIdentityClaims}_target_idx`).on(t.targetId)])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: id("migration_id", 100).primaryKey(),
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, serviceAccounts, apiKeys, machineIdentityClaims, schemaVersion }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -407,4 +455,7 @@ export const xonavaJobs: MySqlFrameworkSchema["jobs"] = defaults.jobs
 export const xonavaJobExecutions: MySqlFrameworkSchema["jobExecutions"] = defaults.jobExecutions
 export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
+export const xonavaServiceAccounts: MySqlFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
+export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
+export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion

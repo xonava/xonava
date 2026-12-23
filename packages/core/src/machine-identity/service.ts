@@ -397,8 +397,9 @@ export function createMachineIdentity(config: MachineIdentityConfig): MachineIde
           const claim = await replayOf(claimKey, fingerprint)
           if (claim !== null) return replayedKey(claim)
           const now = clock.now()
-          if (old.revokedAt !== null || (old.expiresAt !== null && old.expiresAt.getTime() <= now.getTime())) throw new ValidationError("A revoked or expired key cannot be rotated.")
+          // Already rotated comes first: the loser of two rotations finds the key already expiring, and must hear why.
           if (old.successorKeyId !== null) throw new ConflictError("This key was already rotated.")
+          if (!usable(old, now)) throw new ValidationError("A revoked or expired key cannot be rotated.")
           const owner = await ownAccount(scopeId, old.accountId)
           if (owner.status !== "active") throw new ValidationError("The service account is disabled.")
           const lifetime = old.expiresAt === null ? undefined : new Date(now.getTime() + (old.expiresAt.getTime() - old.createdAt.getTime()))

@@ -244,7 +244,10 @@ describe("management", () => {
     await expect(t.identity.authenticate(text)).resolves.toBeDefined()
     t.clock.advance(1)
     await expect(t.identity.authenticate(text)).rejects.toMatchObject(unauthenticated)
-    await expect(t.identity.rotateKey(t.admin(), { keyId })).rejects.toThrow(/cannot be rotated/)
+    await expect(t.identity.rotateKey(t.admin(), { keyId })).rejects.toMatchObject({ code: "CONFLICT" })
+    const expired = await t.identity.createKey(t.admin(), { accountId: rotated.key.accountId, scopes: [], expiresAt: new Date(t.clock.now().getTime() + 1) })
+    t.clock.advance(1)
+    await expect(t.identity.rotateKey(t.admin(), { keyId: expired.key.keyId })).rejects.toThrow(/cannot be rotated/)
   })
 
   it("never extends the old key, and keeps the lifetime for the successor", async () => {

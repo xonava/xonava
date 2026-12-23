@@ -28,3 +28,4 @@ export { pgCursorSortIndexSql, type CursorSortIndexEntity, type CursorSortIndexO
 export * from "./fullTextSearch"
 export * from "./drizzleAuditChain"
 export * from "./rowSecurity"
+export { registerMachineIdentityEntities, type MachineIdentityTables } from "../drizzle-shared/machineIdentity"

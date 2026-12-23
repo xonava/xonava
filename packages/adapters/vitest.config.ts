@@ -25,6 +25,7 @@ export default defineConfig({
       "@xonava/core/resilience": path.resolve(import.meta.dirname, "../core/src/resilience"),
       "@xonava/core/telemetry": path.resolve(import.meta.dirname, "../core/src/telemetry"),
       "@xonava/core/secrets": path.resolve(import.meta.dirname, "../core/src/secrets"),
+      "@xonava/core/machine-identity": path.resolve(import.meta.dirname, "../core/src/machine-identity"),
       "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption"),
     },
   },
