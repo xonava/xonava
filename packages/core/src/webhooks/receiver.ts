@@ -81,11 +81,11 @@ export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOpt
   if (options.operation.kind !== "mutation") throw new ConfigurationError("A webhook receiver dispatches to a mutation operation.")
   if (!isDurableIdempotencyPort(options.idempotency)) throw new ConfigurationError("The idempotency store cannot commit a receipt with the business write, so a duplicate could run twice. Fix: use a transactional or atomic-batch idempotency store.")
   // Each pipeline writes only its own kind of receipt: a transactional one in a required transaction, a batch item in an atomic batch.
-  const atomicity = (options.operation as { readonly atomicity?: { readonly kind?: string; readonly mode?: string } }).atomicity
-  const paired = isTransactionalIdempotencyPort(options.idempotency)
-    ? atomicity?.kind === "standard" && atomicity.mode === "required"
-    : atomicity?.kind === "atomicBatch"
-  if (!paired) throw new ConfigurationError("The webhook operation's atomicity does not commit the receipt with the write. Fix: declare standard required atomicity with a transactional idempotency store, or atomicBatch with an atomic-batch one.")
+  const definition = options.operation as { readonly atomicity?: { readonly mode?: string }; readonly atomicBatch?: unknown }
+  const capabilities = (options.environment as { readonly persistence?: { readonly capabilities?: { readonly atomicBatchIdempotency?: boolean } } }).persistence?.capabilities
+  const paired = definition.atomicity?.mode === "required" && (isTransactionalIdempotencyPort(options.idempotency)
+    || (definition.atomicBatch !== undefined && capabilities?.atomicBatchIdempotency === true))
+  if (!paired) throw new ConfigurationError("The webhook operation does not commit the receipt with the write. Fix: declare required atomicity, and for an atomic-batch idempotency store also atomicBatch on a persistence provider that commits receipts in the batch.")
   if (typeof options.identity !== "function" || typeof options.secrets !== "function") throw new ConfigurationError("A webhook receiver needs its secrets and a system identity.")
   if ((options.environment as { request?: unknown }).request !== undefined) throw new ConfigurationError("The webhook environment must not carry a request.")
   const tolerance = options.toleranceSeconds ?? DEFAULT_WEBHOOK_TOLERANCE_SECONDS

@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0021_webhooks"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -40,6 +40,8 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "framework_temporal_revisions",
   temporalSnapshots: "framework_temporal_snapshots",
   sequences: "framework_sequences",
+  webhookEndpoints: "webhook_endpoints",
+  webhookDeliveries: "webhook_deliveries",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
 })
 
@@ -392,12 +394,46 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const webhookEndpoints = sqliteTable(names.webhookEndpoints, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull(),
+    eventTypes: text("event_types").notNull(),
+    status: text("status").notNull(),
+    statusReason: text("status_reason"),
+    secrets: text("secrets").notNull(),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    version: integer("version").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [index(`${names.webhookEndpoints}_tenant_idx`).on(t.tenantId, t.id)])
+
+  const webhookDeliveries = sqliteTable(names.webhookDeliveries, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    endpointId: text("endpoint_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    body: text("body").notNull(),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    generation: integer("generation").notNull(),
+    history: text("history").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.webhookDeliveries}_event_uq`).on(t.endpointId, t.eventId),
+    index(`${names.webhookDeliveries}_endpoint_idx`).on(t.tenantId, t.endpointId, t.id),
+    index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
+  ])
+
   const schemaVersion = sqliteTable(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, webhookEndpoints, webhookDeliveries, schemaVersion }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -423,4 +459,6 @@ export const xonavaTemporalHeads: D1FrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: D1FrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
+export const xonavaWebhookEndpoints: D1FrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
+export const xonavaWebhookDeliveries: D1FrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion

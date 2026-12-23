@@ -391,6 +391,15 @@ None at present.
 - **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
 - **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
+## Webhooks
+
+- **Workers cannot resolve or pin a destination.** The `fetch` transport refuses IP literals and local names, but a public
+  name that resolves to an internal address is not detected. The Node transport has no such gap.
+- **At least once.** A crash between sending and recording repeats the request with the same `webhook-id`.
+- **D1 management is not atomic with its audit record** (see [the spec](spec/webhooks.md#management)).
+- Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
+- No event ordering: retries let a later event arrive first.
+
 ## Jobs and schedules
 
 - **Tenant fairness (0.10, opt-in).** [Fair claims](spec/execution.md#tenant-fairness-normative-opt-in) share slots between tenants and do not compare `priority` or `run_at` across them. The ring position is kept in memory per store instance: a dispatcher restarted more often than it completes a turn of the ring can keep missing the tenants at its end. A claim that cannot fill its slots, an idle poll included, walks every tenant that has open jobs (about six D1 rows read per such tenant); use `idleBackoffMultiplier` where that matters. Jobs in retry backoff are read and passed over until they are due, so a tenant with very many of them costs each fair claim that reaches it. A plain (not fair) claim still reads scheduled jobs that sort before the due ones. A fair claim costs several statements per tenant served (at most four rounds), and on D1 each counts as a subrequest; keep `claimLimit` small where that matters. With `maxRunningPerTenant`, a claim on PostgreSQL or MySQL can skip a tenant another dispatcher is serving. Workflow claims have no fairness setting.

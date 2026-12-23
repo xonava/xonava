@@ -146,7 +146,7 @@ describe("the webhook receiver", () => {
     const { acquire, renew, complete } = memoryIdempotency().port
     expect(() => receiver({ idempotency: { acquire, renew, complete } })).toThrow(/commit a receipt/)
     const unpaired = { ...receiver().options.operation, atomicity: undefined }
-    expect(() => receiver({ operation: unpaired })).toThrow(/atomicity/)
+    expect(() => receiver({ operation: unpaired })).toThrow(/commit the receipt with the write/)
     expect(() => receiver({ source: "" })).toThrow(/source/)
     expect(() => receiver({ operation: { kind: "read" } as never })).toThrow(/mutation/)
   })

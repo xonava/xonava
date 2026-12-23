@@ -16,3 +16,5 @@ export { createApiDocsHandlers, API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH } from ".
 export type { ApiDocsAccess, ApiDocsOptions, ApiDocsHandlers } from "./apiDocs"
 export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtection"
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
+export { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts, DEFAULT_WEBHOOK_BASE_PATH } from "./webhooks"
+export type { WebhookHttpHandlers, WebhookHttpHandlersOptions } from "./webhooks"

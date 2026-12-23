@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0020_webhooks"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -35,6 +35,8 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  webhookEndpoints: "webhook_endpoints",
+  webhookDeliveries: "webhook_deliveries",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
 })
 
@@ -383,12 +385,46 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const webhookEndpoints = table(names.webhookEndpoints, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull(),
+    eventTypes: text("event_types").notNull(),
+    status: text("status").notNull(),
+    statusReason: text("status_reason"),
+    secrets: text("secrets").notNull(),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    version: integer("version").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [index(`${names.webhookEndpoints}_tenant_idx`).on(t.tenantId, t.id)])
+
+  const webhookDeliveries = table(names.webhookDeliveries, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    endpointId: text("endpoint_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    body: text("body").notNull(),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    generation: integer("generation").notNull(),
+    history: text("history").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.webhookDeliveries}_event_uq`).on(t.endpointId, t.eventId),
+    index(`${names.webhookDeliveries}_endpoint_idx`).on(t.tenantId, t.endpointId, t.id),
+    index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
+  ])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, webhookEndpoints, webhookDeliveries, schemaVersion }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -413,4 +449,6 @@ export const xonavaTemporalHeads: PgFrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: PgFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaWebhookEndpoints: PgFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
+export const xonavaWebhookDeliveries: PgFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion

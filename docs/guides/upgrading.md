@@ -283,7 +283,7 @@ Newest version first. Each note names what fails after the upgrade and the steps
 
 ### Upgrading to 0.11.0: from 0.10.x
 
-Apply one migration on your database before deploying; the schema version check lists it. It adds the nullable
+Apply the migrations below on your database before deploying; the schema version check lists them. The first adds the nullable
 `audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
 `NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
 
@@ -292,6 +292,9 @@ Apply one migration on your database before deploying; the schema version check 
 | PostgreSQL | `0017_audit_reason.sql`   | Safe to re-run                       |
 | MySQL      | `0019_audit_reason.sql`   | Apply exactly once, after `0018`     |
 | D1         | `0018_audit_reason.sql`   | Apply exactly once, after `0017`     |
+
+Also apply the [webhooks](webhooks.md) migration, whether or not you use webhooks: the schema version check lists it. It
+only creates two tables: PostgreSQL `0020_webhooks.sql`, MySQL `0022_webhooks.sql`, D1 `0021_webhooks.sql`.
 
 ### Upgrading to 0.10.2: from 0.10.1
 

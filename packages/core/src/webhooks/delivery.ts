@@ -1,7 +1,7 @@
 import type { EventEnvelope } from "../events/eventEnvelope"
 import type { EventPublisher } from "../events/durability/outboxStore"
 import { computeNextAttemptAt } from "../execution/retryPolicy"
-import { PermanentJobError, type JobDefinition, type JobStore, type RetryPolicy } from "../execution/types"
+import { JobIdempotencyConflictError, PermanentJobError, type JobDefinition, type JobStore, type RetryPolicy } from "../execution/types"
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
 import type { FieldEncryption } from "../encryption/fieldEncryption"
@@ -101,14 +101,19 @@ export async function enqueueWebhookAttempt(runtime: WebhookRuntime, delivery: W
   const key = `xwh:${delivery.id}:${delivery.generation}:${attempt}`
   const request = runtime.system({ tenantId: delivery.tenantId, operationKey: WEBHOOK_DELIVERY_JOB_TYPE, correlationId: key })
   if (request.scope.kind !== "tenant" || request.scope.tenantId !== delivery.tenantId) throw new ConfigurationError("The webhook system identity must be scoped to the tenant it is asked for. Fix: return a tenant request context for that tenant.")
-  await runtime.jobs.enqueue({
-    requester: { scope: "system" },
-    job: {
-      executionScope: request.scope, jobType: WEBHOOK_DELIVERY_JOB_TYPE, jobVersion: 1, idempotencyKey: key, partitionKey: delivery.id,
-      payload: { deliveryId: delivery.id, generation: delivery.generation, attempt }, ...(runAt === undefined ? {} : { runAt }),
-    },
-    authority: createDurableExecutionAuthority({ from: { request }, causation: { kind: "operation", operationId: key }, basis: { kind: "system", reason: "webhook delivery" }, definitionVersion: 1, now: runtime.now() }),
-  })
+  try {
+    await runtime.jobs.enqueue({
+      requester: { scope: "system" },
+      job: {
+        executionScope: request.scope, jobType: WEBHOOK_DELIVERY_JOB_TYPE, jobVersion: 1, idempotencyKey: key, partitionKey: delivery.id,
+        payload: { deliveryId: delivery.id, generation: delivery.generation, attempt }, ...(runAt === undefined ? {} : { runAt }),
+      },
+      authority: createDurableExecutionAuthority({ from: { request }, causation: { kind: "operation", operationId: key }, basis: { kind: "system", reason: "webhook delivery" }, definitionVersion: 1, now: runtime.now() }),
+    })
+  } catch (error) {
+    // The key names one attempt, so a job stored under it is that attempt, whatever its authority and time say.
+    if (!(error instanceof JobIdempotencyConflictError)) throw error
+  }
 }
 
 /**
@@ -121,7 +126,10 @@ export function createWebhookPublisher(runtime: WebhookRuntime): EventPublisher 
       const declaration = runtime.events.get(envelope.eventType)
       if (declaration === undefined || envelope.scope.kind !== "tenant") return
       const tenantId = envelope.scope.tenantId
-      const endpoints = (await runtime.store.listEndpoints(tenantId, { limit: runtime.policy.maxEndpointsPerTenant }))
+      // Every store keys a delivery by it, in a column of this width.
+      if (envelope.messageId.length > 255) throw new ValidationError("A webhook event needs a message id of at most 255 characters.")
+      // The largest limit, not the configured one: lowering it must not silence endpoints that already exist.
+      const endpoints = (await runtime.store.listEndpoints(tenantId, { limit: 100 }))
         .filter((endpoint) => endpoint.status !== "disabled" && endpoint.eventTypes.includes(envelope.eventType))
       if (endpoints.length === 0) return
       const data = declaration.project(envelope.payload, envelope)

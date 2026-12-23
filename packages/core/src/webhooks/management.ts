@@ -271,7 +271,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
     // Inside a transaction the store joins it, so the change and its audit record commit together.
     const bound = (persistence: unknown): Run => ({ store: runtime.store.bind?.(persistence as never) ?? runtime.store, tenantId, enqueue })
     if (READ_ACTIONS.has(action)) {
-      return { key, kind: "read", exposure: "protected", authorization, audit: { ...audit, required: false, auditGuarantee: "best-effort" }, execute: ({ operation, input }) => actions[action](input, bound(operation.persistence)) }
+      return { key, kind: "read", exposure: "protected", authorization, audit: { ...audit, required: false, auditGuarantee: "best-effort" }, execute: ({ input }) => actions[action](input, { store: runtime.store, tenantId, enqueue }) }
     }
     const mutation = { key, kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, authorization, audit: { ...audit, auditGuarantee: "atomic" as const }, execute: ({ operation, input }: { operation: { persistence: unknown }; input: Input }) => actions[action](input, bound(operation.persistence)) }
     if (runtime.store.bind !== undefined) return { ...mutation, atomicity: { kind: "standard", mode: "required" } }
