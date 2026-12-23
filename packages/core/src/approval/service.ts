@@ -205,7 +205,7 @@ function applierMembers(environment: OperationEnvironment): OperationEnvironment
     const value = environment[name as keyof OperationEnvironment]
     return owner === "applier" && value !== undefined ? [[name, value]] : []
   })
-  return Object.fromEntries(members) as unknown as OperationEnvironment
+  return Object.fromEntries(members) as OperationEnvironment
 }
 
 export function createApprovalService(options: ApprovalServiceOptions) {

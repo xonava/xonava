@@ -294,6 +294,38 @@ describe("who may decide", () => {
     await expect(bare.apply(await bare.approved())).rejects.toThrow("Fix:")
   })
 
+  it("hands the held operation and each approver their own enforcer, and refuses null for a caller that has one", async () => {
+    const seen: string[] = []
+    const enforcer = (who: string) => ({ enforce: () => { seen.push(who) } })
+    for (const resolved of [true, false]) {
+      const t = setup({
+        authorizeRun: (operation) => {
+          (operation as { enforceAbac?: { enforce(action: string, record: object): void } }).enforceAbac?.enforce("run", {})
+          return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: new Set(["amount"]) }) }
+        },
+        service: { resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: resolved ? enforcer(identity.actor.id) : null }) },
+      })
+      const view = await t.approved()
+      seen.length = 0
+      const run = t.service.apply({ ...t.env("carol"), enforceAbac: enforcer("carol") }, { approvalId: view.id, inputDigest: view.inputDigest })
+      if (resolved) {
+        await run
+        expect(new Set(seen)).toEqual(new Set(["alice"]))
+      } else await expect(run).rejects.toThrow("answered enforceAbac: null for the approver, but the caller of apply is held to attribute policies. Fix:")
+    }
+  })
+
+  it("refuses a resolver that answers nothing, and names what is missing", async () => {
+    for (const answer of [null, undefined]) {
+      const t = setup({ service: { resolveIdentity: () => answer as never } })
+      await expect(t.apply(await t.approved())).rejects.toThrow("The approver of this proposal no longer has the rights it needs.")
+    }
+    const t = setup({ service: { resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: { enforce: 1 } as never }) } })
+    await expect(t.apply(await t.approved())).rejects.toThrow("resolveIdentity answered without enforceAbac for the approver. Fix:")
+    const unscoped = setup({ service: { resolveIdentity: () => ({ enforceAbac: null }) as never } })
+    await expect(unscoped.apply(await unscoped.approved())).rejects.toThrow("no longer has the rights")
+  })
+
   it("revalidates the held operation with the proposer's revalidator, never the applier's", async () => {
     let applier = 0
     let proposer = 0
