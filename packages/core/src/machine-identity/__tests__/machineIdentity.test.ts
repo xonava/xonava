@@ -321,7 +321,7 @@ describe("management", () => {
 
 describe("enforcement", () => {
   const environment = (request: ReturnType<typeof requestFor>) => ({
-    persistence: { dialect: "memory", capabilities: {}, repository: () => { throw new Error("unused") } } as never,
+    persistence: { dialect: "memory", capabilities: { atomicBatch: true, semanticAtomicBatch: true }, executeAtomicBatch: () => { throw new Error("unused") }, executeSemanticAtomicBatch: () => { throw new Error("unused") }, repository: () => { throw new Error("unused") } } as never,
     runtimeCapabilities: { deferredExecution: true, cache: false }, request, services: createOperationServices(), requireMutationPlan: true, strictEffectTyping: true,
   })
   const read = (key: string, execute: OperationDefinition<object, unknown>["execute" & keyof OperationDefinition<object, unknown>] = (() => "ran") as never): OperationDefinition<object, unknown> =>
@@ -341,6 +341,15 @@ describe("enforcement", () => {
     const nested = read("invoice.list", (async ({ operation }: { operation: { invoke: (definition: unknown, input: unknown) => Promise<unknown> } }) => operation.invoke(read("order.list"), {})) as never)
     await expect(runOperation({ operation: environment(request), definition: nested, input: {} })).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
     await expect(createOperationInvoker(environment(request)).invoke(read("order.list"), {})).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
+  })
+
+  it("refuses an unlisted atomic batch operation before it builds commands", async () => {
+    const { request } = await caller(["entity:invoice:read"])
+    const build = vi.fn()
+    const definition = { key: "order.settle", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: build } as never
+await expect(createOperationInvoker(environment(request)).invoke(definition, {})).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
+    expect(build).not.toHaveBeenCalled()
+    expect(build).not.toHaveBeenCalled()
   })
 
   it("grants nothing with no scopes, even to an operation without an authorizer", async () => {
