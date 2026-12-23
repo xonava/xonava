@@ -1,3 +1,4 @@
+import { auditNotHeld, D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory, type OutboxTableRetentionPort } from "@xonava/core/events"
 import { OutboxTableRetention, type OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"
@@ -142,6 +143,7 @@ export function createDrizzleOutboxSinkFactory(
 const D1_OUTBOX_RETENTION_DIALECT = {
   maxIdsPerDelete: 90, label: "D1",
   olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < ${d1ColumnCutoff(column, olderThanMs, "D1 outbox table retention requires a text, integer or timestamp createdAt column")}`,
+  unheld: (table: unknown) => auditNotHeld(table, D1_HOLD_TABLES),
   affectedRows: getAffectedRows,
 }
 

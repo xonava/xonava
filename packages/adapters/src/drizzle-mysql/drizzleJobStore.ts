@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from "mysql2/promise"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
@@ -57,6 +58,7 @@ const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).jo
 const EXPIRED_JOBS=`status IN (${TERMINAL_STATUS_LIST}) AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,UTC_TIMESTAMP(3))`
 
 export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminPort{
+  private readonly database:string|undefined
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
   private readonly executionHistory:"best_effort"|"required"
   private readonly deadLetterSweepLimit:number
@@ -65,7 +67,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
   get capabilities():JobStoreCapabilities{return {reserveStart:true,atomicTerminalHistory:this.executionHistory==="required",tenantFairness:true}}
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlJobStoreOptions={}){
-    this.t=resolveMySqlTables(MYSQL_JOB_STORE_TABLES,options)
+    this.t=resolveMySqlTables(MYSQL_JOB_STORE_TABLES,options);this.database=options.database
     const mode=options.executionHistory??"required"
     if(mode!=="required"&&mode!=="best_effort")throw new ConfigurationError("executionHistory must be 'best_effort' or 'required'")
     this.executionHistory=mode
@@ -288,7 +290,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   /** Dry run: how many jobs `prune` would select now (its own condition, `?` is the window), at most `cap`; reads only, takes no lock. */
   async countPrunable(request:JobPruneRequest&PruneCountRequest):Promise<PruneCount>{
     const {completedTtlMs}=validateJobPrune(request)
-    const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.jobs} WHERE ${EXPIRED_JOBS} LIMIT ${Math.trunc(request.cap)}) selected`,[completedTtlMs])
+    const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.jobs} WHERE ${EXPIRED_JOBS} AND ${notHeld(mysqlHoldTables(this.database),{tenant:`${this.t.jobs}.tenant_id`},false)} LIMIT ${Math.trunc(request.cap)}) selected`,[completedTtlMs])
     return pruneCountOf(Number(rows[0]?.n),request.cap)
   }
   /**
@@ -305,7 +307,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
       try{
         await connection.beginTransaction()
         // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-        const [rows]=await connection.query<Row[]>(`SELECT id FROM ${this.t.jobs} WHERE ${expired} ORDER BY id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[completedTtlMs])
+        const [rows]=await connection.query<Row[]>(`SELECT id FROM ${this.t.jobs} WHERE ${expired} AND ${notHeld(mysqlHoldTables(this.database),{tenant:`${this.t.jobs}.tenant_id`})} ORDER BY id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[completedTtlMs])
         const ids=rows.map((row)=>String(row.id))
         if(ids.length>0){
           const [result]=await connection.query<ResultSetHeader>(`DELETE FROM ${this.t.jobs} WHERE id IN (?) AND ${expired}`,[ids,completedTtlMs])
@@ -324,7 +326,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
     if(deleted>0){
       // MySQL cannot LIMIT a multi-table DELETE, so the orphan ids come from a derived table.
       // Overlapping prunes can deadlock on this sweep as well; it is a single idempotent statement, so it is repeated.
-      await retryOnMySqlDeadlock(()=>this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`),PRUNE_DEADLOCK_RETRIES)
+      await retryOnMySqlDeadlock(()=>this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL AND ${notHeld(mysqlHoldTables(this.database),"any")} ORDER BY e.id LIMIT ${limit}) orphans)`),PRUNE_DEADLOCK_RETRIES)
     }
     return {deleted}
   }

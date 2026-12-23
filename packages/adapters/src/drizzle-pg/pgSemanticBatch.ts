@@ -1,3 +1,6 @@
+import { getTableConfig } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { pgHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableColumns, type AnyColumn } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -44,6 +47,7 @@ export function createPgSemanticDialect(args: {
   const constraintMap = args.constraintMap ?? {}
   return {
     predicates: "postgres",
+    holds: { tables: (table) => pgHoldTables(getTableConfig(table as never).schema), asText: (column) => sql`CAST(${column} AS text)` },
     resolve(entity) {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined

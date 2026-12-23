@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type {Pool,ResultSetHeader,RowDataPacket} from "mysql2/promise"
 import {ConflictError,FencedOutError} from "@xonava/core/domain"
@@ -13,15 +14,16 @@ export const MYSQL_JOB_PROGRESS_TABLES=Object.freeze({jobProgress:"job_progress"
 export type DrizzleMySqlJobProgressStoreOptions=MySqlTableOptions<keyof typeof MYSQL_JOB_PROGRESS_TABLES>
 
 export class DrizzleMySqlJobProgressStore implements JobProgressPort,JobProgressRetentionPort{
+  private readonly database:string|undefined
   private readonly t:Readonly<Record<keyof typeof MYSQL_JOB_PROGRESS_TABLES,string>>
-  constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlJobProgressStoreOptions={}){this.t=resolveMySqlTables(MYSQL_JOB_PROGRESS_TABLES,options)}
+  constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlJobProgressStoreOptions={}){this.t=resolveMySqlTables(MYSQL_JOB_PROGRESS_TABLES,options);this.database=options.database}
   async read(jobId:string):Promise<JobProgress|null>{return this.load(this.pool,jobId)}
   /** The progress rows a prune selects: those whose job is gone or no longer pending, retrying or running. The prune and its dry-run count both use it. */
   private idleProgress(alias:string):string{return `NOT EXISTS (SELECT 1 FROM ${this.t.jobs} j WHERE j.id=${alias}.job_id AND j.status IN ('pending','retrying','running'))`}
   /** Dry run: how many progress rows `prune` would select now, at most `cap`; reads only, takes no lock. */
   async countPrunable(request:JobProgressPruneRequest&PruneCountRequest):Promise<PruneCount>{
     validateJobProgressPrune(request)
-    const [rows]=await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.jobProgress} q WHERE ${this.idleProgress("q")} LIMIT ${Math.trunc(request.cap)}) selected`)
+    const [rows]=await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.jobProgress} q WHERE ${this.idleProgress("q")} AND ${notHeld(mysqlHoldTables(this.database),{tenant:`(SELECT hj.tenant_id FROM ${this.t.jobs} hj WHERE hj.id=q.job_id)`},false)} LIMIT ${Math.trunc(request.cap)}) selected`)
     return pruneCountOf(Number(rows[0]?.n),request.cap)
   }
   /**
@@ -31,7 +33,7 @@ export class DrizzleMySqlJobProgressStore implements JobProgressPort,JobProgress
    */
   async prune(request?:JobProgressPruneRequest):Promise<JobPruneResult>{
     const {limit}=validateJobProgressPrune(request)
-    const idle=(alias:string)=>this.idleProgress(alias)
+    const idle=(alias:string)=>`${this.idleProgress(alias)} AND ${notHeld(mysqlHoldTables(this.database),{tenant:`(SELECT hj.tenant_id FROM ${this.t.jobs} hj WHERE hj.id=${alias}.job_id)`})}`
     // Overlapping prunes can deadlock; the DELETE is a single idempotent statement, so it is repeated.
     const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(`DELETE p FROM ${this.t.jobProgress} p JOIN (SELECT job_id FROM (SELECT q.job_id FROM ${this.t.jobProgress} q WHERE ${idle("q")} ORDER BY q.job_id LIMIT ${limit}) picked) chosen ON chosen.job_id=p.job_id WHERE ${idle("p")}`),PRUNE_DEADLOCK_RETRIES)
     return {deleted:result.affectedRows}

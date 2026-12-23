@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0021_data_governance"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -36,6 +36,7 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "governance_holds",
 })
 
 export type PgFrameworkTableKey = keyof typeof PG_FRAMEWORK_TABLES
@@ -388,7 +389,26 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  const governanceHolds = table(names.governanceHolds, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    scopeId: text("scope_id").notNull(),
+    kind: text("kind").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    reason: text("reason").notNull(),
+    placedBy: text("placed_by").notNull(),
+    placedAt: timestamptz("placed_at").notNull(),
+    releasedAt: timestamptz("released_at"),
+    releasedBy: text("released_by"),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    check(`${names.governanceHolds}_kind_check`, sql.raw("kind IN ('tenant','entity','resource','subject')")),
+    index(`${names.governanceHolds}_active_idx`).on(t.tenantId, t.id).where(sql.raw("released_at IS NULL")),
+    index(`${names.governanceHolds}_scope_idx`).on(t.scopeId).where(sql.raw("released_at IS NULL")),
+  ])
+
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -414,3 +434,4 @@ export const xonavaTemporalRevisions: PgFrameworkSchema["temporalRevisions"] = d
 export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: PgFrameworkSchema["governanceHolds"] = defaults.governanceHolds

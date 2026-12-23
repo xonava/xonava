@@ -1,3 +1,6 @@
+import { getTableConfig } from "drizzle-orm/mysql-core"
+import { sql } from "drizzle-orm"
+import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { AuditSealer, OutboxRecord } from "@xonava/core/events"
@@ -43,6 +46,7 @@ export function createMySqlSemanticDialect(args: {
   const { session, tables } = args
   return {
     predicates: "mysql",
+    holds: { tables: (table) => mysqlHoldTables(getTableConfig(table as never).schema), asText: (column) => sql`CAST(${column} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin` },
     resolve(entity) {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined

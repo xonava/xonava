@@ -1,3 +1,5 @@
+import { getTableConfig } from "drizzle-orm/mysql-core"
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import {sql} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConflictError} from "@xonava/core/domain"
@@ -39,7 +41,8 @@ export class DrizzleMySqlIdempotencyStore<TResult> implements TransactionalIdemp
       try{
         // MySQL takes ORDER BY and LIMIT on a single-table DELETE; ordering by the key keeps the statement deterministic.
         // The limit is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-        const result=await this.db.delete(this.table).where(sql`${expired} ORDER BY scope, \`key\` LIMIT ${sql.raw(String(limit))}`)
+        const unheld=sql.raw(notHeld(mysqlHoldTables(getTableConfig(this.table as never).schema),{scope:"scope"}))
+        const result=await this.db.delete(this.table).where(sql`${expired} AND ${unheld} ORDER BY scope, \`key\` LIMIT ${sql.raw(String(limit))}`)
         return {deleted:getMySqlAffectedRows(result)}
       }catch(error){if(deadlock(error)&&attempt<PRUNE_DEADLOCK_RETRIES)continue;throw error}
     }

@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { D1_HOLD_TABLES, governedDelete } from "../drizzle-shared/holdGuard"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
@@ -341,10 +342,16 @@ function createTenantCommandEncoder(
         kind: "statement",
         ...effectiveExpectedAffectedRows(command, mapping),
         statement: adapter.raw.delete(mapping.table)
-          .where(compileCommandWhere(mapping, versionedFilter)) as RunnableQuery<unknown, "sqlite">
+          .where(unheld(mapping, compileCommandWhere(mapping, versionedFilter))) as RunnableQuery<unknown, "sqlite">
       }
     },
   }
+}
+
+/** A delete command of a governed entity matches no held row, so its batch rolls back. */
+function unheld(mapping: { readonly entity: unknown; readonly columnMap: unknown }, where: ReturnType<typeof and>): ReturnType<typeof and> {
+  const guard = governedDelete({ tables: D1_HOLD_TABLES, entity: mapping.entity as never, columns: mapping.columnMap as never, asText: (column) => sql`CAST(${column} AS TEXT)` })
+  return guard === undefined ? where : and(where, guard.allowed)
 }
 
 function createUnscopedCommandEncoder(
@@ -394,7 +401,7 @@ function createUnscopedCommandEncoder(
       kind: "statement",
       ...effectiveExpectedAffectedRows(command, mapping),
       statement: adapter.raw.delete(mapping.table)
-        .where(compileCommandWhere(mapping, filter)) as RunnableQuery<unknown, "sqlite">
+          .where(unheld(mapping, compileCommandWhere(mapping, filter))) as RunnableQuery<unknown, "sqlite">
     }
   }
 }

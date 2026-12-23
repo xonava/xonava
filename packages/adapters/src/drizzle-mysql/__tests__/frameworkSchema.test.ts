@@ -41,7 +41,7 @@ describe("MySQL framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(MYSQL_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason"])
+    expect(MYSQL_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0023_data_governance"])
     expect(Object.isFrozen(MYSQL_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(MYSQL_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -91,7 +91,7 @@ describe("assertMySqlFrameworkSchemaVersion", () => {
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority, 0011_utc_timestamp_defaults, 0012_quarantine_and_retention, 0013_idempotency_scope_width, 0014_workflow_children, 0015_indexes_and_retention, 0016_dispatch_indexes, 0017_audit_chain, 0018_tenant_fairness, 0019_audit_reason (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority, 0011_utc_timestamp_defaults, 0012_quarantine_and_retention, 0013_idempotency_scope_width, 0014_workflow_children, 0015_indexes_and_retention, 0016_dispatch_indexes, 0017_audit_chain, 0018_tenant_fairness, 0019_audit_reason, 0023_data_governance (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
     await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, [])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
     await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, (rows) => [rows.length === 1 ? rows : "not rows", []])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
   })

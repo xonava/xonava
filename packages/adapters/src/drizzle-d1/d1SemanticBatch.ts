@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import { sql, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
@@ -45,7 +46,7 @@ export function toD1SemanticItems(
         if (command.kind !== "insert" && assertOneRow === undefined) {
           throw new ConfigurationError("D1 semantic atomic batches require mutationAssertionTable for update, delete and check commands: it is what rolls the whole batch back when a condition matches no row.")
         }
-        const plan = planSemanticWrite(command, mapping, "sqlite")
+        const plan = planSemanticWrite(command, mapping, "sqlite", { tables: () => D1_HOLD_TABLES, asText: (column) => sql`CAST(${column} AS TEXT)` })
         if (plan.kind === "insert") return { kind: "command", command: { kind: "statement", statement: adapter.raw.insert(plan.table).values(plan.values) as RunnableQuery<unknown, "sqlite"> } }
         if (plan.kind === "check") {
           assertD1ParameterLimit("A check command", plan.where, 8)

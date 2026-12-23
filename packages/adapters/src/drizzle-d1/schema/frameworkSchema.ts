@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0022_data_governance"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -41,6 +41,7 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   temporalSnapshots: "framework_temporal_snapshots",
   sequences: "framework_sequences",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "framework_governance_holds",
 })
 
 export type D1FrameworkTableKey = keyof typeof D1_FRAMEWORK_TABLES
@@ -303,6 +304,25 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     createdAt: ms("created_at").notNull().default(sql`CAST(unixepoch('subsec')*1000 AS INTEGER)`),
   }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey), index(`${names.outboxEvents}_created_idx`).on(t.createdAt, t.id)])
 
+  const governanceHolds = sqliteTable(names.governanceHolds, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    scopeId: text("scope_id").notNull(),
+    kind: text("kind").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    reason: text("reason").notNull(),
+    placedBy: text("placed_by").notNull(),
+    placedAt: integer("placed_at_ms", { mode: "timestamp_ms" }).notNull(),
+    releasedAt: integer("released_at", { mode: "timestamp_ms" }),
+    releasedBy: text("released_by"),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    check(`${names.governanceHolds}_kind_check`, sql.raw("kind IN ('tenant','entity','resource','subject')")),
+    index(`${names.governanceHolds}_active_idx`).on(t.tenantId, t.id).where(sql.raw("released_at IS NULL")),
+    index(`${names.governanceHolds}_scope_idx`).on(t.scopeId).where(sql.raw("released_at IS NULL")),
+  ])
+
   const tagGenerations = sqliteTable(names.tagGenerations, {
     tag: text("tag").primaryKey(),
     generation: number("generation").notNull(),
@@ -397,7 +417,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -424,3 +444,4 @@ export const xonavaTemporalRevisions: D1FrameworkSchema["temporalRevisions"] = d
 export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: D1FrameworkSchema["governanceHolds"] = defaults.governanceHolds

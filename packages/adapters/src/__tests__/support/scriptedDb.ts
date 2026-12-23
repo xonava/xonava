@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm"
+import { withoutHoldGuard } from "./holdGuard"
 import { MySqlDialect } from "drizzle-orm/mysql-core"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core"
@@ -39,7 +40,7 @@ export function renderSql(dialect: Dialect, query: unknown): RenderedSql | undef
   const renderer = dialects[dialect] as { sqlToQuery(sql: SQL): { sql: string; params: unknown[] } }
   try {
     const rendered = renderer.sqlToQuery(query as SQL)
-    return { sql: rendered.sql, params: rendered.params }
+    return { sql: withoutHoldGuard(rendered.sql), params: rendered.params }
   } catch {
     return { sql: "<unrenderable>", params: [] }
   }

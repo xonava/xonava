@@ -1,0 +1,28 @@
+import { sql } from "drizzle-orm"
+import { getTableConfig, type AnyMySqlTable } from "drizzle-orm/mysql-core"
+import type { LegalHoldStore } from "@xonava/core/governance"
+import { createDrizzleLegalHoldStore, type HoldSession } from "../drizzle-shared/legalHoldStore"
+import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
+import { getMySqlAffectedRows, isMySqlDeadlock } from "./mysqlUtils"
+
+/** Legal holds on MySQL. `table` is the framework `governanceHolds` table; `governance_gate` sits next to it. */
+export function createDrizzleMySqlLegalHoldStore(db: unknown, table: AnyMySqlTable): LegalHoldStore {
+  const database = db as { transaction(work: (tx: HoldSession) => Promise<void>): Promise<void> }
+  const gate = sql.raw(`SELECT id FROM ${mysqlHoldTables(getTableConfig(table).schema).gate} WHERE id = 1 FOR UPDATE`)
+  return createDrizzleLegalHoldStore(db, table, {
+    async exclusive(work) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await database.transaction(async (tx) => {
+            const found = await tx.execute!(gate) as unknown as [unknown[]]
+            if (found[0].length !== 1) throw new Error("The governance_gate row is missing. Fix: apply migration 0023_data_governance.")
+            await work(tx)
+          })
+        } catch (error) {
+          if (!isMySqlDeadlock(error) || attempt >= 5) throw error
+        }
+      }
+    },
+    affectedRows: getMySqlAffectedRows,
+  })
+}

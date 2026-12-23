@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, governedDelete, refuseIfHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { withMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { withFieldEncryption, type FieldEncryption } from "@xonava/core/encryption"
@@ -224,6 +225,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
   const primaryKey = resolvePrimaryKey(args.entity, args.columnMap)
    const primaryKeyColumn = args.columnMap[primaryKey]!
   const versionField = resolveVersionField(args.entity)
+  const holdGuard = governedDelete({ tables: D1_HOLD_TABLES, entity: args.entity as never, columns: args.columnMap as never, asText: (column) => sql`CAST(${column} AS TEXT)` })
   const fallbackSortColumn = args.columnMap.createdAt ?? primaryKeyColumn
   const maxPageSize = args.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE
   const readSource = assertRepositoryReadSource(args.readSource)
@@ -427,11 +429,12 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       if (options?.optimisticConcurrency && !versionColumn) throw new ConfigurationError(`Optimistic concurrency for "${args.entity.name}" requires a mapped version field`)
       const result = await args.db
         .delete(args.table)
-        .where(options?.optimisticConcurrency
+        .where(and(options?.optimisticConcurrency
           ? and(eq(primaryKeyColumn, id as never), eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never))
-          : eq(primaryKeyColumn, id as never))
+          : eq(primaryKeyColumn, id as never), holdGuard?.allowed))
 
       if (getAffectedRows(result) === 0) {
+        await refuseIfHeld(args.db, args.table, holdGuard, eq(primaryKeyColumn, id as never))
         if (options?.optimisticConcurrency) {
           const existing = await fetchMatchingPrimaryKeys({ db: args.db, table: args.table, whereClause: eq(primaryKeyColumn, id as never), primaryKeyColumn })
           if (existing.length > 0) {
@@ -458,6 +461,8 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       if (options?.optimisticConcurrency) {
         whereClause = and(whereClause, eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never))!
       }
+      await refuseIfHeld(args.db, args.table, holdGuard, whereClause)
+      if (holdGuard !== undefined) whereClause = and(whereClause, holdGuard.allowed)!
       const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
       const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
       assertD1ParameterLimit("Deleting rows", capped)

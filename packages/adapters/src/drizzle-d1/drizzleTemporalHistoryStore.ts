@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
 import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
 import type { TemporalPruneRequest, TemporalPruneResult, TemporalRetentionPort } from "@xonava/core/temporal"
@@ -17,7 +18,7 @@ export class DrizzleD1TemporalHistoryStore<T extends Readonly<Record<string, unk
     // The newest snapshot older than the cutoff per resource, written without GROUP BY: SQLite would otherwise scan the primary key to avoid a sort, instead of reading the (small) set the time index selects.
     const cutoff = "CAST(unixepoch('subsec')*1000 AS INTEGER) - ?"
     const floors = `SELECT s.scope_id, s.entity_type, s.entity_id, s.revision FROM framework_temporal_snapshots s WHERE s.occurred_at_ms < ${cutoff} AND NOT EXISTS (SELECT 1 FROM framework_temporal_snapshots n WHERE n.scope_id = s.scope_id AND n.entity_type = s.entity_type AND n.entity_id = s.entity_id AND n.revision > s.revision AND n.occurred_at_ms < ${cutoff})`
-    const statement = (table: string, comparison: "<=" | "<") => `DELETE FROM ${table} WHERE (scope_id, entity_type, entity_id, revision) IN (SELECT x.scope_id, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_id = f.scope_id AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?)`
+    const statement = (table: string, comparison: "<=" | "<") => `DELETE FROM ${table} WHERE (scope_id, entity_type, entity_id, revision) IN (SELECT x.scope_id, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_id = f.scope_id AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision WHERE ${notHeld(D1_HOLD_TABLES, { scope: "x.scope_id" })} LIMIT ?)`
     const run = async (table: string, comparison: "<=" | "<", batch: number): Promise<number> => (await this.db.prepare(statement(table, comparison)).bind(olderThanMs, olderThanMs, batch).run()).meta?.changes ?? 0
     const revisionRows = await run("framework_temporal_revisions", "<=", limit)
     if (revisionRows >= limit) return { deleted: revisionRows }

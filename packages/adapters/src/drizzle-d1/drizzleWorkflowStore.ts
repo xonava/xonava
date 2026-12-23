@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
 import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
@@ -165,7 +166,7 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
    */
   async prune(request:WorkflowSignalPruneRequest):Promise<WorkflowSignalPruneResult>{
     const {olderThanMs,limit}=validateWorkflowSignalPrune(request)
-    const statement=(column:string,extra:string)=>`DELETE FROM framework_workflow_signals WHERE seq IN (SELECT s.seq FROM framework_workflow_signals s WHERE s.${column}<${NOW}-?${extra} ORDER BY s.${column},s.seq LIMIT ?)`
+    const statement=(column:string,extra:string)=>`DELETE FROM framework_workflow_signals WHERE seq IN (SELECT s.seq FROM framework_workflow_signals s WHERE s.${column}<${NOW}-?${extra} AND ${notHeld(D1_HOLD_TABLES,{tenant:"(SELECT json_extract(hw.execution_scope,'$.tenantId') FROM framework_workflows hw WHERE hw.id=s.instance_id)"})} ORDER BY s.${column},s.seq LIMIT ?)`
     const unreferenced=" AND NOT EXISTS (SELECT 1 FROM framework_workflows w WHERE w.id=s.instance_id AND w.resume_signal_id=s.id)"
     const closed=(await this.db.prepare(statement("closed_at_ms","")).bind(olderThanMs,limit).run()).meta?.changes??0
     const consumed=closed>=limit?0:(await this.db.prepare(statement("consumed_at_ms",unreferenced)).bind(olderThanMs,limit-closed).run()).meta?.changes??0
@@ -182,7 +183,7 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
     // One ordered, limited read per finished status, each walking `(status, updated_at_ms)` in order and stopping after `limit` rows, then the oldest `limit`
     // of them: a batch reads about `limit` rows however large the prunable backlog is (one sort across the statuses would read all of it, and D1 bills by rows read).
     // A root has no parent, so its parent check finds no row and passes.
-    const branch=(status:string)=>`SELECT id,updated_at_ms FROM (SELECT w.id,w.updated_at_ms FROM framework_workflows w WHERE w.status='${status}' AND w.updated_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id) AND NOT EXISTS (SELECT 1 FROM framework_workflows p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})) ORDER BY w.updated_at_ms,w.id LIMIT ?)`
+    const branch=(status:string)=>`SELECT id,updated_at_ms FROM (SELECT w.id,w.updated_at_ms FROM framework_workflows w WHERE ${notHeld(D1_HOLD_TABLES,{tenant:"json_extract(w.execution_scope,'$.tenantId')"})} AND w.status='${status}' AND w.updated_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id) AND NOT EXISTS (SELECT 1 FROM framework_workflows p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})) ORDER BY w.updated_at_ms,w.id LIMIT ?)`
     const picked=`SELECT id FROM (${WORKFLOW_PRUNABLE_STATUSES.map(branch).join(" UNION ALL ")}) ORDER BY updated_at_ms,id LIMIT ?`
     const bound=[...WORKFLOW_PRUNABLE_STATUSES.flatMap(()=>[olderThanMs,limit]),limit]
     const results=await this.db.batch([
