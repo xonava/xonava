@@ -128,7 +128,7 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     await seed()
     const request = await management().requestErasure(caller, { subjectType: "customer", subjectId: "c1", reason: "asked" })
     const hold = await management().placeHold(caller, { target: { kind: "resource", entity: "carts", id: "cart-1" }, reason: "case" })
-    await expect(persistence("t1").repository<Row>(CARTS as never).delete("cart-1")).rejects.toThrow(LegalHoldError)
+    await expect(persistence("t1").repository<Row>(CARTS as never).delete("cart-1", {} as never)).rejects.toThrow(LegalHoldError)
     expect((await erasure().run("t1", request.id)).state).toBe("blocked")
     expect(await harness().dump()).toContain(MARKER)
     expect(await persistence("t1").repository<Row>(CARTS as never).findById("cart-1")).not.toBeNull()
@@ -203,12 +203,12 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     let finished = false
     const provider = persistence("t1") as unknown as { runInTransaction<T>(work: (tx: PersistenceProvider) => Promise<T>): Promise<T> }
     await provider.runInTransaction(async (tx) => {
-      await tx.repository<Row>(CARTS as never).delete("cart-1")
+      await tx.repository<Row>(CARTS as never).delete("cart-1", {} as never)
       placed = holds.placeHold(caller, { target: { kind: "tenant" }, reason: "case" }).then(() => { finished = true })
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(finished).toBe(false)
     })
     await placed
-    await expect(persistence("t1").repository<Row>(ORDERS as never).delete("ord-2")).rejects.toThrow(LegalHoldError)
+    await expect(persistence("t1").repository<Row>(ORDERS as never).delete("ord-2", {} as never)).rejects.toThrow(LegalHoldError)
   })
 }

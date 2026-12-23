@@ -32,7 +32,7 @@ const SENSITIVE: ReadonlySet<DataClassification> = new Set<DataClassification>([
 export const MAX_RETENTION_DAYS = 36_500
 
 /** Checks a declaration against the entity. Every refusal ends with a `Fix:`. Returns a frozen copy built from known keys. */
-export function normalizeGovernance(entity: EntityDescriptor<unknown>, declared: unknown, classifications: Readonly<Record<string, DataClassification | undefined>> = {}): EntityGovernance {
+export function normalizeGovernance<T>(entity: EntityDescriptor<T>, declared: unknown, classifications: Readonly<Record<string, DataClassification | undefined>> = {}): EntityGovernance {
   const fail = (why: string, fix: string): never => { throw new ConfigurationError(`Entity "${entity.name}" has an invalid governance declaration: ${why}. Fix: ${fix}.`) }
   const object = (value: unknown, what: string, keys: ReadonlySet<string>): Record<string, unknown> => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) fail(`${what} is not an object`, `declare ${what} as an object`)
@@ -41,8 +41,8 @@ export function normalizeGovernance(entity: EntityDescriptor<unknown>, declared:
     return value as Record<string, unknown>
   }
   const fields = entity.fields as Readonly<Record<string, { readonly type: string; readonly nullable?: boolean; readonly encrypted?: unknown; readonly classification?: DataClassification }>>
-  const primaryKey = (entity.primaryKey ?? "id") as string
-  const protectedRoles = new Set<string>([primaryKey, ...[entity.tenantField, entity.versionField, entity.deletedAtField].flatMap((name) => (typeof name === "string" ? [name as string] : []))])
+  const primaryKey = entity.primaryKey ?? "id"
+  const protectedRoles = new Set<string>([primaryKey, ...[entity.tenantField, entity.versionField, entity.deletedAtField].flatMap((name) => (typeof name === "string" ? [name] : []))])
   const fieldOf = (name: unknown, what: string) => {
     if (typeof name !== "string" || !Object.hasOwn(fields, name)) fail(`${what} names no declared field`, `name a field of the entity`)
     return fields[name as string]!

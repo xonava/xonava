@@ -584,6 +584,25 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
 - Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
 
+## Data governance (0.11)
+
+- These are mechanisms, not legal compliance. Erasure does not reach: backups (except `destroy-key` values once the key is
+  destroyed), logs and traces, external systems, delivered webhooks and messages, export files already downloaded, or tables
+  you manage that declare no `governance`.
+- Framework payloads are found by the resource they name or by holding a row id or the subject id as a JSON string. A payload
+  that holds only a name or an email, or sealed (encrypted) input, is not found. Workflow variables, inbox and delivery
+  records, tag generations, files in the object store and caches beyond your `invalidate` hook are not scrubbed.
+- A subject is named by a column of the row; a subject reached through a relation is not supported.
+- Rows that only a soft delete removed are seen and hard-deleted. A row changed only by history (already deleted by the
+  application) is not found.
+- Any active hold of a tenant pauses every framework-table prune of that tenant (audit, outbox, idempotency, jobs, workflows,
+  temporal history, sequences, approvals); rows with no tenant (inbox, delivery and atomic records) are kept while any tenant
+  has a hold.
+- D1 has no interactive transaction: a hold placed while an erasure step is anonymizing or scrubbing does not wait for that
+  step. Deletes are guarded in the statement on all three databases.
+- `withSubjectKeys` offers only `findById`, `findMany`, `insert` and `update` for an entity with `destroy-key` fields.
+- Legal holds are not checked for objects in the object store other than export files.
+
 ## Secrets providers (0.10)
 
 - **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public

@@ -15,6 +15,7 @@
       "./entity",
       "./events",
       "./execution",
+      "./governance",
       "./operation",
       "./health",
       "./feature-flags",

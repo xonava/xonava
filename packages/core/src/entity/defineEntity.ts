@@ -491,7 +491,7 @@ export function defineEntity<
     ...(input.entity.immutableFields !== undefined ? { immutableFields: [...input.entity.immutableFields] } : {}),
   }
   const declaredGovernance = input.governance ?? input.entity.governance
-  if (declaredGovernance !== undefined) normalizedEntity.governance = normalizeGovernance(normalizedEntity as EntityDescriptor<unknown>, declaredGovernance, (input.dataClassification ?? {}) as Readonly<Record<string, DataClassification>>)
+  if (declaredGovernance !== undefined) normalizedEntity.governance = normalizeGovernance(normalizedEntity, declaredGovernance, (input.dataClassification ?? {}) as Readonly<Record<string, DataClassification>>)
   const normalized: EntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> = {
     moduleKey: input.moduleKey,
     entity: normalizedEntity,
