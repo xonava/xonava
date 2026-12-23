@@ -4,7 +4,7 @@ import { createBulkImportJob, type BulkRowTarget } from "@xonava/core/bulk"
 import { Predicate, bindAbacSecurityDigest, type PredicateNode } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { createJobRegistry, dispatchDueJobs, type JobDefinition, type JobProgressPort, type JobStore } from "@xonava/core/execution"
-import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
+import type { PersistenceProvider, VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { InMemoryObjectStore } from "../../../adapters/src/storage/inMemoryObjectStore.js"
 import { createBulk, type BulkSession } from "../../../adapters/src/bulk/index.js"
 import { CRUD, type CrudRuntime } from "../../../adapters/src/http/crud.js"
@@ -13,7 +13,7 @@ import { cursorIntegrity } from "../../../adapters/src/http/__tests__/publicRead
 
 export type BulkItem = { id: string; tenantId: string; sku: string; name: string; qty: number; secret: string | null; owner: string; version: number }
 
-export const bulkItemDescriptor: EntityDescriptor<BulkItem> = {
+export const bulkItemDescriptor: VersionedEntityDescriptor<BulkItem> = {
   name: "bulk_item", primaryKey: "id", tenantField: "tenantId", versionField: "version",
   fields: { id: { type: "string" }, tenantId: { type: "string" }, sku: { type: "string" }, name: { type: "string" }, qty: { type: "integer" }, secret: { type: "string", nullable: true }, owner: { type: "string" }, version: { type: "number" } },
 }
