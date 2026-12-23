@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, pgSchema, text } from "drizzle-orm/pg-core"
 import { createDrizzlePersistenceProvider, DrizzleEntityRegistry } from "@xonava/adapters/drizzle-pg"
 import { pgCertificationUrl } from "./database.js"
-import { appointments, assertMembershipDifferential, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
+import { appointments, assertMembershipBatch, assertMembershipPagesAndIncludes, assertMembershipRace, assertMembershipDifferential, assertMembershipForgery, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
 
 // Own schema: other suites use the same server concurrently.
 const SCHEMA = "membership_it"
@@ -39,5 +39,9 @@ afterAll(async () => { await pool?.end() })
 
 describe("PostgreSQL membership fields", () => {
   it("agrees with the reference model over HTTP for lists, records and writes", async () => { await assertMembershipDifferential(store) }, 120_000)
+  it("believes no members a caller writes into a body", async () => { await assertMembershipForgery(store) }, 60_000)
+  it("constrains semantic batch updates, deletes and checks", async () => { await assertMembershipBatch(store) }, 60_000)
+  it("agrees over cursor pages and includes", async () => { await assertMembershipPagesAndIncludes(store) }, 60_000)
+  it("refuses a write whose link another connection deleted after the decision", async () => { await assertMembershipRace(store) }, 60_000)
   it("agrees in the repository and keeps the field out of the caller's reach", async () => { await assertMembershipRepository(store) }, 60_000)
 })

@@ -175,8 +175,9 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   row costs a bounded lookup per membership whether or not a policy asks it; past 10,000 link rows per page the members
   are left unknown (fail closed). The database, not the in-memory recheck, decides a membership in a list or
   `findOneWhere` result, because a link may change between the two queries. Read models and row-level security
-  generation refuse such a policy. A repository built by hand without the registry refuses it. An insert cannot be
-  permitted by an allow that depends on a membership. D1 walks the rows the other conditions select and probes the link
+  generation refuse such a policy. A repository built by hand without the registry refuses it. On create a membership is
+  UNKNOWN: an allow that depends on it permits no insert and a deny that depends on it refuses every insert.
+  Application-scoped entities cannot declare memberships. D1 walks the rows the other conditions select and probes the link
   table for each.
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
   (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Opaque atomic-batch commands

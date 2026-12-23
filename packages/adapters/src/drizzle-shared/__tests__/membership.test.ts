@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { PgDialect, integer, pgTable, text } from "drizzle-orm/pg-core"
-import { Predicate, evaluatePredicateTruth } from "@xonava/core/domain"
+import { Predicate, defineAbacModule, evaluatePredicateTruth, type AbacPolicy } from "@xonava/core/domain"
 import type { EntityDescriptor } from "@xonava/core/persistence"
+import { generatePgRowSecurity } from "../../drizzle-pg/rowSecurity/generate"
 import { resolveRegistration } from "../entityRegistration"
 import { MAX_MEMBERSHIP_ROWS, resolveMemberships, withMemberships } from "../membership"
 import { DrizzlePredicateCompiler, type PredicateDialect } from "../predicateCompiler"
@@ -108,5 +109,15 @@ describe("members of returned rows", () => {
   it("leaves a repository without memberships untouched", () => {
     const repository = {}
     expect(withMemberships(repository, { entity: entity(), db: {}, table: rows, columnMap: outer.columnMap, dialect: "postgres", memberships: undefined })).toBe(repository)
+  })
+})
+
+describe("row-level security", () => {
+  it("refuses a policy that asks a membership, never emitting a weaker rule", () => {
+    const catalog = defineAbacModule({ moduleKey: "m", actions: ["read"], capabilities: [], fields: { people: { key: "people", type: "membership", operators: ["includes"] } } })
+    const policy: AbacPolicy = { source: { policyId: "assigned", scopeType: "tenant_default" }, moduleKey: "m", effect: "allow", priority: 1, payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [{ field: "people", operator: "includes", userAttr: "user.id" }] } } } }
+    const generate = () => generatePgRowSecurity({ appRole: "app", tables: [{ entity: entity(), table: rows, columnMap: outer.columnMap, catalog, actions: { select: "read" } }] }, [policy])
+    expect(generate).toThrow("row-level security cannot express")
+    expect(generate).toThrow(/assigned.*Fix: keep this policy out/)
   })
 })

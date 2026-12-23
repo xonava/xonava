@@ -118,7 +118,8 @@ export function withMemberships<R extends object, T>(repository: R, args: {
   const one = async (row: unknown): Promise<unknown> => { await hydrate([row]); return row }
   const base = repository as unknown as Record<string, ((...input: any[]) => Promise<any>) | undefined>
   const wrapped: Record<string, unknown> = { ...(repository as unknown as Row) }
-  for (const method of ["findById", "findOneWhere", "insert", "update", "updateOneWhereReturning"]) {
+  // An inserted row is left without members: on create a membership is always UNKNOWN.
+  for (const method of ["findById", "findOneWhere", "update", "updateOneWhereReturning"]) {
     const inner = base[method]
     if (inner) wrapped[method] = async function (this: unknown, ...input: unknown[]) { return one(await inner.apply(repository, input)) }
   }

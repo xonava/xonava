@@ -529,6 +529,8 @@ export function defineEntity<
 
   if (normalized.entity.memberships !== undefined) {
     assertEntityMemberships(normalized.entity)
+    // A link row carries no application key, so another application's link could grant.
+    if (normalized.entityScope?.kind === "application") throw new ConfigurationError(`Entity "${normalized.entity.name}" declares memberships and application scope. Fix: remove the memberships, or scope the entity by tenant.`)
     // A change to the link table cannot retire cached reads yet, so they are not cached.
     if (normalized.cache !== false) throw new ConfigurationError(`Entity "${normalized.entity.name}" declares memberships and a read cache. Fix: set cache to false.`)
   }

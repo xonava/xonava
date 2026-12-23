@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzlePersistenceProvider, DrizzleEntityRegistry } from "@xonava/adapters/drizzle-d1"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
-import { appointments, assertMembershipDifferential, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
+import { appointments, assertMembershipBatch, assertMembershipPagesAndIncludes, assertMembershipDifferential, assertMembershipForgery, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
 
 const rows = sqliteTable("mb_appointment", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), version: integer("version").notNull(), title: text("title").notNull(), note: text("note").notNull() })
 const links = sqliteTable("mb_link", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), appointmentId: text("appointment_id").notNull(), staffId: text("staff_id").notNull(), deletedAt: text("deleted_at") })
@@ -39,5 +39,8 @@ afterAll(async () => { await fixture?.close() })
 
 describe("D1 membership fields", () => {
   it("agrees with the reference model over HTTP for lists, records and writes", async () => { await assertMembershipDifferential(store) }, 120_000)
+  it("believes no members a caller writes into a body", async () => { await assertMembershipForgery(store) }, 60_000)
+  it("constrains semantic batch updates, deletes and checks", async () => { await assertMembershipBatch(store) }, 60_000)
+  it("agrees over cursor pages and includes", async () => { await assertMembershipPagesAndIncludes(store) }, 60_000)
   it("agrees in the repository and keeps the field out of the caller's reach", async () => { await assertMembershipRepository(store) }, 60_000)
 })

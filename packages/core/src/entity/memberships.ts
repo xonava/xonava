@@ -5,6 +5,7 @@
  * value, cache payload or outbox record. A copy of the row loses it, and an absent field is UNKNOWN: an allow
  * grants nothing and a deny still applies.
  */
+import { brandMembers } from "../domain/membershipBrand"
 import { ConfigurationError } from "../domain/errors"
 import type { PredicateNode } from "../domain/predicate"
 import type { EntityDescriptor } from "../persistence/provider"
@@ -40,7 +41,7 @@ export function predicateUsesMembership(predicate: PredicateNode): boolean {
 /** Puts the members on the row itself, hidden from enumeration and serialization. */
 export function attachMemberships(row: object, members: Readonly<Record<string, readonly string[]>>): void {
   const names = Object.keys(members)
-  for (const name of names) Object.defineProperty(row, name, { value: Object.freeze([...members[name]!]), enumerable: false, configurable: true })
+  for (const name of names) Object.defineProperty(row, name, { value: brandMembers(members[name]!), enumerable: false, configurable: true })
   ATTACHED.set(row, names)
 }
 

@@ -80,9 +80,12 @@ walks the rows the other conditions select and probes each one, so keep an index
 
 ## Limits
 
+- Tenant and platform scoped entities only: an `application` scoped entity is refused, because a link carries no
+  application key.
+- A membership is always unknown on create: an allow that depends on it permits no insert, and a deny that depends on it
+  refuses every insert. Only members the framework read from the link table are believed, never an array in a body.
 - No read cache: `memberships` and `cache` together are refused.
 - Every row a repository returns costs one extra bounded query per membership field. Past 10,000 link rows for one page
   the field is left unknown: an allow grants nothing and a deny applies.
 - A copy of a row (`{ ...row }`) in your own hook loses the hidden members, with the same fail-closed result.
-- A new row has no links yet, so an allow that depends on a membership does not permit an insert.
 - Row-level security generation and read models refuse such a policy.

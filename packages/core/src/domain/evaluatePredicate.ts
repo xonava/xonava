@@ -1,3 +1,4 @@
+import { isGenuineMembers } from "./membershipBrand"
 import type { PredicateNode, PredicatePrimitive, PredicateRangeValue, PredicateValue } from "./predicate"
 import { ValidationError } from "./errors"
 import { compiledScopes } from "./compiledScopes"
@@ -216,8 +217,8 @@ export function evaluateOperator(actual: unknown, condition: Extract<PredicateNo
     case "contains":
       return stringMatch(actual, expected, (value, needle) => value.includes(needle))
     case "memberIncludes":
-      // An absent or non-array value is UNKNOWN, never "no members".
-      return Array.isArray(actual) && typeof expected === "string" ? actual.includes(expected) : null
+      // Only members the framework read itself count. Anything else is UNKNOWN, never "no members".
+      return isGenuineMembers(actual) && typeof expected === "string" ? actual.includes(expected) : null
     case "startsWith":
       return stringMatch(actual, expected, (value, needle) => value.startsWith(needle))
     case "endsWith":

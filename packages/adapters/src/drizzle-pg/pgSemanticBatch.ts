@@ -48,7 +48,7 @@ export function createPgSemanticDialect(args: {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined
       if (mapping.entity === undefined) throw new ConfigurationError(`Entity "${entity.name}" was registered without its descriptor, which semantic atomic batches need.`)
-      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity }
+      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity, ...(mapping.memberships ? { memberships: mapping.memberships } : {}) }
     },
     async write(plan) {
       try {

@@ -3,7 +3,8 @@ import { z } from "zod"
 import { CRUD } from "@xonava/adapters/http"
 import { createAbacBundle, defineAbacModule, Predicate, type AbacPolicy, type PredicateNode } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
-import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
+import { checkCommand, deleteCommand, updateCommand, type AtomicBatchCommand, type EntityDescriptor, type InteractiveTransactionProvider, type PersistenceProvider, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { constrainSemanticCommands } from "../../../core/src/operation/authorizationPlanEnforcement.js"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
@@ -16,7 +17,8 @@ export const linkDescriptor: EntityDescriptor<Link> = {
   fields: { id: { type: "string" }, tenantId: { type: "string" }, appointmentId: { type: "string" }, staffId: { type: "string" }, deletedAt: { type: "string", nullable: true } },
 }
 
-const body = z.object({ note: z.string() }).strict()
+// A passthrough body: whatever a caller adds reaches the access checks, which must not believe it.
+const body = z.object({ title: z.string(), note: z.string() }).passthrough()
 export const appointments = defineEntity<Appointment, z.infer<typeof body>, Partial<z.infer<typeof body>>, Appointment, Appointment>({
   moduleKey: MODULE,
   entity: {
@@ -201,6 +203,146 @@ export async function assertMembershipRepository(store: MembershipStore): Promis
     const text = await response.text()
     expect(response.status >= 400 || !text.includes("\"assignees\""), `${query}: ${response.status} ${text}`).toBe(true)
   }
-  const forged = await api.update(request("PATCH", `/appointments/${target.id}`, { assignees: ["s-1"] }, 1), params(target.id))
-  expect(forged.status).toBeGreaterThanOrEqual(400)
+}
+
+/** A caller who writes the membership field into a body gains nothing: on create it is UNKNOWN, on update the row's own links decide. */
+export async function assertMembershipForgery(store: MembershipStore): Promise<void> {
+  const row: Appointment = { id: "f-1", tenantId: "t-a", version: 1, title: "open", note: "n" }
+  await store.reset([row], [])
+  const repository = store.provider.repository<Appointment>(appointments.entity as never)
+  const count = async () => (await repository.findMany({ pagination: { kind: "offset", page: 1, pageSize: 100 } })).rows.length
+  const forged = { assignees: ["s-1", "blocked"] }
+
+  // Allow: only an assignee may create, and nobody is assigned to a row that does not exist yet.
+  const allowMine = handlers(store.provider, { name: "allow mine", policies: [policy("a", "allow", and(mine))], visible: () => true }, "s-1")
+  const created = await allowMine.create(request("POST", "/appointments", { title: "open", note: "x", ...forged }))
+  expect(created.status, await created.clone().text()).toBe(403)
+  expect(await count()).toBe(1)
+
+  // Deny: an empty forged array must not prove that the caller is not blocked.
+  const denyBlocked = handlers(store.provider, variants[0]!, "s-1")
+  const denied = await denyBlocked.create(request("POST", "/appointments", { title: "open", note: "x", assignees: [] }))
+  expect(denied.status, await denied.clone().text()).toBe(403)
+  expect(await count()).toBe(1)
+
+  // Update: the row is writable while it is "open"; leaving that needs a real link, not a forged one.
+  const either = handlers(store.provider, { name: "mine or open", policies: [policy("a", "allow", or(mine, titled("open")))], visible: () => true }, "s-1")
+  const escaped = await either.update(request("PATCH", "/appointments/f-1", { title: "closed", ...forged }, 1), params("f-1"))
+  expect(escaped.status, await escaped.clone().text()).toBeGreaterThanOrEqual(400)
+  expect((await repository.findById("f-1"))?.title).toBe("open")
+}
+
+/** Semantic atomic batches constrained by a mutation plan whose resource predicate asks the membership. */
+export async function assertMembershipBatch(store: MembershipStore): Promise<void> {
+  const rows: Appointment[] = ["mine", "theirs"].map((id) => ({ id, tenantId: "t-a", version: 1, title: "open", note: "n" }))
+  const reset = () => store.reset(rows, [{ id: "l-mine", tenantId: "t-a", appointmentId: "mine", staffId: "s-1", deletedAt: null }, { id: "l-theirs", tenantId: "t-b", appointmentId: "theirs", staffId: "s-1", deletedAt: null }])
+  const plan = { operationKind: "mutation", mandatoryResourcePredicate: Predicate.memberIncludes("assignees", "s-1"), dynamicFacts: [], writableFields: new Set(["note"]) } as never
+  const provider = store.provider as unknown as SemanticAtomicBatchProvider
+  const run = (commands: AtomicBatchCommand[]) => provider.executeSemanticAtomicBatch(constrainSemanticCommands(commands, plan))
+  const repository = store.provider.repository<Appointment>(appointments.entity as never)
+  const entity = appointments.entity
+  const update = (id: string) => updateCommand({ entity, id, values: { note: "batch" }, expectedVersion: 1 })
+
+  await reset()
+  await run([checkCommand({ entity, id: "mine" }), update("mine")])
+  expect((await repository.findById("mine"))?.note).toBe("batch")
+  await run([deleteCommand({ entity, id: "mine", expectedVersion: 2 })])
+  expect(await repository.findById("mine")).toBeNull()
+
+  for (const refused of [update("theirs"), deleteCommand({ entity, id: "theirs", expectedVersion: 1 }), checkCommand({ entity, id: "theirs" })]) {
+    await reset()
+    // The member's own write comes first: a refused command takes it back with the whole batch.
+    await expect(run([update("mine"), refused])).rejects.toThrow()
+    expect((await repository.findById("mine"))?.note, refused.kind).toBe("n")
+    expect((await repository.findById("theirs"))?.note, refused.kind).toBe("n")
+  }
+}
+
+/** The link is deleted and committed on a second connection between the decision and the conditional write. */
+export async function assertMembershipRace(store: MembershipStore): Promise<void> {
+  const row: Appointment = { id: "r-1", tenantId: "t-a", version: 1, title: "open", note: "n" }
+  const guarded = Predicate.and(Predicate.eq("id", "r-1"), Predicate.memberIncludes("assignees", "s-1"))
+  const provider = store.provider as InteractiveTransactionProvider
+  for (const write of ["update", "delete"] as const) {
+    await store.reset([row], [{ id: "l-r", tenantId: "t-a", appointmentId: "r-1", staffId: "s-1", deletedAt: null }])
+    let written: unknown = "not run"
+    await provider.runInTransaction(async (scoped) => {
+      const repository = scoped.repository<Appointment>(appointments.entity as never)
+      expect(await repository.findOneWhere!(guarded)).not.toBeNull()
+      // Outside the transaction, so on another pooled connection, and committed when it returns.
+      await store.provider.repository<Link>(linkDescriptor as never).deleteWhere!(Predicate.eq("appointmentId", "r-1"))
+      const options = { optimisticConcurrency: { expectedVersion: 1 } }
+      written = write === "update"
+        ? await repository.updateOneWhereReturning!(guarded, { note: "late" }, options)
+        : (await repository.deleteWhere!(guarded, options)).deletedCount
+    }).catch((error: unknown) => { written = error })
+    expect(write === "update" ? written === null || written instanceof Error : written === 0 || written instanceof Error, `${write}: ${String(written)}`).toBe(true)
+    expect((await store.provider.repository<Appointment>(appointments.entity as never).findById("r-1"))?.note, write).toBe("n")
+  }
+}
+
+const pagedAppointments = defineEntity<Appointment, z.infer<typeof body>, Partial<z.infer<typeof body>>, Appointment, Appointment>({
+  moduleKey: MODULE,
+  entity: appointments.entity,
+  entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
+  pagination: { strategy: "cursor", uniqueFields: ["id"] }, listDefaults: { sortColumn: "id" }, sortableColumns: ["id"],
+  validation: { idParams: z.object({ id: z.string() }).strict(), createBody: body, updateBody: body.partial() as never },
+})
+
+/** A parent that is not membership-restricted and includes appointments, which are. */
+const assignments = defineEntity<Link, never, never>({
+  moduleKey: "app.assignments",
+  entity: linkDescriptor,
+  entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, routes: { create: false, update: false, delete: false },
+  relations: { appointment: { kind: "many-to-one", target: () => appointments, localKey: "appointmentId", targetKey: "id" } },
+  includes: { list: ["appointment"], detail: ["appointment"] },
+} as never)
+
+export async function assertMembershipPagesAndIncludes(store: MembershipStore): Promise<void> {
+  const { rows, links } = seed(40)
+  await store.reset(rows, links)
+  const open: AbacPolicy = { source: { policyId: "assignments", scopeType: "tenant_default" }, moduleKey: "app.assignments", effect: "allow", priority: 1, payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: all, userFilters: all } } }
+  for (const variant of variants.slice(0, 3)) {
+    const me = "s-1"
+    const expected = rows.filter((row) => row.tenantId === "t-a" && variant.visible(modelOf(row, links), me)).map((row) => row.id)
+    const runtime = (moduleKey: string) => ({
+      adapterDeps: {
+        assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts,
+        resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => createAbacBundle({
+          provider: { resolve: async () => (asked === MODULE ? [...variant.policies] : [open]) }, mode: "tenant", moduleKey: asked,
+          catalog: asked === MODULE ? catalog : defineAbacModule({ moduleKey: asked, actions: ["read"], capabilities: [], fields: {} }),
+          context: { userId: me, tenantId: "t-a" },
+        }),
+      } as never,
+      requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "t-a" }, me), moduleKey),
+      scope: { scope: "tenant" as const },
+      createPersistence: () => store.provider,
+      getCacheAdapter: async () => ({}) as never,
+      resources: [appointments, assignments],
+      cursorIntegrity: { sign: async () => new Uint8Array(32), verify: async () => true },
+    })
+
+    const paged = CRUD(pagedAppointments, runtime(MODULE) as never)
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const response = await paged.list(request("GET", `/appointments?limit=3${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`))
+      const text = await response.text()
+      expect(response.status, text).toBe(200)
+      expect(text).not.toContain("assignees")
+      const page = JSON.parse(text) as { rows: { id: string }[]; pageInfo: { hasNextPage: boolean; endCursor?: string } }
+      seen.push(...page.rows.map((row) => row.id))
+      cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : undefined
+    } while (cursor !== undefined)
+    expect(seen, `${variant.name} cursor pages`).toEqual(expected)
+
+    const response = await CRUD(assignments, runtime("app.assignments") as never).list(request("GET", "/assignments?include=appointment&pageSize=100"))
+    const text = await response.text()
+    expect(response.status, text).toBe(200)
+    expect(text).not.toContain("assignees")
+    const listed = (JSON.parse(text) as { rows: { appointmentId: string; appointment?: { id: string } | null }[] }).rows
+    expect(listed.length).toBeGreaterThan(20)
+    for (const link of listed) expect(link.appointment?.id ?? null, `${variant.name} include ${link.appointmentId}`).toBe(expected.includes(link.appointmentId) ? link.appointmentId : null)
+    expect(listed.some((link) => link.appointment)).toBe(true)
+  }
 }

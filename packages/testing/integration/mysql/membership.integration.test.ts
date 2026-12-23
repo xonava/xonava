@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, it } from "vitest"
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { createDrizzleMySqlPersistenceProvider as createDrizzlePersistenceProvider, DrizzleMySqlEntityRegistry as DrizzleEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { openMySqlFixture } from "./database.js"
-import { appointments, assertMembershipDifferential, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
+import { appointments, assertMembershipBatch, assertMembershipPagesAndIncludes, assertMembershipRace, assertMembershipDifferential, assertMembershipForgery, assertMembershipRepository, linkDescriptor, type MembershipStore } from "../shared/membership.js"
 
 const rows = mysqlTable("mb_appointment", { id: varchar("id", { length: 64 }).primaryKey(), tenantId: varchar("tenant_id", { length: 64 }).notNull(), version: int("version").notNull(), title: varchar("title", { length: 64 }).notNull(), note: varchar("note", { length: 64 }).notNull() })
 const links = mysqlTable("mb_link", { id: varchar("id", { length: 64 }).primaryKey(), tenantId: varchar("tenant_id", { length: 64 }).notNull(), appointmentId: varchar("appointment_id", { length: 64 }).notNull(), staffId: varchar("staff_id", { length: 64 }).notNull(), deletedAt: varchar("deleted_at", { length: 64 }) })
@@ -36,5 +36,9 @@ afterAll(async () => { await fixture?.pool.end() })
 
 describe("MySQL membership fields", () => {
   it("agrees with the reference model over HTTP for lists, records and writes", async () => { await assertMembershipDifferential(store) }, 120_000)
+  it("believes no members a caller writes into a body", async () => { await assertMembershipForgery(store) }, 60_000)
+  it("constrains semantic batch updates, deletes and checks", async () => { await assertMembershipBatch(store) }, 60_000)
+  it("agrees over cursor pages and includes", async () => { await assertMembershipPagesAndIncludes(store) }, 60_000)
+  it("refuses a write whose link another connection deleted after the decision", async () => { await assertMembershipRace(store) }, 60_000)
   it("agrees in the repository and keeps the field out of the caller's reach", async () => { await assertMembershipRepository(store) }, 60_000)
 })

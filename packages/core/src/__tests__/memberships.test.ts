@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { Predicate, evaluatePredicateTruth, findUnsupportedPredicateCombination, policyClauseToPredicate, coercePolicyValue } from "../domain/index"
+import { createAbacAuthorizer, createAbacBundle, defineAbacModule, Predicate, evaluatePredicateTruth, findUnsupportedPredicateCombination, policyClauseToPredicate, coercePolicyValue } from "../domain/index"
+import { predicateTruth } from "../domain/compiledPredicate"
 import { findUnsupportedPredicateCombination as find } from "../domain/predicate"
 import { assertEntityMemberships, attachMemberships, carryMemberships, defineEntity, membershipNames, predicateUsesMembership } from "../entity/index"
 import { stripWidenedFields } from "../persistence/index"
@@ -60,6 +61,13 @@ describe("membership declaration edges", () => {
   })
 })
 
+describe("application scope", () => {
+  it("refuses memberships, which cannot tie a link to the application", () => {
+    const define = () => defineEntity<any, never, never>({ moduleKey: "m.rows", entity: entity({}, { tenantField: undefined }), entityScope: { kind: "application" }, policy: { skipCapabilityCheck: true }, routes: { create: false, update: false, delete: false }, cache: false } as never)
+    expect(define).toThrow("application scope")
+  })
+})
+
 describe("membership in policies", () => {
   it("compiles includes with a user attribute or a value", () => {
     expect(clause({ userAttr: "user.id" })).toEqual({ success: true, predicate: Predicate.memberIncludes("people", "u-1") })
@@ -91,9 +99,10 @@ describe("membership values on records", () => {
   it("is UNKNOWN when absent, never empty", () => {
     expect(evaluatePredicateTruth({}, condition)).toBeNull()
     expect(evaluatePredicateTruth({ people: "a" }, condition)).toBeNull()
-    expect(evaluatePredicateTruth({ people: [] }, condition)).toBe(false)
-    expect(evaluatePredicateTruth({ people: ["A", "a "] }, condition)).toBe(false)
-    expect(evaluatePredicateTruth({ people: ["a"] }, condition)).toBe(true)
+    const attached = (people: string[]) => { const row = {}; attachMemberships(row, { people }); return row }
+    expect(evaluatePredicateTruth(attached([]), condition)).toBe(false)
+    expect(evaluatePredicateTruth(attached(["A", "a "]), condition)).toBe(false)
+    expect(evaluatePredicateTruth(attached(["a"]), condition)).toBe(true)
   })
   it("attaches hidden members that only the framework's own copies keep", () => {
     const row = { id: "1" }
@@ -115,5 +124,42 @@ describe("membership values on records", () => {
   it("finds a membership anywhere in a tree", () => {
     for (const tree of [condition, Predicate.not(condition), Predicate.and(Predicate.eq("id", "1"), Predicate.or(condition))]) expect(predicateUsesMembership(tree)).toBe(true)
     for (const tree of [Predicate.eq("id", "1"), Predicate.literal(true), Predicate.not(Predicate.eq("id", "1")), Predicate.and()]) expect(predicateUsesMembership(tree)).toBe(false)
+  })
+})
+
+describe("forged members", () => {
+  const condition = Predicate.memberIncludes("people", "a")
+  const real = { id: "1" }
+  attachMemberships(real, { people: ["a"] })
+  const genuine = (real as unknown as { people: string[] }).people
+  const forgeries: [string, object][] = [
+    ["a literal array", { people: ["a"] }],
+    ["an empty literal array", { people: [] }],
+    ["a copied array", { people: [...genuine] }],
+    ["a sliced array", { people: genuine.slice() }],
+    ["a cloned row", structuredClone({ people: genuine })],
+    ["a JSON round trip", JSON.parse(JSON.stringify({ people: genuine })) as object],
+    ["a cast object", { people: Object.assign(Object.create(Array.prototype) as object, { 0: "a", length: 1 }) }],
+    ["a proxy of the genuine array", { people: new Proxy(genuine, {}) }],
+  ]
+  it.each(forgeries)("does not believe %s", (_label, record) => {
+    expect(evaluatePredicateTruth(record as never, condition)).toBeNull()
+    for (let i = 0; i < 50; i += 1) expect(predicateTruth(holder, record as never, condition)).toBeNull()
+  })
+  const holder = {}
+  it("is refused under allow and still denied under deny by the record decision", async () => {
+    const catalogModule = defineAbacModule({ moduleKey: "m", actions: ["create"], capabilities: [], fields: { people: catalog.people } })
+    const authorizer = async (effect: "allow" | "deny") => createAbacAuthorizer(await createAbacBundle({
+      mode: "platform", moduleKey: "m", catalog: catalogModule, context: { userId: "a" },
+      provider: { resolve: async () => [
+        ...(effect === "deny" ? [{ source: { policyId: "all", scopeType: "platform_default" as const }, moduleKey: "m", effect: "allow" as const, priority: 1, payload: { actions: ["create"], capabilities: [], conditions: { version: 2 as const, systemScope: { logic: "AND" as const, conditions: [] }, userFilters: { logic: "AND" as const, conditions: [] } } } }] : []),
+        { source: { policyId: "p", scopeType: "platform_default" as const }, moduleKey: "m", effect, priority: 1, payload: { actions: ["create"], capabilities: [], conditions: { version: 2 as const, systemScope: { logic: "AND" as const, conditions: [] }, userFilters: { logic: "AND" as const, conditions: [{ field: "people", operator: "includes" as const, userAttr: "user.id" }] } } } },
+      ] },
+    }))
+    for (const [, record] of forgeries) {
+      expect((await authorizer("allow")).canRecordAction("create", record as never)).toBe(false)
+      expect((await authorizer("deny")).canRecordAction("create", record as never)).toBe(false)
+    }
+    expect((await authorizer("allow")).canRecordAction("create", real)).toBe(true)
   })
 })
