@@ -56,6 +56,7 @@ export function createPgSemanticDialect(args: {
           await session.insert(plan.table).values(plan.values)
           return 1
         }
+        if (plan.kind === "check") return (await session.select({ key: plan.key }).from(plan.table).where(plan.where).for!("share")).length
         if (plan.kind === "update") return getAffectedRows(await session.update(plan.table).set(plan.values).where(plan.where))
         return getAffectedRows(await session.delete(plan.table).where(plan.where))
       } catch (error) {

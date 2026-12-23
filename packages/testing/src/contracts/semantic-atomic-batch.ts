@@ -3,6 +3,7 @@ import { ConflictError, Predicate } from "@xonava/core/domain"
 import {
   auditCommand,
   cacheGenerationCommand,
+  checkCommand,
   deleteCommand,
   insertCommand,
   updateCommand,
@@ -47,7 +48,7 @@ const audit = (id: string) => auditCommand({
 
 /**
  * The semantic atomic-batch contract an adapter must pass. Every command is applied in order, all or nothing;
- * a conditional update or delete whose condition or expected version does not match fails the whole batch.
+ * a conditional update, delete or check whose condition or expected version does not match fails the whole batch.
  */
 export function runSemanticAtomicBatchContractTests(label: string, options: SemanticAtomicBatchContractOptions): void {
   describe(`Semantic atomic batch contract: ${label}`, { concurrent: false }, () => {
@@ -126,6 +127,78 @@ export function runSemanticAtomicBatchContractTests(label: string, options: Sema
       const forged = { version: 1, kind: "update", entity, id: "a", values: { status: "x", notAColumn: 1 } } as unknown as AtomicBatchCommand
       await expect(run([updateCommand({ entity, id: "b", values: { status: "y" } }), forged])).rejects.toThrow()
       expect(await harness.readRows()).toEqual(before)
+    })
+
+    it("passes a check of a matching row, returns zero affected rows and changes neither the row nor its version", async () => {
+      const before = await harness.readRows()
+      const results = await run([
+        checkCommand({ entity, id: "a" }),
+        checkCommand({ entity, id: "a", expectedVersion: 1, condition: Predicate.eq("status", "open") }),
+      ])
+      expect(results).toEqual([{ kind: "check", result: { affectedRows: 0 } }, { kind: "check", result: { affectedRows: 0 } }])
+      expect(await harness.readRows()).toEqual(before)
+    })
+
+    it("fails the whole batch on a failed check wherever it sits: missing row, wrong version, false or unknown condition", async () => {
+      await harness.seed([sample("a"), sample("b", { ownerId: "u2" }), sample("n", { status: null })])
+      const before = await harness.readRows()
+      const failing = [
+        checkCommand({ entity, id: "missing" }),
+        checkCommand({ entity, id: "a", expectedVersion: 9 }),
+        checkCommand({ entity, id: "a", condition: Predicate.eq("status", "closed") }),
+        // NULL compared with a value is unknown, which is not a match.
+        checkCommand({ entity, id: "n", condition: Predicate.eq("status", "open") }),
+        // The row of another owner: the conjunction a tenant scope or an authorization plan adds.
+        checkCommand({ entity, id: "b", condition: Predicate.and(Predicate.eq("status", "open"), Predicate.eq("ownerId", "u1")) }),
+      ]
+      const writes = [
+        insertCommand({ entity, values: { id: "c", status: "new", ownerId: "u1", version: 1 } }),
+        updateCommand({ entity, id: "a", values: { status: "x" } }),
+        deleteCommand({ entity, id: "b" }),
+      ]
+      for (const check of failing) {
+        for (let position = 0; position <= writes.length; position++) {
+          // A check placed after the writes must still fail: its own row is not one they touch in a way that passes it.
+          const commands: AtomicBatchCommand[] = [...writes.slice(0, position), check, ...writes.slice(position)]
+          await expect(run(commands)).rejects.toBeInstanceOf(ConflictError)
+          expect(await harness.readRows()).toEqual(before)
+        }
+      }
+    })
+
+    it("sees the effects of earlier commands of the same batch", async () => {
+      await run([updateCommand({ entity, id: "a", values: { status: "done" } }), checkCommand({ entity, id: "a", expectedVersion: 2, condition: Predicate.eq("status", "done") })])
+      const before = await harness.readRows()
+      await expect(run([deleteCommand({ entity, id: "b" }), checkCommand({ entity, id: "b" })])).rejects.toBeInstanceOf(ConflictError)
+      expect(await harness.readRows()).toEqual(before)
+    })
+
+    it("holds the checked row until commit: two batches that each check the row the other changes never both commit", async () => {
+      for (let round = 0; round < 15; round++) {
+        await harness.seed([sample("a"), sample("b")])
+        const open = Predicate.eq("status", "open")
+        const outcomes = await Promise.allSettled([
+          run([checkCommand({ entity, id: "a", condition: open }), updateCommand({ entity, id: "b", values: { status: "closed" } })]),
+          run([checkCommand({ entity, id: "b", condition: open }), updateCommand({ entity, id: "a", values: { status: "closed" } })]),
+        ])
+        expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1)
+        expect((await harness.readRows()).filter((row) => row.status === "closed")).toHaveLength(1)
+      }
+    })
+
+    it("commits no batch against a stale parent while racing batches check it and another closes it", async () => {
+      const child = (id: string) => [
+        checkCommand({ entity, id: "a", expectedVersion: 1, condition: Predicate.eq("status", "open") }),
+        insertCommand({ entity, values: { id, status: "child", ownerId: "u1", version: 1 } }),
+      ]
+      const outcomes = await Promise.allSettled([
+        ...Array.from({ length: 4 }, (_, index) => run(child(`c${index}`))),
+        run([updateCommand({ entity, id: "a", values: { status: "closed" } })]),
+        ...Array.from({ length: 4 }, (_, index) => run(child(`d${index}`))),
+      ])
+      const inserted = (await harness.readRows()).filter((row) => row.status === "child")
+      expect(inserted).toHaveLength(outcomes.filter((outcome, index) => index !== 4 && outcome.status === "fulfilled").length)
+      await expect(run(child("late"))).rejects.toBeInstanceOf(ConflictError)
     })
 
     it("commits an audit command atomically with the writes (when the harness can read audit ids)", async () => {

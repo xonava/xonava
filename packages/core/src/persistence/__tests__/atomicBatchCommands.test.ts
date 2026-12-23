@@ -4,7 +4,7 @@ import { ValidationError } from "../../domain/errors"
 import {
   ATOMIC_BATCH_COMMAND_KINDS, ATOMIC_BATCH_COMMAND_VERSION, auditCommand, cacheGenerationCommand, deleteCommand, idempotencyCommitCommand, insertCommand,
   isAtomicBatchWriteCommand, normalizeAtomicBatchCommand, normalizeAtomicBatchCondition, normalizeAtomicBatchEntity, outboxCommand, supportsSemanticAtomicBatch,
-  updateCommand, withAtomicBatchCondition,
+  updateCommand, withAtomicBatchCondition, checkCommand, isAtomicBatchRowCommand,
 } from "../atomicBatchCommands"
 
 const entity = { name: "tasks", primaryKey: "id", versionField: "version", fields: { id: {}, title: {}, status: {}, version: {} } }
@@ -233,7 +233,7 @@ describe("normalizeAtomicBatchCommand on hand-built values", () => {
   ])("refuses %s", (_label, value) => bad(() => normalizeAtomicBatchCommand(value)))
 
   it("lists the closed set of kinds and guards write kinds", () => {
-    expect([...ATOMIC_BATCH_COMMAND_KINDS]).toEqual(["insert", "update", "delete", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
+    expect([...ATOMIC_BATCH_COMMAND_KINDS]).toEqual(["insert", "update", "delete", "check", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
     expect(Object.isFrozen(ATOMIC_BATCH_COMMAND_KINDS)).toBe(true)
     expect(isAtomicBatchWriteCommand(insertCommand({ entity, values: { id: "1" } }))).toBe(true)
     expect(isAtomicBatchWriteCommand(updateCommand({ entity, id: "1", values: { title: "x" } }))).toBe(true)
@@ -305,5 +305,27 @@ describe("supportsSemanticAtomicBatch", () => {
     expect(supportsSemanticAtomicBatch({ ...base, executeSemanticAtomicBatch: execute } as never)).toBe(false)
     expect(supportsSemanticAtomicBatch({ ...base, capabilities: { ...base.capabilities, semanticAtomicBatch: false }, executeSemanticAtomicBatch: execute } as never)).toBe(false)
     expect(supportsSemanticAtomicBatch({ ...base, capabilities: { ...base.capabilities, atomicBatch: true } } as never)).toBe(false)
+  })
+})
+
+describe("check command", () => {
+  const entity = { name: "rows", versionField: "version", fields: ["id", "status", "version"] }
+
+  it("is frozen, detached, a row command and not a write", () => {
+    const command = checkCommand({ entity, id: "1", expectedVersion: 1, condition: Predicate.eq("status", "open") })
+    expect(command).toMatchObject({ version: 1, kind: "check", id: "1", expectedVersion: 1, condition: { field: "status" } })
+    expect(Object.isFrozen(command)).toBe(true)
+    expect(isAtomicBatchRowCommand(command)).toBe(true)
+    expect(isAtomicBatchWriteCommand(command)).toBe(false)
+    expect(Object.keys(checkCommand({ entity, id: "1" }))).toEqual(["version", "kind", "entity", "id"])
+    expect(withAtomicBatchCondition(command, Predicate.eq("status", "x")).condition).toEqual(Predicate.eq("status", "x"))
+  })
+
+  it("refuses unknown keys, values, a bad id or version, and a version on an unversioned entity", () => {
+    const command = checkCommand({ entity, id: "1" })
+    expect(() => normalizeAtomicBatchCommand({ ...command, values: { status: "x" } })).toThrow(/check command has unknown key "values"/)
+    expect(() => checkCommand({ entity, id: "" })).toThrow(/id must be/)
+    expect(() => checkCommand({ entity, id: "1", expectedVersion: -1 })).toThrow(/expectedVersion/)
+    expect(() => checkCommand({ entity: { name: "rows", fields: ["id"] }, id: "1", expectedVersion: 1 })).toThrow(/no versionField/)
   })
 })

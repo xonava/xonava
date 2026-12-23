@@ -34,7 +34,7 @@ import { assertVersionedWriteHasExpectedVersion } from "./provider"
 import {
   auditCommand,
   insertCommand,
-  isAtomicBatchWriteCommand,
+  isAtomicBatchRowCommand,
   normalizeAtomicBatchCommand,
   outboxCommand,
   supportsSemanticAtomicBatch,
@@ -318,18 +318,18 @@ export function createTenantScopedIdempotencyPort<TResult, TPort extends Idempot
 /**
  * Attenuates one semantic command to a tenant, with the same rules the opaque batch applies. It throws
  * `TenantScopeViolationError` before anything is executed; it never rewrites a command into another tenant's.
- * - A row-writing command must name an entity with a `tenantField` (a global entity is refused).
+ * - A row command (a write or a check) must name an entity with a `tenantField` (a global entity is refused).
  * - insert: the tenant field is injected, or verified when supplied.
- * - update and delete: the tenant predicate is ANDed into the condition, so the database applies it with the write;
+ * - update, delete and check: the tenant predicate is ANDed into the condition, so the database applies it with the write;
  *   an update may not set the tenant field.
  * - audit and outbox records are bound to the tenant; cache tags and idempotency scopes must be tenant-owned.
  */
 function scopeSemanticCommandToTenant(command: AtomicBatchCommand, tenantId: string): AtomicBatchCommand {
-  if (isAtomicBatchWriteCommand(command)) {
+  if (isAtomicBatchRowCommand(command)) {
     const tenantField = command.entity.tenantField
     if (tenantField === undefined) {
       throw new TenantScopeViolationError(
-        `Write refused: global entity "${command.entity.name}" cannot be written through tenant-scoped persistence. ` +
+        `${command.kind === "check" ? "Check" : "Write"} refused: global entity "${command.entity.name}" cannot be ${command.kind === "check" ? "checked" : "written"} through tenant-scoped persistence. ` +
         "Fix: use an explicit platform-scoped provider and authorize the required global capability.",
       )
     }
