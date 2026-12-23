@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.10.1: from 0.10.0](#upgrading-to-0101-from-0100)
   - [Upgrading to 0.10.0: from 0.9.x](#upgrading-to-0100-from-09x)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
   - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
@@ -277,6 +278,11 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.10.1: from 0.10.0
+
+Nothing to change: no default, migration or API differs. On D1, long `in` lists and includes that failed now work, so a
+lowered `includeLimits.keysPerQuery` can be removed.
 
 ### Upgrading to 0.10.0: from 0.9.x
 
