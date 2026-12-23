@@ -34,7 +34,7 @@ export const OUTCOME_CLASSES = new Set([
   "EffectRegistrationClosedError", "EffectCollectorDisposedError", "EffectCollectorDrainedError", "AggregateInvariantError", "SchemaValidationError",
   "FencedOutError", "WorkflowLeaseLostError", "WorkflowStateError", "ScheduleLeaseLostError", "JobDefinitionUnavailableError", "RetryableJobError",
   "PermanentJobError", "JobScopeMismatchError", "CancelledJobError", "MalformedJobPayloadError", "InvalidJobPayloadError", "CorruptJobMetadataError",
-  "JobIdempotencyConflictError", "CanonicalJsonError", "CacheAdapterError", "CacheOverloadError", "OperationCommittedEffectError",
+  "JobIdempotencyConflictError", "CanonicalJsonError", "ThreadJobError", "JobCapacityError", "CacheAdapterError", "CacheOverloadError", "OperationCommittedEffectError",
   "ReadModelCancelledError", "ReadModelDeadlineExceededError", "InvalidJsonError", "RequestBodyTooLargeError", "UnsupportedMediaTypeError",
   "RequestBodyNotAcceptedError", "IdempotencyPayloadTooLargeError", "CrudClientTransportError", "StaleCursorError", "ParseError", "GeneralError",
   "InvalidContextError", "TypeMismatchError", "FlagNotFoundError",

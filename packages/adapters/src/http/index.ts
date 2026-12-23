@@ -18,3 +18,5 @@ export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtec
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
 export { API_KEY_SECURITY_SCHEME, createApiKeySessionResolver, createMachineIdentityHandlers } from "./machineIdentity"
 export type { MachineIdentityHandlerOptions, MachineIdentityHandlers, SessionResolver } from "./machineIdentity"
+export { createApprovalHandlers } from "./approvalHandlers"
+export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"

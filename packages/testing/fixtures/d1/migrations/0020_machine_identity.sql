@@ -7,5 +7,5 @@ CREATE INDEX IF NOT EXISTS api_keys_expires_idx ON api_keys (expires_at);
 CREATE INDEX IF NOT EXISTS api_keys_revoked_idx ON api_keys (revoked_at);
 CREATE TABLE IF NOT EXISTS machine_identity_claims (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, target_id TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS machine_identity_claims_target_idx ON machine_identity_claims (target_id);
--- Apply after 0018: the last statement records the migration in the schema version table.
+-- Apply after 0019: the last statement records the migration in the schema version table.
 INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0020_machine_identity', CAST(unixepoch('subsec')*1000 AS INTEGER));

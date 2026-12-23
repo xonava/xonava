@@ -45,15 +45,15 @@ describe("PostgreSQL schema migrator over a scripted connection", () => {
   })
 
   it("takes the advisory lock of the schema first, applies each file retargeted at the schema, and unlocks before giving the connection back", async () => {
-    const s = script({ recorded: PG_FRAMEWORK_MIGRATIONS.slice(0, 16) as string[], probe: true })
+    const s = script({ recorded: PG_FRAMEWORK_MIGRATIONS.slice(0, 17) as string[], probe: true })
     const result = await createPgSchemaMigrator({ pool: pool(s), schema: "app" }).apply()
-    expect(result).toMatchObject({ applied: true, migrations: ["0017_audit_reason", "0019_machine_identity"] })
+    expect(result).toMatchObject({ applied: true, migrations: ["0017_audit_reason", "0018_approvals", "0019_machine_identity"] })
     const texts = s.queries.map((q) => q.text)
     expect(texts[0]).toContain("pg_try_advisory_lock")
     expect(s.queries[0]!.values).toEqual([pgSchemaLockKey("app")])
     expect(pgSchemaLockKey("app")).not.toBe(pgSchemaLockKey("other"))
-    const file = texts.find((text) => text.includes("'0017_audit_reason'"))!
-    expect(file).toContain("app.audit_records")
+    const file = texts.find((text) => text.includes("'0018_approvals'"))!
+    expect(file).toContain("app.approval_proposals")
     expect(file).not.toContain("framework_test")
     expect(texts.at(-1)).toContain("pg_advisory_unlock")
     expect(s.released).toEqual(["ok"])

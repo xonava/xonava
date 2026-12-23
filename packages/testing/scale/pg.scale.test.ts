@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, pgSchema, text } from "drizzle-orm/pg-core"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import {
-  DrizzleEntityRegistry, PgAtomicRecordBackend, DrizzlePgWorkflowStore, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgAuditRetention, createDrizzlePgInboxStore,
+  DrizzleEntityRegistry, registerPgApprovalEntities, PgAtomicRecordBackend, DrizzlePgWorkflowStore, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgAuditRetention, createDrizzlePgInboxStore,
   createDrizzlePgOutboxStore, createDrizzlePgOutboxTableRetention, createDrizzleScheduleStore, createPgFullTextSearchPort, createPgSession, pgCursorSortIndexSql, pgFullTextIndexSql, pgPrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-pg"
 import { DrizzleAuditSink, createDrizzlePgAuditChain } from "@xonava/adapters/drizzle-pg"
@@ -63,7 +63,7 @@ async function explain(statement: ScaleStatement): Promise<PlanVerdict> {
   return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql) }).map((access) => access.label), plan: plan.text }
 }
 const links = pgSchema(SCHEMA).table("scale_links", { id: text("id").notNull(), rowId: text("row_id").notNull(), memberId: text("member_id").notNull() })
-const big = new Set(["scale_links", "jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
+const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
 
 const assigned = new DrizzleEntityRegistry().register(scaleAssignedDescriptor, items, itemsEntity.columnMap).register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
 const machine = new DrizzleEntityRegistry()
@@ -88,7 +88,7 @@ beforeAll(async () => {
   // The indexes a deployment adds for its list routes, and the ones the framework generates from the entity.
   await planner.query(`CREATE INDEX scale_items_grp_seq_idx ON ${SCHEMA}.scale_items (grp, seq, id); CREATE INDEX scale_items_seq_idx ON ${SCHEMA}.scale_items (seq, id); CREATE UNIQUE INDEX scale_items_name_uq ON ${SCHEMA}.scale_items (name)`)
   for (const statement of [...pgCursorSortIndexSql(itemsEntity as never, { schema: SCHEMA }), ...pgPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"], schema: SCHEMA } as never), ...pgFullTextIndexSql(docsEntity, { fields: ["title", "body"], schema: SCHEMA } as never)]) await planner.query(statement)
-  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, sealed: `${SCHEMA}.scale_sealed`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records` }, sizes)
+  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, sealed: `${SCHEMA}.scale_sealed`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records`, approvals: `${SCHEMA}.approval_proposals` }, sizes)
   await planner.query(`CREATE TABLE ${SCHEMA}.scale_links (id text NOT NULL, row_id text NOT NULL, member_id text NOT NULL, PRIMARY KEY (row_id, member_id)); CREATE INDEX scale_links_member_idx ON ${SCHEMA}.scale_links (member_id, row_id)`)
   for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", `${SCHEMA}.scale_links`).replace("{items}", `${SCHEMA}.scale_items`))
   await planner.query(`ANALYZE ${SCHEMA}.scale_links`)
@@ -100,6 +100,7 @@ afterAll(async () => { if (!process.env.SCALE_KEEP) await planner.query(`DROP SC
 
 const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildScenarios({
   provider: providerOf,
+  approvals: () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: registerPgApprovalEntities(new DrizzleEntityRegistry(), schema) }),
   jobs: jobStore as never,
   schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
   workflows: new DrizzlePgWorkflowStore(pool, { schema: SCHEMA }) as never,

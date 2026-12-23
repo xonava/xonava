@@ -31,6 +31,7 @@ export function createOperationInvoker(parent: OperationEnvironment): OperationI
       const child = { ...parent, signal, deadline, executionBudget: budget, nestingDepth: depth + 1 }
       // Parent commit obligations belong to the parent business result only.
       Reflect.deleteProperty(child, "commitMarkers")
+      Reflect.deleteProperty(child, "applyGrant")
       // Explicit composition: a request's route stays bound to the operation
       // it dispatches, but an operation composed through this invoker is not
       // that operation. It still runs its own authorization.

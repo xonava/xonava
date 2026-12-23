@@ -37,5 +37,5 @@ CREATE TABLE IF NOT EXISTS framework_test.machine_identity_claims (
   target_id text NOT NULL
 );
 CREATE INDEX IF NOT EXISTS machine_identity_claims_target_idx ON framework_test.machine_identity_claims (target_id);
--- Apply after 0017: the last statement records the migration in the schema version table.
+-- Apply after 0018: the last statement records the migration in the schema version table.
 INSERT INTO framework_test.xonava_schema_version (migration_id) VALUES ('0019_machine_identity') ON CONFLICT (migration_id) DO NOTHING;

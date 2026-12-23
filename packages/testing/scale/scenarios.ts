@@ -1,3 +1,4 @@
+import { APPROVAL_ENTITY, approvalRetentionPrune } from "@xonava/core/approval"
 import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord } from "@xonava/core/events"
 import { checkCommand, supportsSemanticAtomicBatch, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
@@ -53,6 +54,8 @@ const search = (text: string) => `filters=${encodeURIComponent(JSON.stringify({ 
 /** What the scenarios call: the real stores of one database, built over the recording client. Only the methods used are typed. */
 export interface ScaleStores {
   provider(): PersistenceProvider
+  /** A provider with the approval entities registered. */
+  approvals(): PersistenceProvider
   jobs: { claimDue(args: unknown): Promise<unknown>; list(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   schedules: { claimDueSchedules(args: unknown): Promise<unknown> }
   workflows: { list(args: unknown): Promise<unknown>; pruneInstances(request: unknown): Promise<unknown> }
@@ -74,6 +77,7 @@ export interface ScaleStores {
  * slack; every seeded table holds at least ten thousand rows, so a scan of one would exceed any of them.
  */
 export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string, string>> = {}): ScaleScenario[] {
+  const approvals = () => stores.approvals().repository(APPROVAL_ENTITY)
   const items = (pagination: Record<string, unknown>, sortColumn = "seq", cursor = false) => itemHandlers(() => stores.provider(), pagination, { sortColumn }, cursor)
   const get = async (handlers: ReturnType<typeof items>, query: string, expectStatus = 200) => {
     const response = await handlers.list(new Request(`https://example.test/items?${query}`))
@@ -112,6 +116,9 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "inbox due discovery", touches: /inbox_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.inbox.listDue({ limit: 10, now: now() }) },
     { name: "outbox delivery prune", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.outbox.prune({ publishedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "inbox prune", touches: /inbox_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.inbox.prune({ processedTtlMs: 30 * DAY, limit: 50 }) },
+    { name: "approval list by tenant and state", touches: /approval_proposals/i, rowsReadBudget: 3000, run: () => approvals().findMany({ filter: Predicate.and(Predicate.eq("tenantId", "t1"), Predicate.eq("status", "applied"), Predicate.gt("expiresAtMs", Date.now())), sort: [{ field: "createdAtMs", direction: "desc" }], pagination: { kind: "offset", page: 1, pageSize: 25 } }) },
+    { name: "approval list by resource", touches: /approval_proposals/i, rowsReadBudget: 600, run: () => approvals().findMany({ filter: Predicate.and(Predicate.eq("tenantId", "t1"), Predicate.eq("resourceType", "order"), Predicate.eq("resourceId", "r1")), sort: [{ field: "createdAtMs", direction: "desc" }], pagination: { kind: "offset", page: 1, pageSize: 25 } }) },
+    { name: "approval retention prune", touches: /approval_/i, rowsReadBudget: 4000, run: () => approvalRetentionPrune(stores.approvals(), { olderThanMs: 30 * DAY }).run(50) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },

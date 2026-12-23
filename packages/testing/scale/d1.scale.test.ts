@@ -5,7 +5,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import {
   D1AtomicRecordBackend, DrizzleD1InboxStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1FullTextSearchPort, createDrizzleD1Adapter, createDrizzleD1AuditRetention,
-  createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql,
+  createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql, registerD1ApprovalEntities
 } from "@xonava/adapters/drizzle-d1"
 import { DrizzleAuditSink, createDrizzleD1AuditChain } from "@xonava/adapters/drizzle-d1"
 import { createAuditSealer } from "@xonava/core/events"
@@ -27,7 +27,7 @@ const sizes = scaleSizes()
 const statements: ScaleStatement[] = []
 const reads = { rows: 0 }
 const links = sqliteTable("scale_links", { id: text("id").notNull(), rowId: text("row_id").notNull(), memberId: text("member_id").notNull() })
-const big = new Set(["scale_links", "jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
+const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
 const items = sqliteTable("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
 const docs = sqliteTable("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
 const sealed = sqliteTable("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
@@ -78,7 +78,7 @@ beforeAll(async () => {
   await exec("CREATE UNIQUE INDEX scale_items_name_uq ON scale_items (name)")
   const itemsEntity = { definition: { name: "scaleItem" }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
   for (const statement of [...d1PrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...d1FullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await fixture.db.prepare(statement).run()
-  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", approvals: "approval_proposals", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
   await exec("CREATE TABLE scale_links (id TEXT NOT NULL, row_id TEXT NOT NULL, member_id TEXT NOT NULL, PRIMARY KEY (row_id, member_id))")
   await exec("CREATE INDEX scale_links_member_idx ON scale_links (member_id, row_id)")
   for (const statement of SEED_SCALE_LINKS) await exec(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
@@ -97,6 +97,7 @@ beforeAll(async () => {
   registerMachineIdentityEntities(registry, schema)
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {
+    approvals: () => createDrizzlePersistenceProvider({ db: drizzle(db as never), registry: registerD1ApprovalEntities(new DrizzleEntityRegistry(), schema), mutationAssertionTable: xonavaIdempotencyAssertions } as never),
     provider: () => createDrizzlePersistenceProvider({ db: drizzle(db as never), registry, fieldEncryption: scaleEncryption, mutationAssertionTable: xonavaIdempotencyAssertions } as never),
     jobs: createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } }) as never,
     schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
