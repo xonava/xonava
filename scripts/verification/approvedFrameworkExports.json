@@ -16,7 +16,7 @@
       "./events",
       "./execution",
       "./operation",
-      "./health",
+      "./health", "./machine-identity",
       "./feature-flags",
       "./kernel",
       "./object-store",
