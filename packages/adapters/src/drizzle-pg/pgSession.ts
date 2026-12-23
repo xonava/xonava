@@ -54,6 +54,9 @@ export function createPgSession(db: PgDatabaseLike): DrizzleSessionLike {
                 limit(n: number) {
                   return (whereBuilder as { limit(n: number): Promise<unknown[]> }).limit(n)
                 },
+                for(strength: "share") {
+                  return (whereBuilder as { for(strength: "share"): Promise<unknown[]> }).for(strength)
+                },
                 orderBy(orderBy: unknown) {
                   return {
                     limit(n: number) {

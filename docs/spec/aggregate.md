@@ -17,8 +17,9 @@ can commit between that read and the batch. Make the batch fail when a row an in
 
 - write each such row with its `expectedVersion` (a version field on the entity), or with the required state in the
   write's condition; a conditional write that matches no row rolls the whole batch back;
-- for a row the invariant only reads, include a version-checked write of it in the same batch (bumping its version), so
-  two commands cannot both pass on the same snapshot.
+- for a row the invariant only reads, include a `checkCommand` for it with its `expectedVersion` or the required state.
+  It writes nothing, and the batch fails if the row no longer matches.
 
 A rule over a set of rows (a sum, a count) needs one such guard row, for example the parent, that every command touching
-the set writes with its expected version.
+the set writes with its expected version. A check is not enough there: two batches can both pass a check of an unchanged
+parent.

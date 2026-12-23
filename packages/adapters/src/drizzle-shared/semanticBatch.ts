@@ -8,7 +8,7 @@ import {
   type AtomicBatchCommand,
   type AtomicBatchCommandResult,
   type AtomicBatchEntityRef,
-  type AtomicBatchWriteCommand,
+  type AtomicBatchRowCommand,
 } from "@xonava/core/persistence"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
 import { DrizzlePredicateCompiler, type DrizzleColumnMap, type PredicateDialect } from "./predicateCompiler"
@@ -32,17 +32,19 @@ export interface SemanticEntityMapping<TTable> {
   }
 }
 
-/** A row-writing command translated to the dialect-neutral pieces of its statement. */
+/** A row command (a write or a check) translated to the dialect-neutral pieces of its statement. */
 export type PlannedSemanticWrite<TTable> =
   | { readonly kind: "insert"; readonly table: TTable; readonly values: Record<string, unknown> }
   | { readonly kind: "update"; readonly table: TTable; readonly values: Record<string, unknown>; readonly where: SQL<unknown> }
   | { readonly kind: "delete"; readonly table: TTable; readonly where: SQL<unknown> }
+  /** A locking read: the matched row must not change until the batch commits. */
+  | { readonly kind: "check"; readonly table: TTable; readonly key: AnyColumn; readonly where: SQL<unknown> }
 
 /** The dialect-specific half of a semantic batch. Every method runs inside the batch's one atomic unit. */
 export interface SemanticBatchDialect<TTable> {
   readonly predicates: PredicateDialect
   resolve(entity: AtomicBatchEntityRef): SemanticEntityMapping<TTable> | undefined
-  /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws). */
+  /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws; a check writes nothing). */
   write(plan: PlannedSemanticWrite<TTable>): Promise<number>
   audit(record: Extract<AtomicBatchCommand, { kind: "audit" }>["record"]): Promise<void>
   outbox(record: Extract<AtomicBatchCommand, { kind: "outbox" }>["record"]): Promise<void>
@@ -83,15 +85,15 @@ function columnOf(mapping: SemanticEntityMapping<unknown>, field: string): AnyCo
 }
 
 /**
- * Translates one row-writing command. Values are handed to Drizzle unchanged, and the column decides how a Date, bigint, JSON
+ * Translates one row command. Values are handed to Drizzle unchanged, and the column decides how a Date, bigint, JSON
  * value, null or byte array is encoded; a durable-codec field already holds its encoded form, which is checked, never converted. The condition goes through the
- * same predicate compiler the repositories use. An update or delete is `WHERE pk = ? [AND version = ?] AND <condition>`;
+ * same predicate compiler the repositories use. An update, delete or check is `WHERE pk = ? [AND version = ?] AND <condition>`;
  * a versioned entity's update also increments its version.
  */
-export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapping: SemanticEntityMapping<TTable>, predicates: PredicateDialect): PlannedSemanticWrite<TTable> {
+export function planSemanticWrite<TTable>(command: AtomicBatchRowCommand, mapping: SemanticEntityMapping<TTable>, predicates: PredicateDialect): PlannedSemanticWrite<TTable> {
   const { entity } = command
   // The reference may list fields that are not columns (derived output fields); only a field a command writes must be mapped.
-  if (command.kind !== "delete") {
+  if ("values" in command) {
     for (const field of Object.keys(command.values)) {
       if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" writes field "${field}", which is not mapped to a column. Fix: add "${field}" to the entity column map.`)
     }
@@ -102,7 +104,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
     let fields = mapping.entity.fields
     // An encrypted value arrives sealed: the codec check ran on its plaintext, and anything else is not stored.
     for (const [field] of encryptedFieldsOf(mapping.entity as never)) {
-      const value = command.kind === "delete" ? undefined : (command.values as Record<string, unknown>)[field]
+      const value = "values" in command ? (command.values as Record<string, unknown>)[field] : undefined
       if (value !== undefined && value !== null && !(typeof value === "string" && value.startsWith(FIELD_ENVELOPE_PREFIX))) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" would store the encrypted field "${field}" unsealed. Fix: run the batch through the adapter's provider.`)
       const { [field]: _sealed, ...rest } = fields
       fields = rest
@@ -123,7 +125,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
   if (versionField !== undefined) {
     const versionColumn = columnOf(mapping, versionField)
     if (command.expectedVersion !== undefined) {
-      assertEntityVersionCanIncrement(command.expectedVersion)
+      if (command.kind !== "check") assertEntityVersionCanIncrement(command.expectedVersion)
       conditions.push(eq(versionColumn, command.expectedVersion as never))
     }
     // A literal, as in the repositories: bound as a parameter it would be typed as the column (a 32-bit integer column cannot hold it).
@@ -132,20 +134,21 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
   if (command.condition !== undefined) conditions.push(new DrizzlePredicateCompiler(mapping.columnMap, { dialect: predicates }).compileWhere(command.condition))
   const where = and(...conditions)!
   if (command.kind === "delete") return { kind: "delete", table: mapping.table, where }
+  if (command.kind === "check") return { kind: "check", table: mapping.table, key: columnOf(mapping, entity.primaryKey), where }
   const values: Record<string, unknown> = { ...command.values }
   if (versionField !== undefined) values[versionField] = sql`${columnOf(mapping, versionField)} + 1`
   return { kind: "update", table: mapping.table, values, where }
 }
 
 /** The failure of a conditional write that matched no row. Only its kind and entity are named; nothing else leaks. */
-function missedWrite(command: AtomicBatchWriteCommand, dialect: string): ConflictError {
+function missedWrite(command: AtomicBatchRowCommand, dialect: string): ConflictError {
   return new ConflictError(`The ${command.kind} of ${command.entity.name} matched no row; the batch was rolled back.`, { dialect, reason: "semantic-batch-miss", command: command.kind, entity: command.entity.name })
 }
 
 /**
  * Applies a validated command list in order inside the caller's atomic unit. The caller owns the transaction: any
  * throw here must roll everything back. Every command is re-validated first, so a hand-built or mutated value never
- * reaches the database. An update or delete that does not affect exactly one row throws `ConflictError`.
+ * reaches the database. An update, delete or check that does not match exactly one row throws `ConflictError`.
  */
 export async function applySemanticCommands<TTable>(items: readonly AtomicBatchCommand[], dialect: SemanticBatchDialect<TTable>, dialectName: string): Promise<AtomicBatchCommandResult[]> {
   const commands = items.map((item) => normalizeAtomicBatchCommand(item))
@@ -154,11 +157,12 @@ export async function applySemanticCommands<TTable>(items: readonly AtomicBatchC
     switch (command.kind) {
       case "insert":
       case "update":
-      case "delete": {
+      case "delete":
+      case "check": {
         const plan = planSemanticWrite(command, mappingFor(dialect, command.entity), dialect.predicates)
         const affectedRows = await dialect.write(plan)
         if (command.kind !== "insert" && affectedRows !== 1) throw missedWrite(command, dialectName)
-        results.push({ kind: command.kind, result: { affectedRows } })
+        results.push({ kind: command.kind, result: { affectedRows: command.kind === "check" ? 0 : affectedRows } })
         break
       }
       case "audit": await dialect.audit(command.record); results.push({ kind: "audit", result: { applied: true } }); break

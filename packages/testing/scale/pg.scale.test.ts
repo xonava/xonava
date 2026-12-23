@@ -32,7 +32,7 @@ recordPgPool(pool, statements)
 const items = pgSchema(SCHEMA).table("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
 const docs = pgSchema(SCHEMA).table("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
 const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
-const itemsEntity = { definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
+const itemsEntity = { entity: scaleItemDescriptor, definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
 const sealed = pgSchema(SCHEMA).table("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
 const sealedEntity = { definition: scaleSealedDescriptor, table: sealed, columnMap: { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex } }
 const schema = createPgFrameworkSchema({ schema: SCHEMA })
