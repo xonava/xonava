@@ -183,4 +183,25 @@ describe("approval HTTP handlers", () => {
     const document = generateOpenApiDocument({ resources: [], operations: Object.values(createApprovalRouteContracts()) }, { title: "t", version: "1", securitySchemes: { session: { type: "apiKey", in: "cookie", name: "s" } } })
     expect(Object.keys(document.paths as object).sort()).toEqual(["/approvals", "/approvals/{id}", "/approvals/{id}/apply", "/approvals/{id}/approve", "/approvals/{id}/reject", "/approvals/{id}/withdraw"])
   })
+
+  it("pins every route contract, and follows a chosen base path and module", () => {
+    const operations = Object.values(createApprovalRouteContracts({ basePath: "/a", moduleKey: "held" }))
+    expect(operations.map((contract) => contract.routeKey)).toEqual(METHODS.map((name) => `held.${name}`))
+    const document = generateOpenApiDocument({ resources: [], operations }, { title: "t", version: "1", securitySchemes: { session: { type: "apiKey", in: "cookie", name: "s" } } })
+    expect(document.paths).toMatchSnapshot()
+  })
+
+  it("refuses bad identifiers, queries and bodies before the service", async () => {
+    const t = setup()
+    await t.seed()
+    const long = "x".repeat(101)
+    for (const [name, args] of [
+      ["get", { id: long }], ["get", { id: "" }], ["withdraw", { id: long }], ["approve", { id: "a", body: { inputDigest: long } }],
+      ["reject", { id: "a", body: { inputDigest: "d", reason: "r".repeat(1001) } }], ["apply", { id: "a", body: { inputDigest: "" } }],
+      ["apply", { id: "a", body: { inputDigest: "d", extra: 1 } }], ["propose", { body: { operationKey: "", input: {} } }], ["propose", { body: { operationKey: "x".repeat(256), input: {} } }],
+      ["list", { query: "?status=open" }], ["list", { query: "?page=0" }], ["list", { query: "?pageSize=0" }], ["list", { query: `?resourceType=${"r".repeat(129)}` }], ["list", { query: `?resourceId=${"r".repeat(256)}` }],
+    ] as const) expect([name, (await t.call(name, args)).status]).toEqual([name, 400])
+    expect((await t.call("list", { query: "?resourceType=order&resourceId=o-1&page=2&pageSize=100" })).body).toMatchObject({ rows: [], page: 2, pageSize: 100 })
+    expect(t.memory.rows("approvals")).toEqual([])
+  })
 })
