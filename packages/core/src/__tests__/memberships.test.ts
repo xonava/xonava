@@ -31,12 +31,32 @@ describe("membership declaration", () => {
     ["a missing member field", entity({ memberField: "nope" }), "rowField or memberField"],
     ["an unscoped link", entity({ link: { ...link, tenantField: undefined } }), "tenant scoped"],
   ])("refuses %s", (_label, descriptor, message) => {
-    expect(() => assertEntityMemberships(descriptor as EntityDescriptor<any>)).toThrow(message)
+    const run = () => assertEntityMemberships(descriptor as EntityDescriptor<any>)
+    expect(run).toThrow(message)
+    expect(run).toThrow(/Fix: change the declaration: [a-z]/)
   })
   it("refuses a read cache in defineEntity", () => {
     const define = (cache: false | object) => defineEntity<any, never, never>({ moduleKey: "m.rows", entity: entity(), entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, routes: { create: false, update: false, delete: false }, cache } as never)
     expect(() => define({})).toThrow("memberships and a read cache")
     expect(() => define(false)).not.toThrow()
+  })
+})
+
+describe("membership declaration edges", () => {
+  it("treats the same name in another namespace as a different entity, and the same object as itself", () => {
+    expect(() => assertEntityMemberships(entity({ link: { ...link, name: "row", namespace: "other" } }))).not.toThrow()
+    const self = entity()
+    self.memberships = { people: { link: self, rowField: "id", memberField: "tenantId" } }
+    expect(() => assertEntityMemberships(self)).toThrow("the entity itself")
+  })
+  it("replaces attached members, and ignores a source that has none or is not a row", () => {
+    const row = {}
+    attachMemberships(row, { people: ["a"] })
+    attachMemberships(row, { people: ["b"] })
+    expect((row as { people: string[] }).people).toEqual(["b"])
+    expect(Object.isFrozen((row as { people: string[] }).people)).toBe(true)
+    expect(carryMemberships("x" as unknown, { id: 1 })).toEqual({ id: 1 })
+    expect(carryMemberships(row, "x" as unknown)).toBe("x")
   })
 })
 

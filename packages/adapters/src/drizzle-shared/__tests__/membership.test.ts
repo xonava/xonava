@@ -43,7 +43,11 @@ describe("membership SQL", () => {
     ["an unmapped field", () => resolve(entity(), () => ({ ...mapping, columnMap: {} as never })), "has no column"],
     ["an unscoped link", () => resolve(entity({ memberships: { people: { link: { ...link, tenantField: undefined }, rowField: "rowId", memberField: "who" } } })), "no tenantField"],
     ["a numeric member column", () => new DrizzlePredicateCompiler(outer.columnMap, { dialect: "postgres", memberships: resolve(entity({}, "n")) }).compile(Predicate.memberIncludes("people", "1")), "character or uuid"],
-  ])("refuses %s", (_label, run, message) => { expect(run).toThrow(message as string) })
+  ])("refuses %s", (_label, run, message) => {
+    expect(run).toThrow(message as string)
+    expect(run).toThrow(/Fix: [a-z]|Fix: change the declaration: [a-z]|Fix: store/i)
+    expect(run).not.toThrow(/: \.$/)
+  })
   it("resolves nothing for an entity without memberships", () => {
     expect(resolveMemberships({ name: "x", fields: {} }, outer, () => mapping)).toBeUndefined()
   })
@@ -86,6 +90,20 @@ describe("members of returned rows", () => {
     const row = await wrap({ findById: async () => ({ id: "1" }) }, db).findById("1")
     expect(limits).toEqual([MAX_MEMBERSHIP_ROWS + 1])
     expect(evaluatePredicateTruth(row, condition)).toBeNull()
+  })
+  it("asks in bounded chunks of the rows that have a key, and not at all for none", async () => {
+    const asked: unknown[][] = []
+    const db = { select: (fields: object) => { expect(Object.keys(fields)).toEqual(["row", "member"]); return { from: () => ({ where: (where: never) => ({ limit: async () => { asked.push(new PgDialect().sqlToQuery(where).params); return [] } }) }) } } }
+    const many = [...Array.from({ length: 50 }, (_, i) => ({ id: String(i) })), {}, null]
+    await wrap({ findMany: async () => ({ rows: many }) }, db).findMany()
+    expect(asked).toHaveLength(2)
+    expect(asked[0]).toContain("0")
+    expect(asked[0]).toContain("24")
+    expect(asked[0]).not.toContain("25")
+    expect(asked[1]).toContain("49")
+    asked.length = 0
+    await wrap({ findById: async () => ({}) }, db).findById("1")
+    expect(asked).toEqual([])
   })
   it("leaves a repository without memberships untouched", () => {
     const repository = {}
