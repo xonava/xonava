@@ -58,7 +58,8 @@
     "bench": "vitest bench --run",
     "test:mutation": "stryker run",
     "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
-    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs"
+    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs",
+    "postpack": "node ../../scripts/release/packDocs.mjs --clean"
   },
   "exports": {
     "./fastify": {
