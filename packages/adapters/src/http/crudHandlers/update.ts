@@ -75,7 +75,7 @@ export function parseIfMatchVersion(raw: string | null | undefined): number | un
  * fall through to a broader lower-priority tier. Checking each image is
  * equivalent to the combined two-image check (it is a conjunction).
  */
-function enforceUpdateImages(enforcer: AbacWriteEnforcer, existing: object, patch: object): void {
+export function enforceUpdateImages(enforcer: AbacWriteEnforcer, existing: object, patch: object): void {
   const changedFields = Object.keys(patch)
   // The pre-image is stored data, not written by this request: brand it so
   // written-value checks (date spelling) apply only to the post-image.

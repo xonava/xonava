@@ -34,6 +34,11 @@ const auditSanitizer = revealingAuditSanitizer(redactPhiDeep)
 
 const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
 
+/** The refusals of the idempotency receipt, by name so that a caller which retries its own writes can tell them apart. */
+export const IDEMPOTENCY_UNREPLAYABLE_MESSAGE = "The mutation for this Idempotency-Key committed without a replayable response"
+export const IDEMPOTENCY_REUSED_MESSAGE = "Idempotency-Key was reused for a different mutation"
+export const IDEMPOTENCY_IN_PROGRESS_MESSAGE = "The mutation for this Idempotency-Key is already in progress"
+
 type InternalCommitMarker = {
   name: string
   commit?: (result: unknown, persistence: PersistenceProvider) => Promise<void>
@@ -179,7 +184,7 @@ function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: 
   return key
 }
 
-function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
+export function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
   return scope.csrfRequired ?? scope.scope !== "public"
 }
 
@@ -571,10 +576,10 @@ export function createFrameworkWriteHandler<
               })
               return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
             }
-            throw new ConflictError("The mutation for this Idempotency-Key committed without a replayable response")
+            throw new ConflictError(IDEMPOTENCY_UNREPLAYABLE_MESSAGE)
           }
-          if (acquired.outcome === "conflict") throw new ConflictError("Idempotency-Key was reused for a different mutation")
-          if (acquired.outcome === "in-progress") throw new ConflictError("The mutation for this Idempotency-Key is already in progress")
+          if (acquired.outcome === "conflict") throw new ConflictError(IDEMPOTENCY_REUSED_MESSAGE)
+          if (acquired.outcome === "in-progress") throw new ConflictError(IDEMPOTENCY_IN_PROGRESS_MESSAGE)
           idempotency = { port, request: idempotencyRequest, token: acquired.token }
         }
 

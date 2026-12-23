@@ -130,6 +130,10 @@
       "types": "./dist/drizzle-mysql/schema/index.d.ts",
       "default": "./dist/drizzle-mysql/schema/index.js"
     },
+    "./bulk": {
+      "types": "./dist/bulk/index.d.ts",
+      "default": "./dist/bulk/index.js"
+    },
     "./cache": {
       "types": "./dist/cache/index.d.ts",
       "default": "./dist/cache/index.js"
