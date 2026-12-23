@@ -45,3 +45,11 @@ data. Destruction clears the wrapped key and keeps the row, so no new key is mad
 The scrub blanks `oldValue`, `newValue`, `metadata`, `reason` and matching actor or resource ids, removes their digest salts
 and writes an erasure receipt ([audit chain](audit-chain.md)). Sealed records need the audit keyring; without it the request
 fails.
+
+## Management
+
+Each management method is a composed operation with the fixed key `xonava.governance.<action>`. It takes a `RequestContext`:
+the tenant is its tenant scope (any other scope is refused) and the actor is its identity, never input. `authorize` is
+required and only `true` admits. Writes are semantic atomic-batch commands with `auditGuarantee: "atomic"`, so a hold, release
+or request and its audit record commit together. A batch that inserts a hold first takes the placement lock of its database.
+`LegalHoldStore.place` and `release` are the storage port; they check no permission and write no audit record.

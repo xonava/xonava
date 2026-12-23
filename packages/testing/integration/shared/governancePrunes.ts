@@ -4,7 +4,7 @@
  */
 import { expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
-import { createLegalHolds, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
+import { newLegalHold, releaseFields, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
 
 export type Tables = Record<string, object>
 export interface PruneStores {
@@ -83,8 +83,15 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     const found = cases().find((entry) => entry.name === name)!
     await harness().reset()
     for (const [table, row] of found.seed) await (db as Db).insert(tables[table]!).values(row)
-    const holds = createLegalHolds(store)
-    const place = (tenantId: string) => holds.place({ tenantId, target: { kind: "subject", subjectType: "customer", subjectId: "c1" }, reason: "case 1", actorId: "u1" })
+    let made = 0
+    const holds = {
+      release: (input: { tenantId: string; id: string; reason: string; actorId: string }) => store.release({ tenantId: input.tenantId, id: input.id, ...releaseFields(input, new Date()) }),
+    }
+    const place = async (tenantId: string) => {
+      const hold = newLegalHold({ tenantId, target: { kind: "subject", subjectType: "customer", subjectId: "c1" }, reason: "case 1", actorId: "u1" }, 0, { id: `hold-${tenantId}-${++made}`, at: new Date() })
+      await store.place(hold)
+      return hold
+    }
 
     const held = await place("t1")
     expect(await prunes[name]()).toBe(0)

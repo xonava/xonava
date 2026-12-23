@@ -1,22 +1,42 @@
-import type { GovernanceRequest, GovernanceRequestStore, LegalHold, LegalHoldStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
+import { Predicate } from "@xonava/core/domain"
+import {
+  GOVERNANCE_REQUEST_ENTITY, governanceRequestFromRow, governanceRequestRow, LEGAL_HOLD_ENTITY, legalHoldFromRow, legalHoldRow,
+  type GovernanceRequest, type GovernanceRequestStore, type LegalHold, type LegalHoldStore, type SubjectKeyRecord, type SubjectKeyStore,
+} from "@xonava/core/governance"
+import type { SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { createInMemoryApprovalProvider } from "./in-memory-approvals"
 
-/** In-memory legal holds. A placement waits for the shields already running, as the database stores do. */
-export function createInMemoryLegalHoldStore(): LegalHoldStore {
-  const holds = new Map<string, LegalHold>()
+type Row = Record<string, unknown>
+type Rows = { findById(id: string): Promise<Row | null>; findMany(query: object): Promise<{ rows: Row[] }>; insert(row: Row): Promise<unknown>; update(id: string, patch: Row): Promise<unknown> }
+const fresh = () => createInMemoryApprovalProvider().persistence as SemanticAtomicBatchProvider
+const rows = (provider: SemanticAtomicBatchProvider, entity: unknown) => provider.repository(entity as never) as unknown as Rows
+
+/**
+ * In-memory legal holds over `provider`, the one governance management writes to. A placement waits for the shields already
+ * running, as the database stores do.
+ */
+export function createInMemoryLegalHoldStore(provider: SemanticAtomicBatchProvider = fresh()): LegalHoldStore {
   const shields = new Set<Promise<unknown>>()
-  const active = async (tenantId: string) => [...holds.values()].filter((hold) => hold.tenantId === tenantId && !hold.releasedAt).sort((a, b) => a.id.localeCompare(b.id))
+  const batch = provider.executeSemanticAtomicBatch.bind(provider)
+  provider.executeSemanticAtomicBatch = async (commands, ...rest) => {
+    if (commands.some((command) => command.kind === "insert" && command.entity.name === LEGAL_HOLD_ENTITY.name)) await Promise.allSettled([...shields])
+    return batch(commands, ...rest)
+  }
+  const table = () => rows(provider, LEGAL_HOLD_ENTITY)
+  const active = async (tenantId: string) =>
+    (await table().findMany({ filter: Predicate.eq("tenantId", tenantId), pagination: { page: 1, pageSize: 100_000 } })).rows
+      .map(legalHoldFromRow).filter((hold) => !hold.releasedAt).sort((a, b) => a.id.localeCompare(b.id))
   return Object.freeze({
     async place(hold: LegalHold) {
       await Promise.allSettled([...shields])
-      if (holds.has(hold.id)) throw new Error("A legal hold with this id exists")
-      holds.set(hold.id, hold)
+      await table().insert({ ...legalHoldRow(hold), releasedAt: null })
     },
     async release(release: Parameters<LegalHoldStore["release"]>[0]) {
-      const hold = holds.get(release.id)
-      if (!hold || hold.tenantId !== release.tenantId || hold.releasedAt) return undefined
-      const released = Object.freeze({ ...hold, releasedAt: release.releasedAt, releasedBy: release.releasedBy, releaseReason: release.releaseReason })
-      holds.set(hold.id, released)
-      return released
+      const found = await table().findById(release.id)
+      if (!found || found.tenantId !== release.tenantId || found.releasedAt) return undefined
+      const values = { releasedAt: release.releasedAt, releasedBy: release.releasedBy, releaseReason: release.releaseReason }
+      await table().update(release.id, values)
+      return legalHoldFromRow({ ...found, ...values })
     },
     active,
     async shield<T>(tenantId: string, work: (current: readonly LegalHold[]) => Promise<T>) {
@@ -27,21 +47,19 @@ export function createInMemoryLegalHoldStore(): LegalHoldStore {
   })
 }
 
-export function createInMemoryGovernanceRequestStore(): GovernanceRequestStore {
-  const requests = new Map<string, GovernanceRequest>()
+export function createInMemoryGovernanceRequestStore(provider: SemanticAtomicBatchProvider = fresh()): GovernanceRequestStore {
+  const table = () => rows(provider, GOVERNANCE_REQUEST_ENTITY)
+  const stored = async (tenantId: string, id: string) => {
+    const row = await table().findById(id)
+    return row?.tenantId === tenantId ? governanceRequestFromRow(row) : undefined
+  }
   return Object.freeze({
-    async insert(request: GovernanceRequest) {
-      if (requests.has(request.id)) throw new Error("A request with this id exists")
-      requests.set(request.id, structuredClone(request))
-    },
-    async get(tenantId: string, id: string) {
-      const found = requests.get(id)
-      return found?.tenantId === tenantId ? structuredClone(found) : undefined
-    },
+    async insert(request: GovernanceRequest) { await table().insert(governanceRequestRow(request)) },
+    get: stored,
     async update(next: GovernanceRequest) {
-      const found = requests.get(next.id)
-      if (found?.tenantId !== next.tenantId || found.revision !== next.revision - 1) return false
-      requests.set(next.id, structuredClone(next))
+      const found = await stored(next.tenantId, next.id)
+      if (found?.revision !== next.revision - 1) return false
+      await table().update(next.id, governanceRequestRow(next))
       return true
     },
   })

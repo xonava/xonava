@@ -1,3 +1,4 @@
+import { LEGAL_HOLD_ENTITY } from "@xonava/core/governance"
 import { governedDelete, type SemanticHolds } from "./holdGuard"
 import { encryptedFieldsOf, FIELD_ENVELOPE_PREFIX } from "@xonava/core/encryption"
 import type { ResolvedMemberships } from "./membership"
@@ -49,6 +50,8 @@ export interface SemanticBatchDialect<TTable> {
   /** How this database reads holds: a delete of a governed entity carries the condition. */
   readonly holds?: SemanticHolds
   resolve(entity: AtomicBatchEntityRef): SemanticEntityMapping<TTable> | undefined
+  /** Takes the lock that makes a hold placement wait for the deletes already running. Absent where writes are serialized anyway. */
+  lockHoldPlacement?(table: TTable): Promise<void>
   /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws; a check writes nothing). */
   write(plan: PlannedSemanticWrite<TTable>): Promise<number>
   audit(record: Extract<AtomicBatchCommand, { kind: "audit" }>["record"]): Promise<void>
@@ -162,6 +165,9 @@ function missedWrite(command: AtomicBatchRowCommand, dialect: string): ConflictE
 export async function applySemanticCommands<TTable>(items: readonly AtomicBatchCommand[], dialect: SemanticBatchDialect<TTable>, dialectName: string): Promise<AtomicBatchCommandResult[]> {
   const commands = items.map((item) => normalizeAtomicBatchCommand(item))
   const results: AtomicBatchCommandResult[] = []
+  // Before anything else in the transaction, so the lock is held by the time the hold row is written.
+  const placement = commands.find((command) => command.kind === "insert" && command.entity.name === LEGAL_HOLD_ENTITY.name)
+  if (placement?.kind === "insert") await dialect.lockHoldPlacement?.(mappingFor(dialect, placement.entity).table)
   for (const command of commands) {
     switch (command.kind) {
       case "insert":

@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, mysqlTable, text, varchar } from "drizzle-orm/mysql-core"
 import {
-  createDrizzleMySqlAuditChain, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlGovernanceScrubber, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, createDrizzleMySqlSubjectKeyStore, DrizzleMySqlEntityRegistry,
+  createDrizzleMySqlAuditChain, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlGovernanceScrubber, registerMySqlGovernanceEntities, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, createDrizzleMySqlSubjectKeyStore, DrizzleMySqlEntityRegistry,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
@@ -34,6 +34,7 @@ describe("MySQL subject export, erasure and retention", () => {
     const registry = new DrizzleMySqlEntityRegistry()
     registry.register(ORDERS, orders, getTableColumns(orders) as never)
     registry.register(CARTS, carts, getTableColumns(carts) as never)
+    registerMySqlGovernanceEntities(registry, tables)
     const inserts = { idempotency: tables.idempotency, outbox: tables.outbox, jobs: tables.jobs, temporalRevisions: tables.temporalRevisions, invoices }
     const names = async () => ((await pool.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?", [DATABASE]))[0] as { name: string }[]).map((row) => `\`${row.name}\``)
     harness = {

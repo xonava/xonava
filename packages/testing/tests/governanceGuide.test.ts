@@ -1,23 +1,25 @@
 // The executed example of docs/guides/data-governance.md.
 import { expect, it } from "vitest"
-import { createGovernanceHttpHandler, createGovernanceManagement, createSubjectKeys, ERASED } from "@xonava/core/governance"
+import { createGovernanceManagement, createSubjectKeys, ERASED } from "@xonava/core/governance"
+import type { SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { governanceEnvironment, governanceRequestContext } from "../integration/shared/governanceRequest.js"
+import { createInMemoryApprovalProvider } from "../src/in-memory-approvals"
 import { createInMemoryGovernanceRequestStore, createInMemoryLegalHoldStore, createInMemorySubjectKeyStore } from "../src/governance"
 
 it("runs the data governance guide example", async () => {
-  const holds = createInMemoryLegalHoldStore()
+  const backing = createInMemoryApprovalProvider()
+  const provider = backing.persistence as SemanticAtomicBatchProvider
+  const holds = createInMemoryLegalHoldStore(provider)
   const management = createGovernanceManagement({
-    holds,
-    requests: createInMemoryGovernanceRequestStore(),
-    authorize: (action, caller) => caller.actorId === "privacy-officer",
-    audit: async () => {},
+    provider, holds, requests: createInMemoryGovernanceRequestStore(provider),
+    environment: { ...governanceEnvironment(), auditSinkFactory: backing.auditSinkFactory },
+    authorize: ({ request }) => request.identity.actor.id === "privacy-officer",
   })
-  const handle = createGovernanceHttpHandler(management, { caller: () => ({ tenantId: "acme", actorId: "privacy-officer" }) })
-  const placed = await handle(new Request("https://app.test/governance/holds", {
-    method: "POST",
-    body: JSON.stringify({ target: { kind: "subject", subjectType: "customer", subjectId: "c-1" }, reason: "open dispute 17" }),
-  }))
-  expect(placed.status).toBe(200)
+  const officer = governanceRequestContext("privacy-officer", "acme") // your application's RequestContext
+  await management.placeHold(officer, { target: { kind: "subject", subjectType: "customer", subjectId: "c-1" }, reason: "open dispute 17" })
   expect(await holds.active("acme")).toHaveLength(1)
+  expect(backing.audit().map((record) => record.action)).toEqual(["governance.hold.place"])
+  await expect(management.listHolds(governanceRequestContext("someone-else", "acme"))).rejects.toThrow(/not allowed/i)
 
   const material = new Uint8Array(32).fill(1) // use createSecretFieldKeys in an application
   const fieldKey = { id: "v1", material }

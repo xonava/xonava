@@ -1,7 +1,5 @@
 import { and, asc, eq, isNull, type AnyColumn } from "drizzle-orm"
-import { encodeExecutionScopeId } from "@xonava/core/domain"
-import { MAX_ACTIVE_HOLDS, type LegalHold, type LegalHoldRelease, type LegalHoldStore, type LegalHoldTarget } from "@xonava/core/governance"
-import { PersistenceError } from "@xonava/core/domain"
+import { legalHoldFromRow, legalHoldRow, MAX_ACTIVE_HOLDS, type LegalHold, type LegalHoldRelease, type LegalHoldStore } from "@xonava/core/governance"
 
 type Row = Record<string, unknown>
 /** The statements of a drizzle database or transaction this store uses. */
@@ -19,31 +17,13 @@ export interface LegalHoldDialect {
   shared?<T>(work: (session: HoldSession) => Promise<T>): Promise<T>
 }
 
-function toHold(row: Row): LegalHold {
-  const kind = String(row.kind)
-  const target: LegalHoldTarget = kind === "tenant" ? { kind } : kind === "entity" ? { kind, entity: String(row.targetType) }
-    : kind === "resource" ? { kind, entity: String(row.targetType), id: String(row.targetId) }
-    : kind === "subject" ? { kind, subjectType: String(row.targetType), subjectId: String(row.targetId) }
-    : (() => { throw new PersistenceError("A stored legal hold has an unknown kind, so holds cannot be read") })()
-  return Object.freeze({
-    id: String(row.id), tenantId: String(row.tenantId), target: Object.freeze(target), reason: String(row.reason), placedBy: String(row.placedBy), placedAt: new Date(row.placedAt as Date),
-    ...(row.releasedAt ? { releasedAt: new Date(row.releasedAt as Date), releasedBy: String(row.releasedBy), releaseReason: String(row.releaseReason) } : {}),
-  })
-}
-
 export function createDrizzleLegalHoldStore(db: unknown, table: unknown, dialect: LegalHoldDialect): LegalHoldStore {
   const session = db as HoldSession
   const t = table as Record<string, AnyColumn>
-  const read = async (where: unknown, from: HoldSession = session): Promise<LegalHold[]> => (await from.select().from(table).where(where).orderBy(asc(t.id!)).limit(MAX_ACTIVE_HOLDS + 1) as Row[]).map(toHold)
+  const read = async (where: unknown, from: HoldSession = session): Promise<LegalHold[]> => (await from.select().from(table).where(where).orderBy(asc(t.id!)).limit(MAX_ACTIVE_HOLDS + 1) as Row[]).map(legalHoldFromRow)
   return Object.freeze({
     async place(hold: LegalHold) {
-      const target = hold.target
-      const row: Row = {
-        id: hold.id, tenantId: hold.tenantId, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: hold.tenantId }), kind: target.kind,
-        targetType: target.kind === "entity" || target.kind === "resource" ? target.entity : target.kind === "subject" ? target.subjectType : null,
-        targetId: target.kind === "resource" ? target.id : target.kind === "subject" ? target.subjectId : null,
-        reason: hold.reason, placedBy: hold.placedBy, placedAt: hold.placedAt,
-      }
+      const row = legalHoldRow(hold)
       await dialect.exclusive(async (tx) => { await tx.insert(table).values(row) })
     },
     async release(release: LegalHoldRelease) {

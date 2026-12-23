@@ -1,3 +1,4 @@
+import { governanceRequestFromRow, governanceRequestRow } from "@xonava/core/governance"
 import { and, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { AUDIT_ERASED_TEXT, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
@@ -24,16 +25,15 @@ export interface GovernanceDialect {
 export function drizzleGovernanceRequestStore(db: unknown, table: unknown, dialect: GovernanceDialect): GovernanceRequestStore {
   const session = db as Session
   const t = table as Table
-  const toRow = (request: GovernanceRequest): Row => ({ ...request, progress: JSON.stringify(request.progress) })
   return Object.freeze({
-    async insert(request: GovernanceRequest) { await session.insert(table).values(toRow(request)) },
+    async insert(request: GovernanceRequest) { await session.insert(table).values(governanceRequestRow(request)) },
     async get(tenantId: string, id: string) {
       const row = (await session.select().from(table).where(and(eq(t.tenantId!, tenantId), eq(t.id!, id))).limit(1))[0]
       if (row === undefined) return undefined
-      return { ...row, progress: JSON.parse(String(row.progress)), createdAt: new Date(row.createdAt as Date), updatedAt: new Date(row.updatedAt as Date), expiresAt: row.expiresAt ? new Date(row.expiresAt as Date) : null } as unknown as GovernanceRequest
+      return governanceRequestFromRow(row)
     },
     async update(next: GovernanceRequest) {
-      const { id, tenantId, state, revision, progress, updatedAt } = toRow(next)
+      const { id, tenantId, state, revision, progress, updatedAt } = governanceRequestRow(next)
       return dialect.affectedRows(await session.update(table).set({ state, revision, progress, updatedAt }).where(and(eq(t.id!, id), eq(t.tenantId!, tenantId), eq(t.revision!, (revision as number) - 1)))) === 1
     },
   })

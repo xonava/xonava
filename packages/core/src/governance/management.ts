@@ -1,35 +1,43 @@
-import { ForbiddenError, NotFoundError, ValidationError } from "../domain"
+/*
+ * Management of holds and subject requests. Every method is a composed operation with a fixed key, so it passes the framework
+ * pipeline: tenant and actor come from the RequestContext, API-key scopes apply, and the written row commits together with its
+ * audit record or not at all.
+ */
+import { ConfigurationError, ForbiddenError, NotFoundError, RetryablePersistenceError, ValidationError } from "../domain/errors"
+import { Predicate } from "../domain/predicate"
+import type { RequestContext } from "../domain/requestContext"
+import type { OperationDefinition } from "../operation/operationDefinition"
+import { runComposedOperation } from "../operation/operationPipeline"
+import type { OperationEnvironment } from "../operation/operationRunContext"
+import { insertCommand, updateCommand, type AtomicBatchCommand, type SemanticAtomicBatchProvider } from "../persistence/atomicBatchCommands"
 import { emptyErasureProgress } from "./erasure"
 import type { ExportProgress } from "./export"
-import { createLegalHolds, type LegalHold, type LegalHoldStore, type LegalHoldTarget } from "./holds"
+import { newLegalHold, releaseFields, type LegalHold, type LegalHoldStore, type LegalHoldTarget } from "./holds"
 import type { GovernanceRequest, GovernanceRequestKind, GovernanceRequestStore } from "./requests"
+import { GOVERNANCE_REQUEST_ENTITY, governanceRequestRow, LEGAL_HOLD_ENTITY, legalHoldRow } from "./store"
 
 export const GOVERNANCE_ACTIONS = ["governance.hold.place", "governance.hold.release", "governance.hold.read", "governance.export", "governance.export.full", "governance.erase"] as const
 export type GovernanceAction = (typeof GOVERNANCE_ACTIONS)[number]
 
-/** Who is calling, as the host's authentication established it: never taken from the request body. */
-export interface GovernanceCaller {
-  readonly tenantId: string
-  readonly actorId: string
-}
+/** The operation key of a management action, as an API key's `operation:` scope names it. */
+export const governanceOperationKey = (action: GovernanceAction): string => `xonava.${action}`
 
-export interface GovernanceAuditEntry {
+export interface GovernanceAuthorizationRequest {
   readonly action: GovernanceAction
-  readonly tenantId: string
-  readonly actorId: string
-  readonly resourceId: string
-  readonly reason: string
+  readonly request: RequestContext
 }
 
 export interface GovernanceManagementOptions {
+  /** A provider with semantic atomic batches whose registry holds the governance entities and whose audit table is set. */
+  readonly provider: SemanticAtomicBatchProvider
   readonly holds: LegalHoldStore
   readonly requests: GovernanceRequestStore
-  /** Must return exactly `true` to allow. */
-  authorize(action: GovernanceAction, caller: GovernanceCaller): boolean | Promise<boolean>
-  audit(entry: GovernanceAuditEntry): Promise<void>
+  /** Everything an operation needs except persistence and the request: clock, ids, telemetry, audit settings. */
+  readonly environment: Omit<OperationEnvironment, "persistence" | "request" | "requireMutationPlan" | "strictEffectTyping">
+  /** The application's decision for every management action. Only `true` admits; there is no default. */
+  readonly authorize: (request: GovernanceAuthorizationRequest) => boolean | Promise<boolean>
   /** How long an export's objects live. Default 7 days. */
   readonly exportTtlMs?: number
-  readonly now?: () => Date
   readonly newId?: () => string
 }
 
@@ -40,67 +48,120 @@ export interface SubjectRequestInput {
 }
 
 const DEFAULT_EXPORT_TTL_MS = 7 * 86_400_000
+const ATTEMPTS = 3
 
 function required(value: unknown, what: string): string {
   if (typeof value !== "string" || value.trim() === "" || value.length > 1_000) throw new ValidationError(`${what} is required (at most 1000 characters)`)
   return value
 }
 
+function tenantOf(request: RequestContext): string {
+  if (request.scope.kind !== "tenant") throw new ForbiddenError("Data governance is managed inside one tenant. Fix: call it from a tenant scope.")
+  return request.scope.tenantId
+}
+
 export function createGovernanceManagement(options: GovernanceManagementOptions) {
-  const now = options.now ?? (() => new Date())
+  if (typeof options.authorize !== "function") throw new ConfigurationError("createGovernanceManagement requires an authorize function. Fix: pass one; management actions have no default access.")
+  const { provider, environment } = options
+  const clock = environment.services.clock
   const newId = options.newId ?? (() => globalThis.crypto.randomUUID())
-  const holds = createLegalHolds(options.holds, { now, newId })
 
-  async function allow(action: GovernanceAction, caller: GovernanceCaller): Promise<void> {
-    required(caller.tenantId, "Tenant")
-    required(caller.actorId, "Actor")
-    if ((await options.authorize(action, caller)) !== true) throw new ForbiddenError(`Not allowed: ${action}`)
+  async function allow(request: RequestContext, action: GovernanceAction): Promise<{ allowed: true }> {
+    if ((await options.authorize({ action, request })) !== true) throw new ForbiddenError(`Not allowed: ${action}`)
+    return { allowed: true }
   }
 
-  async function open(kind: GovernanceRequestKind, action: GovernanceAction, caller: GovernanceCaller, input: SubjectRequestInput, progress: object, expiresAt: Date | null): Promise<GovernanceRequest> {
-    await allow(action, caller)
-    const at = now()
-    const request: GovernanceRequest = {
-      id: newId(), tenantId: caller.tenantId, kind, subjectType: required(input.subjectType, "Subject type"), subjectId: required(input.subjectId, "Subject id"),
-      state: "requested", revision: 1, reason: required(input.reason, "Reason"), requestedBy: caller.actorId, progress: progress as Record<string, unknown>,
-      createdAt: at, updatedAt: at, expiresAt,
+  const operation = (request: RequestContext) => ({ ...environment, persistence: provider, request, strictEffectTyping: true })
+
+  async function write<T extends { readonly id: string }>(request: RequestContext, action: GovernanceAction, resourceType: string, audited: (result: T) => Record<string, unknown>, prepare: () => Promise<{ commands: readonly AtomicBatchCommand[]; result: T }>): Promise<T> {
+    const once = newId()
+    const definition: OperationDefinition<object, T> = {
+      key: governanceOperationKey(action),
+      kind: "mutation",
+      idempotency: { mode: "derived", key: () => once },
+      atomicity: { kind: "atomic-batch" },
+      commands: "semantic",
+      authorization: { authorize: () => allow(request, action) },
+      audit: {
+        action: action, resourceType, auditGuarantee: "atomic",
+        resolveResourceId: ({ result }) => (result as T).id,
+        extractNewValue: ({ result }) => audited(result as T),
+      },
+      prepare,
     }
-    // Audit first: a request that cannot be recorded is not made.
-    await options.audit({ action, tenantId: caller.tenantId, actorId: caller.actorId, resourceId: request.id, reason: request.reason })
-    await options.requests.insert(request)
-    return request
+    // A placement waits for the deletes already running, and can be picked as a deadlock victim: nothing was written then.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await runComposedOperation({ operation: { ...operation(request), requireMutationPlan: false }, definition, input: {} })
+      } catch (error) {
+        if (!(error instanceof RetryablePersistenceError) || attempt >= ATTEMPTS) throw error
+      }
+    }
   }
+
+  function read<T>(request: RequestContext, action: GovernanceAction, execute: () => Promise<T>): Promise<T> {
+    const definition: OperationDefinition<object, T> = {
+      key: governanceOperationKey(action),
+      kind: "read",
+      exposure: "protected",
+      authorization: { authorize: () => allow(request, action) },
+      execute,
+    }
+    return runComposedOperation({ operation: { ...operation(request), requireMutationPlan: true }, definition, input: {} })
+  }
+
+  function open(kind: GovernanceRequestKind, action: GovernanceAction, request: RequestContext, input: SubjectRequestInput, progress: object, ttlMs?: number): Promise<GovernanceRequest> {
+    const tenantId = tenantOf(request)
+    // The subject id stays out of the audit record: it may be personal data, and the request row names it.
+    return write<GovernanceRequest>(request, action, "governance-request", (row) => ({ kind, subjectType: row.subjectType, reason: row.reason }), async () => {
+      const at = clock.now()
+      const row: GovernanceRequest = {
+        id: newId(), tenantId, kind, subjectType: required(input.subjectType, "Subject type"), subjectId: required(input.subjectId, "Subject id"),
+        state: "requested", revision: 1, reason: required(input.reason, "Reason"), requestedBy: request.identity.actor.id, progress: progress as Record<string, unknown>,
+        createdAt: at, updatedAt: at, expiresAt: ttlMs === undefined ? null : new Date(at.getTime() + ttlMs),
+      }
+      return { commands: [insertCommand({ entity: GOVERNANCE_REQUEST_ENTITY, values: governanceRequestRow(row) })], result: row }
+    })
+  }
+
+  const holdAudit = (hold: LegalHold) => ({ kind: hold.target.kind, reason: hold.releaseReason ?? hold.reason })
 
   return Object.freeze({
-    async placeHold(caller: GovernanceCaller, input: { readonly target: LegalHoldTarget; readonly reason: string }): Promise<LegalHold> {
-      await allow("governance.hold.place", caller)
-      const hold = await holds.place({ tenantId: caller.tenantId, actorId: caller.actorId, target: input.target, reason: input.reason })
-      await options.audit({ action: "governance.hold.place", tenantId: caller.tenantId, actorId: caller.actorId, resourceId: hold.id, reason: hold.reason })
-      return hold
+    async placeHold(request: RequestContext, input: { readonly target: LegalHoldTarget; readonly reason: string }): Promise<LegalHold> {
+      const tenantId = tenantOf(request)
+      return write<LegalHold>(request, "governance.hold.place", "legal-hold", holdAudit, async () => {
+        const hold = newLegalHold({ tenantId, actorId: request.identity.actor.id, target: input.target, reason: input.reason }, (await options.holds.active(tenantId)).length, { id: newId(), at: clock.now() })
+        return { commands: [insertCommand({ entity: LEGAL_HOLD_ENTITY, values: legalHoldRow(hold) })], result: hold }
+      })
     },
-    async releaseHold(caller: GovernanceCaller, input: { readonly id: string; readonly reason: string }): Promise<LegalHold> {
-      await allow("governance.hold.release", caller)
-      // Audit first: a release removes protection, so it must not happen unrecorded.
-      await options.audit({ action: "governance.hold.release", tenantId: caller.tenantId, actorId: caller.actorId, resourceId: required(input.id, "Hold id"), reason: required(input.reason, "Reason") })
-      return holds.release({ tenantId: caller.tenantId, actorId: caller.actorId, id: input.id, reason: input.reason })
+    async releaseHold(request: RequestContext, input: { readonly id: string; readonly reason: string }): Promise<LegalHold> {
+      const tenantId = tenantOf(request)
+      return write<LegalHold>(request, "governance.hold.release", "legal-hold", holdAudit, async () => {
+        const found = (await options.holds.active(tenantId)).find((hold) => hold.id === input.id)
+        if (found === undefined) throw new NotFoundError("Active legal hold not found")
+        const released = releaseFields({ id: found.id, reason: input.reason, actorId: request.identity.actor.id }, clock.now())
+        return {
+          commands: [updateCommand({ entity: LEGAL_HOLD_ENTITY, id: found.id, values: released, condition: Predicate.and(Predicate.eq("tenantId", tenantId), Predicate.isNull("releasedAt")) })],
+          result: Object.freeze({ ...found, ...released }),
+        }
+      })
     },
-    async listHolds(caller: GovernanceCaller): Promise<readonly LegalHold[]> {
-      await allow("governance.hold.read", caller)
-      return holds.active(caller.tenantId)
+    async listHolds(request: RequestContext): Promise<readonly LegalHold[]> {
+      const tenantId = tenantOf(request)
+      return read(request, "governance.hold.read", () => options.holds.active(tenantId))
     },
-    async requestExport(caller: GovernanceCaller, input: SubjectRequestInput & { readonly full?: boolean }): Promise<GovernanceRequest> {
+    async requestExport(request: RequestContext, input: SubjectRequestInput & { readonly full?: boolean }): Promise<GovernanceRequest> {
       const full = input.full === true
       const progress: ExportProgress = { step: 0, full, parts: [] }
-      return open("export", full ? "governance.export.full" : "governance.export", caller, input, progress, new Date(now().getTime() + (options.exportTtlMs ?? DEFAULT_EXPORT_TTL_MS)))
+      return open("export", full ? "governance.export.full" : "governance.export", request, input, progress, options.exportTtlMs ?? DEFAULT_EXPORT_TTL_MS)
     },
-    async requestErasure(caller: GovernanceCaller, input: SubjectRequestInput): Promise<GovernanceRequest> {
-      return open("erasure", "governance.erase", caller, input, emptyErasureProgress(), null)
+    async requestErasure(request: RequestContext, input: SubjectRequestInput): Promise<GovernanceRequest> {
+      return open("erasure", "governance.erase", request, input, emptyErasureProgress())
     },
-    async getRequest(caller: GovernanceCaller, id: string): Promise<GovernanceRequest> {
-      const request = await options.requests.get(required(caller.tenantId, "Tenant"), required(id, "Request id"))
-      if (request === undefined) throw new NotFoundError("Request not found")
-      await allow(request.kind === "erasure" ? "governance.erase" : "governance.export", caller)
-      return request
+    async getRequest(request: RequestContext, id: string): Promise<GovernanceRequest> {
+      const found = await options.requests.get(tenantOf(request), required(id, "Request id"))
+      if (found === undefined) throw new NotFoundError("Request not found")
+      return read(request, found.kind === "erasure" ? "governance.erase" : "governance.export", async () => found)
     },
   })
 }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { createLegalHolds, type GovernanceRequest, type GovernanceRequestStore, type LegalHoldStore, type SubjectKeyStore } from "@xonava/core/governance"
+import { newLegalHold, releaseFields, type GovernanceRequest, type GovernanceRequestStore, type LegalHoldStore, type SubjectKeyStore } from "@xonava/core/governance"
 
 export interface GovernanceStores {
   readonly holds: LegalHoldStore
@@ -10,15 +10,18 @@ export interface GovernanceStores {
 /** The contract every governance store keeps. `stores` must be empty for tenants `c1` and `c2`. */
 export function registerGovernanceStoreContract(stores: () => GovernanceStores): void {
   it("lists only a tenant's active holds, releases once, and never for another tenant", async () => {
-    const holds = createLegalHolds(stores().holds)
-    const placed = await holds.place({ tenantId: "c1", target: { kind: "resource", entity: "order", id: "o1" }, reason: "case", actorId: "u1" })
-    expect((await holds.active("c1")).map((hold) => hold.target)).toEqual([{ kind: "resource", entity: "order", id: "o1" }])
-    expect(await holds.active("c2")).toEqual([])
-    await expect(holds.release({ tenantId: "c2", id: placed.id, reason: "no", actorId: "u2" })).rejects.toThrow(/not found/i)
-    expect(await stores().holds.shield("c1", async (active) => active.map((hold) => hold.id))).toEqual([placed.id])
-    expect((await holds.release({ tenantId: "c1", id: placed.id, reason: "done", actorId: "u1" })).releaseReason).toBe("done")
-    await expect(holds.release({ tenantId: "c1", id: placed.id, reason: "again", actorId: "u1" })).rejects.toThrow(/not found/i)
-    expect(await holds.active("c1")).toEqual([])
+    const store = stores().holds
+    const at = new Date("2026-01-02T03:04:05.000Z")
+    const release = (tenantId: string, id: string, reason: string) => store.release({ tenantId, id, ...releaseFields({ id, reason, actorId: "u1" }, at) })
+    const placed = newLegalHold({ tenantId: "c1", target: { kind: "resource", entity: "order", id: "o1" }, reason: "case", actorId: "u1" }, 0, { id: "h1", at })
+    await store.place(placed)
+    expect((await store.active("c1")).map((hold) => hold.target)).toEqual([{ kind: "resource", entity: "order", id: "o1" }])
+    expect(await store.active("c2")).toEqual([])
+    expect(await release("c2", placed.id, "no")).toBeUndefined()
+    expect(await store.shield("c1", async (active) => active.map((hold) => hold.id))).toEqual([placed.id])
+    expect((await release("c1", placed.id, "done"))?.releaseReason).toBe("done")
+    expect(await release("c1", placed.id, "again")).toBeUndefined()
+    expect(await store.active("c1")).toEqual([])
   })
 
   it("moves a request forward only from the revision it was read at, within its tenant", async () => {

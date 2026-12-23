@@ -1,3 +1,4 @@
+import { lockMySqlHoldPlacement } from "./drizzleLegalHoldStore"
 import { getTableConfig } from "drizzle-orm/mysql-core"
 import { sql } from "drizzle-orm"
 import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
@@ -47,6 +48,7 @@ export function createMySqlSemanticDialect(args: {
   return {
     predicates: "mysql",
     holds: { tables: (table) => mysqlHoldTables(getTableConfig(table as never).schema), asText: (column) => sql`CAST(${column} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin` },
+    lockHoldPlacement: (table) => lockMySqlHoldPlacement(session as never, table),
     resolve(entity) {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined

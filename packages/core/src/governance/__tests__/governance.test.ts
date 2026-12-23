@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest"
 import { BusinessRuleError, ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../domain"
 import type { PredicateNode } from "../../domain/predicate"
 import type { EntityDescriptor, PersistenceProvider } from "../../persistence/provider"
-import { createInMemoryGovernanceRequestStore, createInMemoryLegalHoldStore, createInMemorySubjectKeyStore } from "../../../../testing/src/governance"
+import { createMemory } from "../../approval/__tests__/memory"
+import { createInMemoryGovernanceRequestStore, createInMemoryLegalHoldStore, createInMemorySubjectKeyStore } from "./stores"
+import { context, environment } from "./context"
 import {
-  anonymizingPatch, createBusinessRetentionPrunes, createGovernanceHttpHandler, createGovernanceManagement, createLegalHolds, createSubjectErasure, createSubjectExport, createSubjectKeys, deletesRow, emptyErasureProgress,
-  ERASED, ERASURE_BATCH, EXPORT_PAGE, GOVERNANCE_ACTIONS, governanceEntityKey, governanceOpenApiPaths, governedEntities, holdCovers, isErasedValue, LegalHoldError, MAX_ACTIVE_HOLDS, MAX_HOLD_REASON, normalizeGovernance, rowHeld,
-  SUBJECT_ENVELOPE_PREFIX, SubjectKeyDestroyedError, validateHoldTarget, withSubjectKeys, type GovernanceAction, type GovernanceAuditEntry, type GovernanceRequest, type LegalHoldTarget,
+  anonymizingPatch, createBusinessRetentionPrunes, createGovernanceManagement, newLegalHold, releaseFields, createSubjectErasure, createSubjectExport, createSubjectKeys, deletesRow, emptyErasureProgress,
+  ERASED, ERASURE_BATCH, EXPORT_PAGE, GOVERNANCE_ACTIONS, governanceEntityKey, governanceOperationKey, governedEntities, holdCovers, isErasedValue, LegalHoldError, MAX_ACTIVE_HOLDS, MAX_HOLD_REASON, normalizeGovernance, rowHeld,
+  SUBJECT_ENVELOPE_PREFIX, SubjectKeyDestroyedError, validateHoldTarget, withSubjectKeys, type GovernanceAction, type GovernanceRequest, type LegalHoldTarget,
 } from ".."
 
 type Row = Record<string, unknown>
@@ -103,13 +105,14 @@ describe("legal holds", () => {
     expect(() => validateHoldTarget(target as never)).toThrow(ValidationError)
   })
 
-  it("requires a reason, actor and tenant within bounds, and caps the active holds", async () => {
-    const holds = createLegalHolds(createInMemoryLegalHoldStore())
+  it("requires a reason, actor and tenant within bounds, and caps the active holds", () => {
     const input = { tenantId: "t1", target: { kind: "tenant" } as const, reason: "case", actorId: "u" }
-    for (const bad of [{ reason: "" }, { reason: "  " }, { reason: "x".repeat(MAX_HOLD_REASON + 1) }, { actorId: "" }, { tenantId: "" }]) await expect(holds.place({ ...input, ...bad })).rejects.toThrow(ValidationError)
-    for (let index = 0; index < MAX_ACTIVE_HOLDS; index += 1) await holds.place(input)
-    await expect(holds.place(input)).rejects.toThrow(/at most/)
-    await expect(holds.release({ tenantId: "t1", id: "none", reason: "r", actorId: "u" })).rejects.toThrow(NotFoundError)
+    const made = { id: "h", at: new Date(0) }
+    for (const bad of [{ reason: "" }, { reason: "  " }, { reason: "x".repeat(MAX_HOLD_REASON + 1) }, { actorId: "" }, { tenantId: "" }]) expect(() => newLegalHold({ ...input, ...bad }, 0, made)).toThrow(ValidationError)
+    expect(newLegalHold(input, MAX_ACTIVE_HOLDS - 1, made)).toEqual({ id: "h", tenantId: "t1", target: input.target, reason: "case", placedBy: "u", placedAt: made.at })
+    expect(() => newLegalHold(input, MAX_ACTIVE_HOLDS, made)).toThrow(/at most/)
+    expect(releaseFields({ id: "h", reason: "r", actorId: "u" }, made.at)).toEqual({ releaseReason: "r", releasedBy: "u", releasedAt: made.at })
+    for (const bad of [{ id: "" }, { reason: "" }, { actorId: "" }]) expect(() => releaseFields({ id: "h", reason: "r", actorId: "u", ...bad }, made.at)).toThrow(ValidationError)
   })
 
   it("names entities with their namespace", () => {
@@ -187,16 +190,21 @@ describe("governed entities", () => {
   })
 })
 
-const caller = { tenantId: "t1", actorId: "officer" }
+const caller = context("officer")
 const input = { subjectType: "customer", subjectId: "c1", reason: "asked" }
+
+function governance(options: Partial<Parameters<typeof createGovernanceManagement>[0]> = {}) {
+  const backing = createMemory()
+  const provider = backing.persistence as never
+  const holds = createInMemoryLegalHoldStore(provider)
+  const requests = createInMemoryGovernanceRequestStore(provider)
+  const management = createGovernanceManagement({ provider, holds, requests, environment: environment(backing), authorize: () => true, ...options })
+  return { backing, holds, requests, management }
+}
 
 function setup(data: Record<string, Row[]>, referenced?: ReadonlySet<string>) {
   const store = memory(data, referenced)
-  const holds = createInMemoryLegalHoldStore()
-  const requests = createInMemoryGovernanceRequestStore()
-  const audits: GovernanceAuditEntry[] = []
-  const management = createGovernanceManagement({ holds, requests, authorize: () => true, audit: async (entry) => { audits.push(entry) } })
-  return { ...store, holds, requests, audits, management, persistence: () => store.provider }
+  return { ...store, ...governance(), persistence: () => store.provider }
 }
 
 describe("erasure", () => {
@@ -329,7 +337,7 @@ describe("export", () => {
     const o = objects()
     let time = new Date("2026-01-01T00:00:00.000Z")
     const exporter = createSubjectExport({ entities: [{ entity: orders }], persistence: t.persistence, requests: t.requests, objects: o.store, now: () => time })
-    const management = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: () => true, audit: async () => {}, now: () => time, exportTtlMs: 1000 })
+    const management = createGovernanceManagement({ provider: t.backing.persistence as never, holds: t.holds, requests: t.requests, environment: environment(t.backing, () => time), authorize: () => true, exportTtlMs: 1000 })
     const request = await management.requestExport(caller, { ...input, full: true })
     const done = await exporter.run("t1", request.id)
     const manifest = JSON.parse(o.stored.get(`governance-exports/t1/${request.id}/manifest.json`)!)
@@ -366,62 +374,62 @@ describe("export", () => {
   })
 })
 
-describe("management and HTTP", () => {
-  it("asks for the right action, refuses anything but true, and audits with the reason", async () => {
-    const t = setup({})
-    const asked: GovernanceAction[] = []
-    const audits: GovernanceAuditEntry[] = []
-    const allow = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: (action) => { asked.push(action); return true }, audit: async (entry) => { audits.push(entry) }, newId: () => "id-1", now: () => new Date(0) })
-    const hold = await allow.placeHold(caller, { target: { kind: "tenant" }, reason: "why" })
-    expect(await allow.listHolds(caller)).toEqual([hold])
-    await allow.releaseHold(caller, { id: hold.id, reason: "done" })
-    const request = await allow.requestExport(caller, input)
-    expect(request).toMatchObject({ id: "id-1", state: "requested", revision: 1, requestedBy: "officer", expiresAt: new Date(7 * 86_400_000), progress: { step: 0, full: false, parts: [] } })
-    expect(await allow.getRequest(caller, "id-1")).toEqual(request)
-    expect(asked).toEqual(["governance.hold.place", "governance.hold.read", "governance.hold.release", "governance.export", "governance.export"])
-    expect(audits.map((a) => [a.action, a.reason, a.resourceId])).toEqual([["governance.hold.place", "why", "id-1"], ["governance.hold.release", "done", "id-1"], ["governance.export", "asked", "id-1"]])
-    expect(GOVERNANCE_ACTIONS).toHaveLength(6)
+describe("management", () => {
+  const hold = { target: { kind: "tenant" } as const, reason: "why" }
+  const records = (t: ReturnType<typeof governance>) => t.backing.audit().map((record) => [record.action, record.actor.id, record.resourceId])
 
-    const deny = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: () => "yes" as never, audit: async () => { throw new Error("no") } })
-    for (const call of [() => deny.placeHold(caller, { target: { kind: "tenant" }, reason: "r" }), () => deny.releaseHold(caller, { id: "x", reason: "r" }), () => deny.listHolds(caller), () => deny.requestExport(caller, input), () => deny.requestExport(caller, { ...input, full: true }), () => deny.requestErasure(caller, input)]) {
-      await expect(call()).rejects.toThrow(ForbiddenError)
-    }
-    await expect(deny.getRequest(caller, "id-1")).rejects.toThrow(/governance.export/)
-    for (const bad of [{ tenantId: "", actorId: "a" }, { tenantId: "t", actorId: " " }]) await expect(allow.listHolds(bad)).rejects.toThrow(ValidationError)
-    for (const bad of [{ subjectType: "" }, { subjectId: "x".repeat(1001) }, { reason: "" }]) await expect(allow.requestErasure(caller, { ...input, ...bad })).rejects.toThrow(ValidationError)
+  it("asks for the right action, takes tenant and actor from the context, and audits with the reason", async () => {
+    const asked: GovernanceAction[] = []
+    let ids = 0
+    const t = governance({ authorize: ({ action }) => { asked.push(action); return true }, newId: () => `g-${++ids}` })
+    const placed = await t.management.placeHold(caller, { ...hold, tenantId: "other", actorId: "forged" } as never)
+    expect(placed).toMatchObject({ tenantId: "t1", placedBy: "officer" })
+    expect(await t.management.listHolds(caller)).toEqual([placed])
+    expect(await t.management.listHolds(context("officer", { tenantId: "t2" }))).toEqual([])
+    expect(await t.management.releaseHold(caller, { id: placed.id, reason: "done" })).toMatchObject({ releaseReason: "done", releasedBy: "officer" })
+    expect(await t.holds.active("t1")).toEqual([])
+    const request = await t.management.requestExport(caller, input)
+    expect(request).toMatchObject({ state: "requested", revision: 1, tenantId: "t1", requestedBy: "officer", progress: { step: 0, full: false, parts: [] } })
+    expect(request.expiresAt!.getTime() - request.createdAt.getTime()).toBe(7 * 86_400_000)
+    expect(await t.management.getRequest(caller, request.id)).toEqual(request)
+    expect((await t.management.requestExport(caller, { ...input, full: true })).progress).toMatchObject({ full: true })
+    expect(asked).toEqual(["governance.hold.place", "governance.hold.read", "governance.hold.read", "governance.hold.release", "governance.export", "governance.export", "governance.export.full"])
+    expect(records(t)).toEqual([["governance.hold.place", "officer", placed.id], ["governance.hold.release", "officer", placed.id], ["governance.export", "officer", request.id], ["governance.export.full", "officer", expect.any(String)]])
+    expect(t.backing.audit().map((record) => record.newValue)).toEqual([{ kind: "tenant", reason: "why" }, { kind: "tenant", reason: "done" }, { kind: "export", subjectType: "customer", reason: "asked" }, { kind: "export", subjectType: "customer", reason: "asked" }])
+    expect(GOVERNANCE_ACTIONS).toHaveLength(6)
+    expect(governanceOperationKey("governance.erase")).toBe("xonava.governance.erase")
   })
 
-  it("maps routes and errors", async () => {
-    const t = setup({})
-    let failure: Error | undefined
-    const management = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: (_, who) => { if (failure) throw failure; return who.actorId === "officer" }, audit: async () => {} })
-    const handle = createGovernanceHttpHandler(management, { basePath: "/g", caller: (r) => (r.headers.get("who") ? { tenantId: "t1", actorId: r.headers.get("who")! } : null) })
-    const send = async (method: string, path: string, body?: string, who = "officer") => {
-      const response = await handle(new Request(`http://x${path}`, { method, headers: who ? { who } : {}, ...(body === undefined ? {} : { body }) }))
-      expect(response.headers.get("cache-control")).toBe("no-store")
-      return { status: response.status, body: await response.json() as Record<string, unknown> }
-    }
-    expect((await send("GET", "/g/holds", undefined, "")).status).toBe(401)
-    expect((await send("GET", "/g/holds", undefined, "other")).status).toBe(403)
-    expect((await send("GET", "/g/holds")).status).toBe(200)
-    expect((await send("DELETE", "/g/holds")).status).toBe(404)
-    expect((await send("GET", "/g/holds/extra/more")).status).toBe(404)
-    expect((await send("GET", "/x/g/holds")).status).toBe(404)
-    for (const body of ["nope", "[]", "null", `{"reason":"${"x".repeat(17_000)}"}`]) expect((await send("POST", "/g/holds", body)).status).toBe(400)
-    const exported = await send("POST", "/g/exports", JSON.stringify(input))
-    expect((await send("GET", `/g/requests/${exported.body.id}`)).body).toMatchObject({ kind: "export" })
-    expect((await send("POST", "/g/erasures", JSON.stringify(input))).body).toMatchObject({ kind: "erasure" })
-    expect((await send("POST", "/g/holds/a%20b/release", '{"reason":"r"}'))).toMatchObject({ status: 404, body: { error: "Active legal hold not found" } })
-    failure = new ConflictError("taken")
-    expect((await send("GET", "/g/holds")).status).toBe(409)
-    failure = new Error("secret detail")
-    expect(await send("GET", "/g/holds")).toEqual({ status: 500, body: { error: "Internal error" } })
-    const paths = governanceOpenApiPaths("/g")
-    expect(Object.keys(paths).sort()).toEqual(["/g/erasures", "/g/exports", "/g/holds", "/g/holds/{id}/release", "/g/requests/{id}"])
-    expect(Object.keys(paths["/g/holds"]!)).toEqual(["get", "post"])
-    expect(paths["/g/holds/{id}/release"]).toMatchObject({ post: { parameters: [{ name: "id", in: "path", required: true }], requestBody: { required: true } } })
-    expect(paths["/g/holds"]!.get).not.toHaveProperty("requestBody")
-    expect(Object.keys(governanceOpenApiPaths())).toContain("/governance/holds")
+  it("writes no hold, release or request when the audit record cannot be written", async () => {
+    const t = governance()
+    const placed = await t.management.placeHold(caller, hold)
+    const failing = createMemory()
+    const broken = { ...(t.backing.persistence as object), executeSemanticAtomicBatch: async (commands: { kind: string }[]) => {
+      // The batch is all or nothing: a refused audit command refuses the row with it.
+      if (commands.some((command) => command.kind === "audit")) throw new Error("audit unavailable")
+      return t.backing.persistence.executeSemanticAtomicBatch(commands as never)
+    } }
+    const management = createGovernanceManagement({ provider: broken as never, holds: t.holds, requests: t.requests, environment: environment(failing), authorize: () => true })
+    await expect(management.placeHold(caller, hold)).rejects.toThrow()
+    await expect(management.releaseHold(caller, { id: placed.id, reason: "r" })).rejects.toThrow()
+    await expect(management.requestErasure(caller, input)).rejects.toThrow()
+    expect(await t.holds.active("t1")).toEqual([placed])
+    expect(t.backing.rows("xonavaGovernanceRequest")).toEqual([])
+  })
+
+  it("refuses a wrong tenant, a platform scope and anything but true", async () => {
+    const t = governance()
+    const placed = await t.management.placeHold(caller, hold)
+    await expect(t.management.releaseHold(context("officer", { tenantId: "t2" }), { id: placed.id, reason: "r" })).rejects.toThrow(NotFoundError)
+    const request = await t.management.requestErasure(caller, input)
+    await expect(t.management.getRequest(context("officer", { tenantId: "t2" }), request.id)).rejects.toThrow(NotFoundError)
+    await expect(t.management.listHolds(context("officer", { platform: true }))).rejects.toThrow(/inside one tenant/)
+    const deny = governance({ authorize: () => "yes" as never })
+    for (const call of [() => deny.management.placeHold(caller, hold), () => deny.management.listHolds(caller), () => deny.management.requestExport(caller, input)]) await expect(call()).rejects.toThrow(ForbiddenError)
+    expect(deny.backing.audit().filter((record) => record.action.startsWith("governance.") && record.status !== "denied")).toEqual([])
+    expect(() => governance({ authorize: undefined as never })).toThrow(ConfigurationError)
+    for (const bad of [{ subjectType: "" }, { subjectId: "x".repeat(1001) }, { reason: "" }]) await expect(t.management.requestErasure(caller, { ...input, ...bad })).rejects.toThrow(ValidationError)
+    await expect(t.management.releaseHold(caller, { id: "none", reason: "r" })).rejects.toThrow(NotFoundError)
   })
 })
 

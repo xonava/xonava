@@ -3,7 +3,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import {
-  createDrizzleD1AuditChain, createDrizzleD1GovernanceRequestStore, createDrizzleD1GovernanceScrubber, createDrizzleD1LegalHoldStore, createDrizzleD1SubjectKeyStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry,
+  createDrizzleD1AuditChain, createDrizzleD1GovernanceRequestStore, createDrizzleD1GovernanceScrubber, registerD1GovernanceEntities, createDrizzleD1LegalHoldStore, createDrizzleD1SubjectKeyStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
@@ -27,11 +27,12 @@ describe("D1 subject export, erasure and retention", () => {
     const registry = new DrizzleEntityRegistry()
     registry.register(ORDERS, orders, getTableColumns(orders) as never)
     registry.register(CARTS, carts, getTableColumns(carts) as never)
+    registerD1GovernanceEntities(registry, tables)
     const inserts = { idempotency: tables.idempotencyReceipts, outbox: tables.outboxEvents, jobs: tables.jobs, temporalRevisions: tables.temporalRevisions, invoices }
     const names = async () => (await raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '_cf%'").all()).results.map((row) => String(row.name))
     harness = {
       dialect: "d1",
-      provider: (sealer) => createDrizzlePersistenceProvider({ db: db as never, registry, auditTable: tables.auditRecords, auditSealer: sealer } as never),
+      provider: (sealer) => createDrizzlePersistenceProvider({ db: db as never, registry, auditTable: tables.auditRecords, auditSealer: sealer, mutationAssertionTable: tables.idempotencyAssertions } as never),
       holds: createDrizzleD1LegalHoldStore(db, tables.governanceHolds),
       requests: createDrizzleD1GovernanceRequestStore(db, tables.governanceRequests),
       keys: createDrizzleD1SubjectKeyStore(db, tables.governanceSubjectKeys),

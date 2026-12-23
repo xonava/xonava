@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import {
-  createDrizzlePersistenceProvider, createDrizzlePgAuditChain, createDrizzlePgGovernanceRequestStore, createDrizzlePgGovernanceScrubber, createDrizzlePgLegalHoldStore, createDrizzlePgSubjectKeyStore, DrizzleEntityRegistry,
+  createDrizzlePersistenceProvider, createDrizzlePgAuditChain, createDrizzlePgGovernanceRequestStore, createDrizzlePgGovernanceScrubber, registerPgGovernanceEntities, createDrizzlePgLegalHoldStore, createDrizzlePgSubjectKeyStore, DrizzleEntityRegistry,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
@@ -24,6 +24,7 @@ describe("PostgreSQL subject export, erasure and retention", () => {
   const registry = new DrizzleEntityRegistry()
   registry.register(ORDERS, orders, getTableColumns(orders) as never)
   registry.register(CARTS, carts, getTableColumns(carts) as never)
+  registerPgGovernanceEntities(registry, tables)
   const inserts = { idempotency: tables.idempotencyReceipts, outbox: tables.outboxEvents, jobs: tables.jobs, temporalRevisions: tables.temporalRevisions, invoices }
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)

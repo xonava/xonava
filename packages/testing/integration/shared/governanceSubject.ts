@@ -3,10 +3,11 @@ import { expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { createAuditKeyring, createAuditSealer, type AuditKeyring, type AuditRecord, type AuditSealer } from "@xonava/core/events"
 import {
-  createBusinessRetentionPrunes, createGovernanceHttpHandler, createGovernanceManagement, createSubjectErasure, createSubjectExport, createSubjectKeys, ERASED, governanceOpenApiPaths, LegalHoldError, withSubjectKeys,
+  createBusinessRetentionPrunes, createGovernanceManagement, createSubjectErasure, createSubjectExport, createSubjectKeys, ERASED, LegalHoldError, withSubjectKeys,
   type FrameworkDataScrubber, type GovernanceRequestStore, type LegalHoldStore, type SubjectKeyStore,
 } from "@xonava/core/governance"
 import type { ObjectStore } from "@xonava/core/object-store"
+import { governanceEnvironment, governanceRequestContext } from "./governanceRequest.js"
 import { auditCommand, createTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
 import { secretReference } from "@xonava/core/secrets"
 
@@ -86,8 +87,10 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     await h.insert("temporalRevisions", { scopeId: scope, entityType: "orders", entityId: "ord-1", revision: 1, kind: "created", state: json({ email: MARKER }), ...(d1 ? { occurredAtMs: Date.now() } : { occurredAt: new Date() }) })
   }
 
-  const management = (allow = true) => createGovernanceManagement({ holds: harness().holds, requests: harness().requests, authorize: () => allow, audit: async () => {} })
-  const caller = { tenantId: "t1", actorId: "officer" }
+  const management = (allow = true, sealing: AuditSealer = sealer) => createGovernanceManagement({
+    provider: harness().provider(sealing) as never, holds: harness().holds, requests: harness().requests, environment: governanceEnvironment(), authorize: () => allow,
+  })
+  const caller = governanceRequestContext("officer", "t1")
   const erasure = (overrides: Partial<Parameters<typeof createSubjectErasure>[0]> = {}) => createSubjectErasure({
     entities, persistence, holds: harness().holds, requests: harness().requests, scrubber: harness().scrubber(keyring), keys: subjectKeys(), audit: async () => {}, ...overrides,
   })
@@ -121,7 +124,7 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     expect(objects.text(manifest.parts[0].key)).toBe('{"id":"ord-1"}\n')
     expect(await exporter.expire("t1", request.id, harness().holds)).toBe(0)
     await expect(management(false).requestErasure(caller, { subjectType: "customer", subjectId: "c1", reason: "r" })).rejects.toThrow(/not allowed/i)
-    await expect(management().getRequest({ tenantId: "t2", actorId: "x" }, request.id)).rejects.toThrow(/not found/i)
+    await expect(management().getRequest(governanceRequestContext("x", "t2"), request.id)).rejects.toThrow(/not found/i)
   })
 
   it("is blocked by a hold, deletes nothing held, and completes after release leaving no marker anywhere", async () => {
@@ -181,18 +184,15 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     expect(summaries[0]).toMatchObject({ tenantId: "t1", entity: "carts", deleted: 1, held: 1 })
   })
 
-  it("serves the management routes over HTTP with the caller's tenant", async () => {
+  it("commits no hold, release or request when the audit record cannot be written", async () => {
     await seed()
-    const handle = createGovernanceHttpHandler(management(), { caller: (request) => (request.headers.get("x-user") ? caller : null) })
-    const send = (method: string, path: string, body?: unknown, user = true) => handle(new Request(`http://local${path}`, { method, ...(user ? { headers: { "x-user": "1" } } : {}), ...(body ? { body: JSON.stringify(body) } : {}) }))
-    expect((await send("GET", "/governance/holds", undefined, false)).status).toBe(401)
-    const placed = await (await send("POST", "/governance/holds", { target: { kind: "tenant" }, reason: "case", tenantId: "t2" })).json() as { id: string; tenantId: string }
-    expect(placed.tenantId).toBe("t1")
-    expect((await send("POST", `/governance/holds/${placed.id}/release`, { reason: "done" })).status).toBe(200)
-    expect((await send("POST", "/governance/erasures", { subjectType: "customer" })).status).toBe(400)
-    expect((await send("GET", "/governance/requests/none")).status).toBe(404)
-    expect((await send("GET", "/governance/other")).status).toBe(404)
-    expect(Object.keys(governanceOpenApiPaths())).toContain("/governance/holds/{id}/release")
+    const hold = await management().placeHold(caller, { target: { kind: "resource", entity: "carts", id: "cart-1" }, reason: "case" })
+    const broken = management(true, { ...sealer, seal: async () => { throw new Error("audit unavailable") } } as never)
+    await expect(broken.placeHold(caller, { target: { kind: "tenant" }, reason: "case" })).rejects.toThrow()
+    await expect(broken.releaseHold(caller, { id: hold.id, reason: "r" })).rejects.toThrow()
+    await expect(broken.requestErasure(caller, { subjectType: "customer", subjectId: "c1", reason: "asked" })).rejects.toThrow()
+    expect((await harness().holds.active("t1")).map((active) => active.id)).toEqual([hold.id])
+    expect(await harness().dump()).not.toContain("asked")
   })
 
   it("makes a hold wait for a delete already running, and blocks the next one", async ({ skip }) => {

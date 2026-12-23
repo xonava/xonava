@@ -23,26 +23,25 @@ A confidential or restricted field on an entity with a subject must have an acti
 foreign key still references is anonymized instead), `"null"` and `{ fixed }` overwrite the value, and `"destroy-key"`
 needs an encrypted field and `withSubjectKeys`.
 
-## Holds, keys and HTTP (executed example)
+## Holds and keys (executed example)
 
 This is [`governanceGuide.test.ts`](../../packages/testing/tests/governanceGuide.test.ts), which the test suite runs:
 
 ```ts
 it("runs the data governance guide example", async () => {
-  const holds = createInMemoryLegalHoldStore()
+  const backing = createInMemoryApprovalProvider()
+  const provider = backing.persistence as SemanticAtomicBatchProvider
+  const holds = createInMemoryLegalHoldStore(provider)
   const management = createGovernanceManagement({
-    holds,
-    requests: createInMemoryGovernanceRequestStore(),
-    authorize: (action, caller) => caller.actorId === "privacy-officer",
-    audit: async () => {},
+    provider, holds, requests: createInMemoryGovernanceRequestStore(provider),
+    environment: { ...governanceEnvironment(), auditSinkFactory: backing.auditSinkFactory },
+    authorize: ({ request }) => request.identity.actor.id === "privacy-officer",
   })
-  const handle = createGovernanceHttpHandler(management, { caller: () => ({ tenantId: "acme", actorId: "privacy-officer" }) })
-  const placed = await handle(new Request("https://app.test/governance/holds", {
-    method: "POST",
-    body: JSON.stringify({ target: { kind: "subject", subjectType: "customer", subjectId: "c-1" }, reason: "open dispute 17" }),
-  }))
-  expect(placed.status).toBe(200)
+  const officer = governanceRequestContext("privacy-officer", "acme") // your application's RequestContext
+  await management.placeHold(officer, { target: { kind: "subject", subjectType: "customer", subjectId: "c-1" }, reason: "open dispute 17" })
   expect(await holds.active("acme")).toHaveLength(1)
+  expect(backing.audit().map((record) => record.action)).toEqual(["governance.hold.place"])
+  await expect(management.listHolds(governanceRequestContext("someone-else", "acme"))).rejects.toThrow(/not allowed/i)
 
   const material = new Uint8Array(32).fill(1) // use createSecretFieldKeys in an application
   const fieldKey = { id: "v1", material }
@@ -56,7 +55,10 @@ it("runs the data governance guide example", async () => {
 })
 ```
 
-On a database use the drizzle stores (`createDrizzlePgLegalHoldStore`, `createDrizzlePgGovernanceRequestStore`,
+Every management method is an operation with the key `xonava.governance.<action>`: it needs a tenant-scoped
+`RequestContext`, your `authorize` must return `true`, and the hold or request row commits together with its audit record.
+On a database, register the tables with `registerPgGovernanceEntities(registry, tables)` (or the `MySql` / `D1` form) on a
+provider that has an audit table (on D1 also a `mutationAssertionTable`, so a release that matches no hold rolls back), and use the drizzle stores (`createDrizzlePgLegalHoldStore`, `createDrizzlePgGovernanceRequestStore`,
 `createDrizzlePgSubjectKeyStore`, and their `MySql` and `D1` forms) with the framework tables.
 
 ## Retention

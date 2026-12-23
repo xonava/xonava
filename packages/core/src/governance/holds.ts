@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError } from "../domain/errors"
+import { ConflictError, ValidationError } from "../domain/errors"
 
 /** What a legal hold covers, inside one tenant. */
 export type LegalHoldTarget =
@@ -83,32 +83,18 @@ export function validateHoldTarget(target: unknown): LegalHoldTarget {
 }
 
 export interface PlaceHoldInput { readonly tenantId: string; readonly target: LegalHoldTarget; readonly reason: string; readonly actorId: string }
-export interface ReleaseHoldInput { readonly tenantId: string; readonly id: string; readonly reason: string; readonly actorId: string }
 
-export interface LegalHolds {
-  place(input: PlaceHoldInput): Promise<LegalHold>
-  release(input: ReleaseHoldInput): Promise<LegalHold>
-  active(tenantId: string): Promise<readonly LegalHold[]>
+/** Validates a new hold. `active` is how many holds the tenant already has. */
+export function newLegalHold(input: PlaceHoldInput, active: number, made: { readonly id: string; readonly at: Date }): LegalHold {
+  const tenantId = text(input.tenantId, "Hold tenant")
+  if (active >= MAX_ACTIVE_HOLDS) throw new ValidationError(`A tenant can have at most ${MAX_ACTIVE_HOLDS} active holds`)
+  return Object.freeze({ id: made.id, tenantId, target: validateHoldTarget(input.target), reason: text(input.reason, "Hold reason", MAX_HOLD_REASON), placedBy: text(input.actorId, "Hold actor"), placedAt: made.at })
 }
 
-export function createLegalHolds(store: LegalHoldStore, options: { readonly now?: () => Date; readonly newId?: () => string } = {}): LegalHolds {
-  const now = options.now ?? (() => new Date())
-  const newId = options.newId ?? (() => globalThis.crypto.randomUUID())
-  return Object.freeze({
-    async place(input: PlaceHoldInput) {
-      const tenantId = text(input.tenantId, "Hold tenant")
-      if ((await store.active(tenantId)).length >= MAX_ACTIVE_HOLDS) throw new ValidationError(`A tenant can have at most ${MAX_ACTIVE_HOLDS} active holds`)
-      const hold: LegalHold = Object.freeze({ id: newId(), tenantId, target: validateHoldTarget(input.target), reason: text(input.reason, "Hold reason", MAX_HOLD_REASON), placedBy: text(input.actorId, "Hold actor"), placedAt: now() })
-      await store.place(hold)
-      return hold
-    },
-    async release(input: ReleaseHoldInput) {
-      const released = await store.release({ tenantId: text(input.tenantId, "Hold tenant"), id: text(input.id, "Hold id"), releaseReason: text(input.reason, "Release reason", MAX_HOLD_REASON), releasedBy: text(input.actorId, "Hold actor"), releasedAt: now() })
-      if (released === undefined) throw new NotFoundError("Active legal hold not found")
-      return released
-    },
-    active: (tenantId: string) => store.active(text(tenantId, "Hold tenant")),
-  })
+/** Validates a release and returns what it writes on the hold. */
+export function releaseFields(input: { readonly id: string; readonly reason: string; readonly actorId: string }, at: Date): { releasedAt: Date; releasedBy: string; releaseReason: string } {
+  text(input.id, "Hold id")
+  return { releaseReason: text(input.reason, "Release reason", MAX_HOLD_REASON), releasedBy: text(input.actorId, "Hold actor"), releasedAt: at }
 }
 
 /** The name holds use for an entity: `namespace:name`, or the name alone. */
