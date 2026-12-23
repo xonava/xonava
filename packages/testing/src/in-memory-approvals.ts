@@ -1,6 +1,6 @@
 import { ConflictError, evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import type { AuditRecord } from "@xonava/core/events"
-import { normalizeAtomicBatchCommand, type AtomicBatchCommand, type PersistenceProvider } from "@xonava/core/persistence"
+import { normalizeAtomicBatchCommand, persistenceRoot, type AtomicBatchCommand, type PersistenceProvider } from "@xonava/core/persistence"
 
 type Row = Record<string, unknown>
 interface State { tables: Record<string, Row[]>; audit: AuditRecord[] }
@@ -49,6 +49,11 @@ export function createInMemoryApprovalProvider(options: { transactions?: boolean
         const row = rows().find((candidate) => matches(candidate, filter))
         if (row) bump(row, data)
         return { updatedCount: row ? 1 : 0 }
+      },
+      updateOneWhereReturning: async (filter: PredicateNode, data: Row, expected?: { optimisticConcurrency?: { expectedVersion: number } }) => {
+        const version = expected?.optimisticConcurrency?.expectedVersion
+        const row = rows().find((candidate) => matches(candidate, filter) && (version === undefined || candidate[entity.versionField!] === version))
+        return row ? structuredClone(bump(row, data)) : null
       },
       delete: async (id: unknown) => { current().tables[entity.name] = rows().filter((row) => row[key] !== id) },
       deleteWhere: async (filter: PredicateNode) => {
@@ -99,7 +104,7 @@ export function createInMemoryApprovalProvider(options: { transactions?: boolean
         }),
       } : {}),
     } as unknown as PersistenceProvider
-    writers.set(view, (record) => { current().audit.push(record) })
+    writers.set(persistenceRoot(view).key, (record) => { current().audit.push(record) })
     return view
   }
   const transactions: unknown[] = []
@@ -107,7 +112,7 @@ export function createInMemoryApprovalProvider(options: { transactions?: boolean
   return {
     persistence: root,
     transactions,
-    auditSinkFactory: { create: (persistence: PersistenceProvider) => ({ write: async (record: AuditRecord) => { writers.get(persistence)!(record) } }) },
+    auditSinkFactory: { create: (persistence: PersistenceProvider) => ({ write: async (record: AuditRecord) => { writers.get(persistenceRoot(persistence).key)!(record) } }) },
     rows: (name: string): Row[] => state.tables[name] ?? [],
     audit: (): AuditRecord[] => state.audit,
   }

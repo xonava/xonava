@@ -9,7 +9,7 @@ import { resolveAuditReason } from "../events/durability/auditReason"
 import { issueApplyGrant, markApprovalServiceDefinition } from "../operation/applyGrant"
 import { assertRequiredApprovals, type ApprovalTarget, type OperationApprovalConfig } from "../operation/approvalDefinition"
 import { authorizeOperation } from "../operation/authorizationPlanEnforcement"
-import { createOperation } from "../operation/createOperation"
+import { createOperation, type OperationRunner } from "../operation/createOperation"
 import type { AuthorizationOperationContext, PreparationOperationContext } from "../operation/operationContext"
 import type { MutationOperationContext } from "../operation/operationContext"
 import type { AtomicBatchPreparationContext, AuthorizationDecision, OperationDefinition } from "../operation/operationDefinition"
@@ -259,10 +259,10 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     plan: (operation: PreparationOperationContext, input: TInput) => Promise<Step>
     finish?: (operation: MutationOperationContext | AtomicBatchPreparationContext, step: Step, input: TInput) => Step
     reason?: boolean
-  }): OperationDefinition<TInput, ApprovalView> {
+  }): OperationRunner<Stepped<TInput>, ApprovalView> {
     const step = (input: Stepped<TInput>): Step => input.step!
     const finished = (operation: MutationOperationContext | AtomicBatchPreparationContext, input: Stepped<TInput>): Step => config.finish?.(operation, step(input), input) ?? step(input)
-    const definition = createOperation<Stepped<TInput>, ApprovalView>({
+    const runner = createOperation<Stepped<TInput>, ApprovalView>({
       key: `xonava.approvals.${name}`,
       kind: "mutation",
       idempotency: { mode: "required" },
@@ -288,9 +288,9 @@ export function createApprovalService(options: ApprovalServiceOptions) {
           return { commands: approvalCommands(planned.writes), result: planned.view }
         },
       },
-    }).definition
-    markApprovalServiceDefinition(definition)
-    return definition
+    })
+    markApprovalServiceDefinition(runner.definition)
+    return runner
   }
 
   const stateOf = (record: ApprovalRecord, view: ApprovalView) => ({ operationKey: record.operationKey, status: view.status, inputDigest: record.inputDigest })
@@ -419,7 +419,7 @@ export function createApprovalService(options: ApprovalServiceOptions) {
         decisions: decisions.map((d) => ({ approverId: d.approverId, decision: d.decision, ...(d.reason === null ? {} : { reason: d.reason }), decidedAt: new Date(d.decidedAtMs).toISOString() })),
       }
     },
-  }).definition
+  })
 
   const list = createOperation<ListApprovalsInput, { rows: ApprovalView[]; page: number; pageSize: number }>({
     key: "xonava.approvals.list", kind: "read", exposure: "protected",
@@ -444,7 +444,7 @@ export function createApprovalService(options: ApprovalServiceOptions) {
       })
       return { rows: found.rows.map((record) => viewOf(record, nowMs)), page, pageSize }
     },
-  }).definition
+  })
 
   /** The request of a stored identity with its current rights, or a refusal. The host's answer must be for that identity and tenant. */
   async function currentRequest(identity: ExecutionIdentity, tenantId: string, operationKey: string, purpose: "proposer" | "approver"): Promise<RequestContext> {
@@ -561,6 +561,17 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     }
   }
 
+  /** How applying appears to an operation manifest. The work itself is `apply`: the held operation commits it. */
+  const applying = () => { throw new ConfigurationError("Applying runs the held operation, not this definition. Fix: call service.apply.") }
+  const applyDescriptor = createOperation<ApplyInput, never>({
+    key: "xonava.approvals.apply", kind: "mutation", idempotency: { mode: "required" },
+    atomicity: { kind: "standard", mode: "required" },
+    authorization: { authorize: ({ operation, input }) => authorizeOn("apply", operation, input.approvalId) },
+    audit: { action: "approval.applied", resourceType: "approval", auditGuarantee: "atomic", resolveResourceId: ({ input }) => input.approvalId },
+    execute: applying,
+    atomicBatch: { commands: "semantic", prepare: applying },
+  })
+
   const run = <TInput, TResult>(environment: OperationEnvironment, definition: OperationDefinition<TInput, TResult>, input: TInput): Promise<TResult> => {
     const request = environment.request
     const approvalId = (input as { approvalId?: unknown }).approvalId
@@ -568,16 +579,18 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     return contended(environment, () => runComposedOperation({ operation: correlated, definition, input }))
   }
 
+  const apply = (environment: OperationEnvironment, input: ApplyInput): Promise<ApplyOutcome> => contended(environment, () => applyOnce(environment, input))
+
   return Object.freeze({
-    /** The operations behind the methods, for inspection and for transports that build their own idempotency around them. */
-    definitions: Object.freeze({ propose, approve, reject, withdraw, apply: readiness({} as OperationEnvironment, {}), get, list }),
-    propose: (environment: OperationEnvironment, input: ProposeInput): Promise<ApprovalView> => run(environment, propose, { operationKey: input.operationKey, input: input.input }),
-    approve: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, approve, input),
-    reject: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, reject, input),
-    withdraw: (environment: OperationEnvironment, input: ApprovalIdInput): Promise<ApprovalView> => run(environment, withdraw, input),
-    apply: (environment: OperationEnvironment, input: ApplyInput): Promise<ApplyOutcome> => contended(environment, () => applyOnce(environment, input)),
-    get: (environment: OperationEnvironment, input: ApprovalIdInput): Promise<ApprovalDetail> => run(environment, get, input),
-    list: (environment: OperationEnvironment, input: ListApprovalsInput = {}): Promise<{ rows: ApprovalView[]; page: number; pageSize: number }> => run(environment, list, input),
+    /** One runner per method, for an operation manifest or a compiled plan. Call the methods below to run them. */
+    operations: Object.freeze({ propose, approve, reject, withdraw, apply: Object.freeze({ ...applyDescriptor, run: ({ operation, input }: { operation: OperationEnvironment; input: ApplyInput }) => apply(operation, input) }), get, list }),
+    propose: (environment: OperationEnvironment, input: ProposeInput): Promise<ApprovalView> => run(environment, propose.definition, { operationKey: input.operationKey, input: input.input }),
+    approve: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, approve.definition, input),
+    reject: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, reject.definition, input),
+    withdraw: (environment: OperationEnvironment, input: ApprovalIdInput): Promise<ApprovalView> => run(environment, withdraw.definition, input),
+    apply,
+    get: (environment: OperationEnvironment, input: ApprovalIdInput): Promise<ApprovalDetail> => run(environment, get.definition, input),
+    list: (environment: OperationEnvironment, input: ListApprovalsInput = {}): Promise<{ rows: ApprovalView[]; page: number; pageSize: number }> => run(environment, list.definition, input),
   })
 }
 

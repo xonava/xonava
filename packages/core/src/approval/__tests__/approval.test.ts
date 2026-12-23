@@ -509,6 +509,19 @@ describe("no way around it", () => {
   })
 })
 
+describe("the operation manifest", () => {
+  it("describes the service's operations, and the approval of a held one, without running apply itself", async () => {
+    const t = setup()
+    const operations = t.service.operations
+    expect(Object.values(operations).map((runner) => runner.key)).toEqual(["propose", "approve", "reject", "withdraw", "apply", "get", "list"].map((name) => `xonava.approvals.${name}`))
+    const view = await t.approved()
+    const environment = t.env("carol", "tenant-1", "xonava.approvals.apply")
+    await expect(runOperation({ operation: { ...environment, requireMutationPlan: false }, definition: operations.apply.definition, input: { approvalId: view.id, inputDigest: view.inputDigest } })).rejects.toThrow("Fix: call service.apply")
+    await operations.apply.run({ operation: t.env("carol"), input: { approvalId: view.id, inputDigest: view.inputDigest } })
+    expect(t.order().amount).toBe(50)
+  })
+})
+
 describe("definitions", () => {
   const base = setup().operation as unknown as Record<string, unknown> & { approval: Record<string, unknown> }
   const define = (approval: unknown, extra: object = {}) => () => createOperation({ ...base, approval, ...extra } as never)
