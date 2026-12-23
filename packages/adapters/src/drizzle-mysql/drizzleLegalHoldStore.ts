@@ -7,7 +7,7 @@ import { getMySqlAffectedRows, isMySqlDeadlock } from "./mysqlUtils"
 
 /** Legal holds on MySQL. `table` is the framework `governanceHolds` table; `governance_gate` sits next to it. */
 export function createDrizzleMySqlLegalHoldStore(db: unknown, table: AnyMySqlTable): LegalHoldStore {
-  const database = db as { transaction(work: (tx: HoldSession) => Promise<void>): Promise<void> }
+  const database = db as { transaction<T>(work: (tx: HoldSession) => Promise<T>): Promise<T> }
   const gate = sql.raw(`SELECT id FROM ${mysqlHoldTables(getTableConfig(table).schema).gate} WHERE id = 1 FOR UPDATE`)
   return createDrizzleLegalHoldStore(db, table, {
     async exclusive(work) {
@@ -23,6 +23,10 @@ export function createDrizzleMySqlLegalHoldStore(db: unknown, table: AnyMySqlTab
         }
       }
     },
+    shared: <T>(work: (tx: HoldSession) => Promise<T>) => database.transaction(async (tx) => {
+      await tx.execute!(sql.raw(`SELECT id FROM ${mysqlHoldTables(getTableConfig(table).schema).gate} WHERE id = 1 FOR SHARE`))
+      return work(tx)
+    }),
     affectedRows: getMySqlAffectedRows,
   })
 }

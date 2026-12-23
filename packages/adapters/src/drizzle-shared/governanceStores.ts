@@ -1,0 +1,179 @@
+import { and, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
+import { AUDIT_ERASED_TEXT, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
+import type { FrameworkDataScrubber, FrameworkScrubRequest, GovernanceRequest, GovernanceRequestStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
+import { ConfigurationError } from "@xonava/core/domain"
+
+type Row = Record<string, unknown>
+type Table = Record<string, AnyColumn>
+
+/** The statements of a drizzle database these stores use. */
+interface Session {
+  select(): { from(table: unknown): { where(condition: unknown): { limit(count: number): PromiseLike<Row[]> } } }
+  insert(table: unknown): { values(row: Row): PromiseLike<unknown> }
+  update(table: unknown): { set(values: Row): { where(condition: unknown): PromiseLike<unknown> } }
+  delete(table: unknown): { where(condition: unknown): PromiseLike<unknown> }
+}
+
+export interface GovernanceDialect {
+  affectedRows(result: unknown): number
+  /** A column as text, for searching a JSON payload. */
+  asText(column: AnyColumn): SQL
+}
+
+export function drizzleGovernanceRequestStore(db: unknown, table: unknown, dialect: GovernanceDialect): GovernanceRequestStore {
+  const session = db as Session
+  const t = table as Table
+  const toRow = (request: GovernanceRequest): Row => ({ ...request, progress: JSON.stringify(request.progress) })
+  return Object.freeze({
+    async insert(request: GovernanceRequest) { await session.insert(table).values(toRow(request)) },
+    async get(tenantId: string, id: string) {
+      const row = (await session.select().from(table).where(and(eq(t.tenantId!, tenantId), eq(t.id!, id))).limit(1))[0]
+      if (row === undefined) return undefined
+      return { ...row, progress: JSON.parse(String(row.progress)), createdAt: new Date(row.createdAt as Date), updatedAt: new Date(row.updatedAt as Date), expiresAt: row.expiresAt ? new Date(row.expiresAt as Date) : null } as unknown as GovernanceRequest
+    },
+    async update(next: GovernanceRequest) {
+      const { id, tenantId, state, revision, progress, updatedAt } = toRow(next)
+      return dialect.affectedRows(await session.update(table).set({ state, revision, progress, updatedAt }).where(and(eq(t.id!, id), eq(t.tenantId!, tenantId), eq(t.revision!, (revision as number) - 1)))) === 1
+    },
+  })
+}
+
+export function drizzleSubjectKeyStore(db: unknown, table: unknown, dialect: GovernanceDialect): SubjectKeyStore {
+  const session = db as Session
+  const t = table as Table
+  const at = (tenantId: string, subjectType: string, subjectId: string) => and(eq(t.tenantId!, tenantId), eq(t.subjectType!, subjectType), eq(t.subjectId!, subjectId))
+  const get = async (tenantId: string, subjectType: string, subjectId: string): Promise<SubjectKeyRecord | undefined> => {
+    const row = (await session.select().from(table).where(at(tenantId, subjectType, subjectId)).limit(1))[0]
+    return row === undefined ? undefined : { tenantId, subjectType, subjectId, wrappedBy: (row.wrappedBy as string | null) ?? null, wrapped: (row.wrapped as string | null) ?? null }
+  }
+  return Object.freeze({
+    get,
+    async create(record: SubjectKeyRecord) {
+      try {
+        await session.insert(table).values({ ...record })
+        return record
+      } catch (error) {
+        const stored = await get(record.tenantId, record.subjectType, record.subjectId)
+        if (stored === undefined) throw error
+        return stored
+      }
+    },
+    async destroy(tenantId: string, subjectType: string, subjectId: string) {
+      const clear = () => session.update(table).set({ wrappedBy: null, wrapped: null }).where(at(tenantId, subjectType, subjectId))
+      if (dialect.affectedRows(await clear()) > 0) return
+      try {
+        await session.insert(table).values({ tenantId, subjectType, subjectId, wrappedBy: null, wrapped: null })
+      } catch (error) {
+        // A writer created the key between the two statements: clear it.
+        if (dialect.affectedRows(await clear()) === 0 && (await get(tenantId, subjectType, subjectId))?.wrapped !== null) throw error
+      }
+    },
+  })
+}
+
+/** The framework tables a scrub rewrites; leave one out when the application does not use it. */
+export interface GovernanceScrubTables {
+  readonly audit?: object
+  readonly outbox?: object
+  readonly idempotency?: object
+  readonly jobs?: object
+  readonly temporalHeads?: object
+  readonly temporalRevisions?: object
+  readonly temporalSnapshots?: object
+}
+
+/** Ids per statement, so one statement stays below D1's 100 bound values. */
+const CHUNK = 5
+const PAGE = 100
+
+const chunks = <T>(values: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(values.length / size) }, (_, index) => values.slice(index * size, (index + 1) * size))
+
+/** The JSON text of a term as a LIKE pattern, with `!` as the escape character. */
+const pattern = (term: string): string => `%${JSON.stringify(term).replace(/[!%_]/g, "!$&")}%`
+
+/**
+ * Removes a subject's values from the framework's own tables: audit values (through erasure receipts, so the chain still
+ * verifies), outbox, idempotency and job payloads, and temporal history. It checks no hold: the caller holds the shield.
+ */
+export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTables, dialect: GovernanceDialect, options: { readonly auditKeyring?: AuditKeyring } = {}): FrameworkDataScrubber {
+  const session = db as Session
+  const contains = (column: AnyColumn, terms: readonly string[]): SQL[] => terms.map((term) => sql`${dialect.asText(column)} LIKE ${pattern(term)} ESCAPE '!'`)
+  const emptied = (column: AnyColumn): unknown => (column.dataType === "string" ? "{}" : {})
+
+  async function scrubChunk(request: FrameworkScrubRequest, resources: FrameworkScrubRequest["resources"], terms: readonly string[], counts: Record<string, number>): Promise<void> {
+    const count = (name: string, changed: number) => { if (changed > 0) counts[name] = (counts[name] ?? 0) + changed }
+    const scope = encodeExecutionScopeId({ kind: "tenant", tenantId: request.tenantId })
+    const named = (type: AnyColumn, id: AnyColumn): SQL[] => resources.map((resource) => and(eq(type, resource.type), eq(id, resource.id))!)
+
+    for (const [name, table] of [["temporalRevisions", tables.temporalRevisions], ["temporalSnapshots", tables.temporalSnapshots], ["temporalHeads", tables.temporalHeads]] as const) {
+      if (table === undefined || resources.length === 0) continue
+      const t = table as Table
+      count(name, dialect.affectedRows(await session.delete(table).where(and(eq(t.scopeId!, scope), or(...named(t.entityType!, t.entityId!))))))
+    }
+    if (tables.outbox !== undefined) {
+      const t = tables.outbox as Table
+      const match = [...named(t.aggregateType!, t.aggregateId!), ...contains(t.payload!, terms)]
+      const kept = sql`${dialect.asText(t.payload!)} <> '{}'`
+      if (match.length > 0) count("outbox", dialect.affectedRows(await session.update(tables.outbox).set({ payload: emptied(t.payload!) }).where(and(eq(t.tenantId!, request.tenantId), kept, or(...match)))))
+    }
+    if (tables.idempotency !== undefined && terms.length > 0) {
+      const t = tables.idempotency as Table
+      count("idempotency", dialect.affectedRows(await session.update(tables.idempotency).set({ result: emptied(t.result!) }).where(and(eq(t.scope!, scope), or(...contains(t.result!, terms))))))
+    }
+    if (tables.jobs !== undefined && terms.length > 0) {
+      const t = tables.jobs as Table
+      const holding = [t.payload!, t.resultPayload, t.metadata].filter((column): column is AnyColumn => column !== undefined)
+      const set: Row = { payload: emptied(t.payload!), ...(t.resultPayload ? { resultPayload: null } : {}), ...(t.metadata ? { metadata: null } : {}) }
+      count("jobs", dialect.affectedRows(await session.update(tables.jobs).set(set).where(and(eq(t.tenantId!, request.tenantId), or(...holding.flatMap((column) => contains(column, terms)))))))
+    }
+    if (tables.audit !== undefined) count("audit", await scrubAudit(request.tenantId, resources, terms))
+  }
+
+  async function scrubAudit(tenantId: string, resources: FrameworkScrubRequest["resources"], terms: readonly string[]): Promise<number> {
+    const t = tables.audit as Table
+    const match = [
+      ...resources.map((resource) => and(eq(t.resourceType!, resource.type), eq(t.resourceId!, resource.id))!),
+      ...(terms.length > 0 ? [inArray(t.actorId!, [...terms]), ...[t.oldValue!, t.newValue!, t.metadata!].flatMap((column) => contains(column, terms))] : []),
+    ]
+    if (match.length === 0) return 0
+    const ids = new Set(resources.map((resource) => resource.id))
+    let changed = 0
+    for (;;) {
+      const rows = await session.select().from(tables.audit).where(and(eq(t.tenantId!, tenantId), or(...match))).limit(PAGE)
+      let progressed = 0
+      for (const row of rows) {
+        const present = (field: string) => row[field] !== null && row[field] !== undefined && row[field] !== AUDIT_ERASED_TEXT
+        const fields: AuditErasableField[] = (["oldValue", "newValue", "metadata"] as const).filter(present)
+        if (present("reason")) fields.push("reason")
+        if (present("resourceId") && (ids.has(String(row.resourceId)) || terms.includes(String(row.resourceId)))) fields.push("resourceId")
+        if (present("actorId") && terms.includes(String(row.actorId))) fields.push("actorId")
+        if (fields.length === 0) continue
+        const set: Row = Object.fromEntries(fields.map((field) => [field, field === "oldValue" || field === "newValue" || field === "metadata" ? null : AUDIT_ERASED_TEXT]))
+        if (row.seal !== null && row.seal !== undefined) {
+          if (options.auditKeyring === undefined) throw new ConfigurationError("Erasing sealed audit records needs the audit keyring. Fix: pass auditKeyring to the framework scrubber.")
+          const before = row.erased ? (JSON.parse(String(row.erased)) as { fields: AuditErasableField[] }).fields : []
+          const erased = [...new Set([...before, ...fields])]
+          const digests = JSON.parse(typeof row.fieldDigests === "string" ? row.fieldDigests : JSON.stringify(row.fieldDigests)) as Record<string, { d: string; s?: string }>
+          for (const field of erased) delete digests[field]?.s
+          set.fieldDigests = JSON.stringify(digests)
+          set.erased = await sealAuditErasure(options.auditKeyring, { id: String(row.id), fields: erased, at: Date.now() })
+        }
+        progressed += dialect.affectedRows(await session.update(tables.audit).set(set).where(and(eq(t.tenantId!, tenantId), eq(t.id!, row.id))))
+      }
+      changed += progressed
+      if (rows.length < PAGE || progressed === 0) return changed
+    }
+  }
+
+  return Object.freeze({
+    async scrub(request: FrameworkScrubRequest) {
+      const counts: Record<string, number> = {}
+      const size = Math.max(Math.ceil(request.resources.length / CHUNK), Math.ceil(request.terms.length / CHUNK))
+      const resources = chunks(request.resources, CHUNK)
+      const terms = chunks(request.terms, CHUNK)
+      for (let index = 0; index < size; index += 1) await scrubChunk(request, resources[index] ?? [], terms[index] ?? [], counts)
+      return counts
+    },
+  })
+}

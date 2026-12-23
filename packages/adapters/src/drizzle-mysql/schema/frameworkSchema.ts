@@ -33,6 +33,8 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   schedules: "schedules",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "governance_holds",
+  governanceRequests: "governance_requests",
+  governanceSubjectKeys: "governance_subject_keys",
   governanceGate: "governance_gate",
 })
 
@@ -404,7 +406,30 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion, governanceHolds, governanceGate }
+  const governanceRequests = table(names.governanceRequests, {
+    id: id("id", 64).notNull(),
+    tenantId: id("tenant_id", 255).notNull(),
+    kind: varchar("kind", { length: 16 }).notNull(),
+    subjectType: id("subject_type", 255).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    state: varchar("state", { length: 16 }).notNull(),
+    revision: int("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: varchar("requested_by", { length: 255 }).notNull(),
+    progress: mediumtext("progress").notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    expiresAt: ms("expires_at"),
+  }, (t) => [primaryKey({ columns: [t.id] })])
+  const governanceSubjectKeys = table(names.governanceSubjectKeys, {
+    tenantId: id("tenant_id", 255).notNull(),
+    subjectType: id("subject_type", 191).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    wrappedBy: varchar("wrapped_by", { length: 255 }),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -431,3 +456,5 @@ export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.sched
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion
 export const xonavaGovernanceHolds: MySqlFrameworkSchema["governanceHolds"] = defaults.governanceHolds
 export const xonavaGovernanceGate: MySqlFrameworkSchema["governanceGate"] = defaults.governanceGate
+export const xonavaGovernanceRequests: MySqlFrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: MySqlFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

@@ -2,11 +2,12 @@ import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe } from "vitest"
 import {
-  createDrizzleD1AuditRetention, createDrizzleD1IdempotencyStore, createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleD1LegalHoldStore, createDrizzleD1OutboxTableRetention,
+  createDrizzleD1AuditRetention, createDrizzleD1IdempotencyStore, createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleD1LegalHoldStore, createDrizzleD1GovernanceRequestStore, createDrizzleD1SubjectKeyStore, createDrizzleD1OutboxTableRetention,
   D1AtomicRecordBackend, DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
+import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const tables = createD1FrameworkSchema()
@@ -44,4 +45,8 @@ describe("D1 legal holds", () => {
   }, 120_000)
   afterAll(async () => { await fixture.close(); await fixture.cleanup() })
   registerGovernancePruneTests(() => harness)
+  describe("store contract", () => {
+    beforeAll(async () => { await harness.reset() })
+    registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleD1GovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleD1SubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
+  })
 })

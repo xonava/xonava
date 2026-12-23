@@ -3,12 +3,13 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe } from "vitest"
 import {
-  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlOutboxTableRetention,
+  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
   DrizzleMySqlJobProgressStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
+import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const DATABASE = uniqueMySqlDatabase("governance")
@@ -50,4 +51,8 @@ describe("MySQL legal holds", () => {
   }, 120_000)
   afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
   registerGovernancePruneTests(() => harness)
+  describe("store contract", () => {
+    beforeAll(async () => { await harness.reset() })
+    registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleMySqlGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
+  })
 })

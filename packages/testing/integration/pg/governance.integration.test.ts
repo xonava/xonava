@@ -3,12 +3,13 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import {
-  createDrizzleJobStore, createDrizzlePgAuditRetention, createDrizzlePgIdempotencyStore, createDrizzlePgLegalHoldStore, createDrizzlePgOutboxTableRetention,
+  createDrizzleJobStore, createDrizzlePgAuditRetention, createDrizzlePgIdempotencyStore, createDrizzlePgLegalHoldStore, createDrizzlePgGovernanceRequestStore, createDrizzlePgSubjectKeyStore, createDrizzlePgOutboxTableRetention,
   createPgSession, DrizzlePgJobProgressStore, DrizzlePgSequenceStore, DrizzlePgTemporalHistoryStore, DrizzlePgWorkflowStore, PgAtomicRecordBackend, type DrizzleJobStore,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
+import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const SCHEMA = "df_governance"
@@ -49,4 +50,8 @@ describe("PostgreSQL legal holds", () => {
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   registerGovernancePruneTests(() => harness)
+  describe("store contract", () => {
+    beforeAll(async () => { await harness.reset() })
+    registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzlePgGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzlePgSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
+  })
 })

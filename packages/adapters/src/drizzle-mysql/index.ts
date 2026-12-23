@@ -25,3 +25,5 @@ export { mysqlCursorSortIndexSql, type CursorSortIndexEntity, type CursorSortInd
 export * from "./fullTextSearch"
 export * from "./drizzleAuditChain"
 export * from "./drizzleLegalHoldStore"
+export { createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlGovernanceScrubber } from "./drizzleGovernanceStores"
+export type { GovernanceScrubTables } from "../drizzle-shared/governanceStores"

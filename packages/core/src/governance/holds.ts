@@ -40,6 +40,12 @@ export interface LegalHoldStore {
   release(release: LegalHoldRelease): Promise<LegalHold | undefined>
   /** Every active hold of the tenant. A store that cannot answer must reject: nothing is deleted on a guess. */
   active(tenantId: string): Promise<readonly LegalHold[]>
+  /**
+   * Runs `work` with the tenant's active holds while no new hold can finish being placed, for writes that no delete guard covers
+   * (anonymizing updates). `work` must not read the holds table again. D1 has no interactive transactions: there a hold placed
+   * during `work` does not wait for it.
+   */
+  shield<T>(tenantId: string, work: (active: readonly LegalHold[]) => Promise<T>): Promise<T>
 }
 
 export class LegalHoldError extends ConflictError {

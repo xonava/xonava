@@ -37,6 +37,8 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   sequences: "sequences",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "governance_holds",
+  governanceRequests: "governance_requests",
+  governanceSubjectKeys: "governance_subject_keys",
 })
 
 export type PgFrameworkTableKey = keyof typeof PG_FRAMEWORK_TABLES
@@ -408,7 +410,30 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.governanceHolds}_scope_idx`).on(t.scopeId).where(sql.raw("released_at IS NULL")),
   ])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds }
+  const governanceRequests = table(names.governanceRequests, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    kind: text("kind").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    state: text("state").notNull(),
+    revision: integer("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    progress: text("progress").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    updatedAt: timestamptz("updated_at").notNull(),
+    expiresAt: timestamptz("expires_at"),
+  })
+  const governanceSubjectKeys = table(names.governanceSubjectKeys, {
+    tenantId: text("tenant_id").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    wrappedBy: text("wrapped_by"),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -435,3 +460,5 @@ export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = d
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion
 export const xonavaGovernanceHolds: PgFrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceRequests: PgFrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: PgFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

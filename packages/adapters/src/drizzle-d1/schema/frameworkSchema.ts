@@ -42,6 +42,8 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   sequences: "framework_sequences",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "framework_governance_holds",
+  governanceRequests: "framework_governance_requests",
+  governanceSubjectKeys: "framework_governance_subject_keys",
 })
 
 export type D1FrameworkTableKey = keyof typeof D1_FRAMEWORK_TABLES
@@ -417,7 +419,30 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds }
+  const governanceRequests = sqliteTable(names.governanceRequests, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    kind: text("kind").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    state: text("state").notNull(),
+    revision: number("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    progress: text("progress").notNull(),
+    createdAt: integer("created_at_ms", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at_ms", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  })
+  const governanceSubjectKeys = sqliteTable(names.governanceSubjectKeys, {
+    tenantId: text("tenant_id").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    wrappedBy: text("wrapped_by"),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -445,3 +470,5 @@ export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = d
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion
 export const xonavaGovernanceHolds: D1FrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceRequests: D1FrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: D1FrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

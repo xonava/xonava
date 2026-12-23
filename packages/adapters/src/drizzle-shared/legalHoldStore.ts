@@ -15,6 +15,8 @@ export interface LegalHoldDialect {
   /** Runs `work` so that no delete that started earlier is still running when it returns (see the spec). */
   exclusive(work: (session: HoldSession) => Promise<void>): Promise<void>
   affectedRows(result: unknown): number
+  /** Runs `work` in a transaction that keeps a hold placement waiting. Absent where there are no interactive transactions. */
+  shared?<T>(work: (session: HoldSession) => Promise<T>): Promise<T>
 }
 
 function toHold(row: Row): LegalHold {
@@ -32,7 +34,7 @@ function toHold(row: Row): LegalHold {
 export function createDrizzleLegalHoldStore(db: unknown, table: unknown, dialect: LegalHoldDialect): LegalHoldStore {
   const session = db as HoldSession
   const t = table as Record<string, AnyColumn>
-  const read = async (where: unknown): Promise<LegalHold[]> => (await session.select().from(table).where(where).orderBy(asc(t.id!)).limit(MAX_ACTIVE_HOLDS + 1) as Row[]).map(toHold)
+  const read = async (where: unknown, from: HoldSession = session): Promise<LegalHold[]> => (await from.select().from(table).where(where).orderBy(asc(t.id!)).limit(MAX_ACTIVE_HOLDS + 1) as Row[]).map(toHold)
   return Object.freeze({
     async place(hold: LegalHold) {
       const target = hold.target
@@ -52,6 +54,10 @@ export function createDrizzleLegalHoldStore(db: unknown, table: unknown, dialect
     },
     async active(tenantId: string) {
       return read(and(eq(t.tenantId!, tenantId), isNull(t.releasedAt!)))
+    },
+    async shield<T>(tenantId: string, work: (active: readonly LegalHold[]) => Promise<T>) {
+      const run = async (from: HoldSession) => work(await read(and(eq(t.tenantId!, tenantId), isNull(t.releasedAt!)), from))
+      return dialect.shared === undefined ? run(session) : dialect.shared(run)
     },
   })
 }
