@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzleScheduleStore } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
-import type { OutboxRecord } from "@xonava/core/persistence"
+import type { OutboxRecord } from "@xonava/core/events"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 import { authorityFor } from "../shared/executionAuthority.js"
 
