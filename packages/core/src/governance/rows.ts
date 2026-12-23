@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError } from "../domain"
+import { BusinessRuleError, ConflictError, NotFoundError, ValidationError } from "../domain"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { EntityDescriptor, PersistenceProvider } from "../persistence/provider"
 import type { EntityGovernance, PersonalFieldAction } from "./declaration"
@@ -94,6 +94,15 @@ async function anonymize(persistence: PersistenceProvider, holds: LegalHoldStore
   })
 }
 
+/** The database refused a delete because something references the row. The adapters report it in different shapes. */
+function isReferenced(error: unknown): boolean {
+  if (error instanceof ConflictError || error instanceof BusinessRuleError) return true
+  for (let current = error as { message?: unknown; code?: unknown; errno?: unknown; cause?: unknown } | undefined, depth = 0; current && depth < 5; current = current.cause as typeof current, depth += 1) {
+    if (current.code === "23503" || current.errno === 1451 || /foreign key/i.test(String(current.message))) return true
+  }
+  return false
+}
+
 /**
  * Deletes or anonymizes one row. A delete carries the hold guard in its own statement. A row the database refuses to delete
  * because something references it is anonymized instead.
@@ -107,10 +116,10 @@ export async function actOnRow(persistence: PersistenceProvider, holds: LegalHol
   } catch (error) {
     if (error instanceof LegalHoldError) return "held"
     if (error instanceof NotFoundError) return "unchanged"
-    if (!(error instanceof ConflictError) && !/foreign key/i.test(String((error as { message?: unknown }).message) + String((error as { cause?: { message?: unknown } }).cause?.message))) throw error
-    const outcome = await anonymize(persistence, holds, tenantId, governed, row)
-    // Nothing to anonymize means the row keeps what it had: the failure stands.
-    if (outcome === "unchanged") throw error
-    return outcome
+    if (!isReferenced(error)) throw error
+    // Nothing to anonymize with means the row would keep what it had: the failure stands. (A row an earlier run already
+    // anonymized reads as unchanged.)
+    if (!Object.values(governed.governance.personalFields ?? {}).some((rule) => rule === "null" || typeof rule === "object")) throw error
+    return anonymize(persistence, holds, tenantId, governed, row)
   }
 }
