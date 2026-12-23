@@ -11,6 +11,8 @@ import { isTenantScopedPersistenceProvider, supportsAtomicBatch, supportsTenantS
 import { auditCommand, cacheGenerationCommand, idempotencyCommitCommand, normalizeAtomicBatchCommand, outboxCommand, supportsSemanticAtomicBatch, type AtomicBatchCommand, type AtomicBatchCommandResult, type SemanticAtomicBatchProvider } from "../persistence/atomicBatchCommands"
 import { AuditActorMissingError, ConfigurationError } from "../domain"
 import { assertExecutionActive } from "./deadline"
+import { approvalAuditMetadata, isApprovalServiceDefinition, type ApplyGrant } from "./applyGrant"
+import { createApprovalGuardedPersistenceProvider, hasApplicationApprovalEntities, hasApprovalProtectedEntities, isApprovalProtectedEntity, refuseApprovalWrite } from "./approvalEntities"
 import { ioBindingOf } from "./ioGuard"
 import { applyAuthorizationPlanToResult, assertAtomicBatchPlanSupported, authorizeOperation, constrainSemanticCommands } from "./authorizationPlanEnforcement"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
@@ -48,6 +50,8 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
   onBusinessResult?: (result: TResult, operation: PostCommitContext) => Promise<void>
   /** Invoked by another operation: the request's route is bound to the root operation. */
   nested?: boolean
+  /** The consumed grant of an operation that declares `approval`. */
+  grant?: ApplyGrant
 }): Promise<TResult> {
   assertExecutionActive(args.operation.signal, args.operation.deadline, args.operation.services.clock)
   if (args.nested !== true) assertRequestBoundToOperation(args.operation, args.definition.key)
@@ -76,6 +80,9 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     // pure with respect to ordinary persistence; commands and outbox records
     // are still collected and committed by executeAtomicBatch below.
     const operation = args.operation
+    const grant = args.grant
+    const unguarded = grant !== undefined || isApprovalServiceDefinition(args.definition)
+    const guarded = (view: InternalOperationRunContext): InternalOperationRunContext => unguarded || !hasApprovalProtectedEntities() ? view : view.withPersistence(createApprovalGuardedPersistenceProvider(view.persistence))
   let postCommitOperation: InternalOperationRunContext | undefined
   try {
     if (args.definition.kind === "mutation" && (!args.definition.authorization || typeof args.definition.authorization.authorize !== "function")) {
@@ -90,7 +97,8 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: semantic && operation.requireMutationPlan })
     if (!semantic) assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
-    const input = await runBeforeHooks({ operation: createPreparationOperationContext(operation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
+    if (grant) await grant.precondition(createPreparationOperationContext(guarded(operation)))
+    const input = await runBeforeHooks({ operation: createPreparationOperationContext(guarded(operation)), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     if (args.definition.audit && args.definition.audit.required !== false && !operation.request?.identity.actor) throw new AuditActorMissingError(`Audit "${args.definition.audit.action}" refused: the request has no actor to attribute the entry to. Fix: authenticate the request, or set audit.required to false.`)
     const commands: TCommand[] = []
@@ -114,8 +122,15 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     commands.push(...prepared.commands)
     // Semantic commands are re-validated here (a hand-built or mutated value never reaches the provider) and then
     // constrained by the plan before anything else joins the batch.
+    const normalized = semantic ? commands.map((command) => normalizeAtomicBatchCommand(command)) : []
+    if (!unguarded) {
+      for (const command of normalized) if ((command.kind === "insert" || command.kind === "update" || command.kind === "delete") && isApprovalProtectedEntity(command.entity)) refuseApprovalWrite(command.entity.name)
+      // An opaque command cannot be inspected for the entity it writes.
+      if (!semantic && commands.length > 0 && hasApplicationApprovalEntities()) refuseApprovalWrite("an opaque batch command")
+    }
+    const guardCommands = grant?.guard ?? []
     const semanticCommands: AtomicBatchCommand[] = semantic
-      ? [...constrainSemanticCommands(commands.map((command) => normalizeAtomicBatchCommand(command)), authorizationPlan)]
+      ? [...constrainSemanticCommands([...guardCommands, ...normalized], authorizationPlan)]
       : []
     const items: AtomicBatchItem<TCommand>[] = semantic ? [] : commands.map((command) => ({ kind: "command", command }))
     // The atomic audit must be derivable from deterministic pre-commit command
@@ -126,13 +141,15 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       if (actor) {
         const limits = resolveAuditValueLimits(audit.valueLimits, `Operation ${args.definition.key}`)
         const sanitize = (value: unknown) => sanitizeAuditValue(value, { sanitizer: operation.auditSanitizer, classifications: audit.fieldClassification, limits })
+        const resourceId = audit.resolveResourceId({ input, result: prepared.result })
         const record = {
           id: operation.services.idGenerator(),
           occurredAt: operation.services.clock.now(),
           actor,
           action: audit.action,
           resourceType: audit.resourceType,
-          resourceId: audit.resolveResourceId({ input, result: prepared.result }),
+          resourceId,
+          ...approvalAuditMetadata(args.definition, grant, resourceId),
           tenantId: operation.request?.scope.kind === "tenant" ? operation.request.scope.tenantId : null,
           oldValue: audit.extractOldValue ? sanitize(audit.extractOldValue({ input }) ?? {}) as Record<string, unknown> : null,
           newValue: audit.extractNewValue
@@ -163,6 +180,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
         if (semantic) semanticCommands.push(markerCommand(args.definition.key, batchItem))
         else items.push(batchItem as AtomicBatchItem<TCommand>)
       }
+      if (semantic && marker.commands) semanticCommands.push(...await marker.commands(prepared.result))
     }
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     let commandResults: unknown[]
@@ -186,7 +204,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     }
     try {
       commandResults = semantic
-        ? validateSemanticBatchResults(semanticCommands, itemResults, commands.length)
+        ? validateSemanticBatchResults(semanticCommands, itemResults, guardCommands.length, commands.length)
         : validateBatchResults(args.definition.key, items, itemResults)
     } catch (error) {
       throw new OperationCommittedEffectError(`Operation ${args.definition.key} committed, but the persistence provider returned incomplete or malformed batch results.`, error, [error], { operationId: operation.operationId, ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}) })
@@ -291,7 +309,7 @@ function markerCommand(key: string, item: AtomicBatchItem<unknown>): AtomicBatch
   throw new ConfigurationError(`Semantic atomic-batch operation ${key} refused: it carries an opaque ${item.kind} commit marker that no authorization plan can constrain. Fix: stage it with the semantic command for ${item.kind}.`)
 }
 
-function validateSemanticBatchResults(commands: readonly AtomicBatchCommand[], results: unknown, preparedCount: number): unknown[] {
+function validateSemanticBatchResults(commands: readonly AtomicBatchCommand[], results: unknown, skipped: number, preparedCount: number): unknown[] {
   if (!Array.isArray(results) || results.length !== commands.length) {
     throw new Error(`Expected ${commands.length} results for ${commands.length} atomic batch commands.`)
   }
@@ -301,7 +319,7 @@ function validateSemanticBatchResults(commands: readonly AtomicBatchCommand[], r
       throw new Error(`Atomic batch result at index ${index} does not match the submitted ${command.kind} command.`)
     }
   }
-  return results.slice(0, preparedCount).map((result: AtomicBatchCommandResult) => result.result)
+  return results.slice(skipped, skipped + preparedCount).map((result: AtomicBatchCommandResult) => result.result)
 }
 
 function isAtomicBatchItemResult(value: unknown): value is AtomicBatchItemResult {

@@ -19,6 +19,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
   readonly deadline?: ExecutionDeadline
   readonly executionBudget?: ExecutionBudget
   readonly nestingDepth?: number
+  /** Internal: the approval service's permission to run one operation that declares `approval`; not issuable by applications. */
+  readonly applyGrant?: import("./applyGrant").ApplyGrant
   readonly auditSink?: import("../events/durability/audit").AuditSink
   readonly auditSanitizer?: (value: unknown) => unknown
   readonly enforceAbac?: import("../security/abac").AbacWriteEnforcer

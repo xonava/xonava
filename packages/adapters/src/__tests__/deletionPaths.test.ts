@@ -69,6 +69,10 @@ describe("every delete path is accounted for by legal holds", () => {
     for (const [file, [, how]] of Object.entries(PATHS)) if (how.startsWith("guarded")) expect(GUARD.test(readFileSync(`${SRC}${file}`, "utf8")), file).toBe(true)
   })
 
+  it("guards the approval prune, which deletes through the repositories", () => {
+    expect(readFileSync(`${SRC}drizzle-shared/holdGuard.ts`, "utf8")).toContain("entity.namespace !== APPROVAL_NAMESPACE")
+  })
+
   it("knows every retention prune the framework offers", () => {
     expect(Object.keys(core).filter((name) => name.endsWith("RetentionPrune")).sort()).toEqual([
       "assertionRetentionPrune", "auditRetentionPrune", "idempotencyRetentionPrune", "inboxRetentionPrune", "jobProgressRetentionPrune", "jobRetentionPrune",

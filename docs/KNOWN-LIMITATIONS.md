@@ -393,6 +393,8 @@ None at present.
 
 ## Jobs and schedules
 
+- Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).
+
 - **Tenant fairness (0.10, opt-in).** [Fair claims](spec/execution.md#tenant-fairness-normative-opt-in) share slots between tenants and do not compare `priority` or `run_at` across them. The ring position is kept in memory per store instance: a dispatcher restarted more often than it completes a turn of the ring can keep missing the tenants at its end. A claim that cannot fill its slots, an idle poll included, walks every tenant that has open jobs (about six D1 rows read per such tenant); use `idleBackoffMultiplier` where that matters. Jobs in retry backoff are read and passed over until they are due, so a tenant with very many of them costs each fair claim that reaches it. A plain (not fair) claim still reads scheduled jobs that sort before the due ones. A fair claim costs several statements per tenant served (at most four rounds), and on D1 each counts as a subrequest; keep `claimLimit` small where that matters. With `maxRunningPerTenant`, a claim on PostgreSQL or MySQL can skip a tenant another dispatcher is serving. Workflow claims have no fairness setting.
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
   (see [reservation and start](spec/execution.md#reservation-and-start-normative)). A claimed job that waits behind a slow
@@ -564,6 +566,23 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
 - **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+
+## Approvals (0.11)
+
+- `approval: "required"` and the apply grant cover writes made through operations. SQL an administrator runs, and a provider
+  the application holds outside an operation, are not covered. The list of protected entities is per process and keyed by
+  `namespace:name`.
+- While a proposal is applied, only the held operation itself may write protected entities: an operation it invokes may not.
+- Encrypted fields in a held input are recognised by name from the entities listed in `approval.writes`, and secrets by
+  credential-like key names. An input that hides either under another name is stored in clear unless the service has
+  `fieldEncryption`.
+- `get` returns the held input to whoever `authorize` lets read, without field masking.
+- On PostgreSQL the apply is serializable: a concurrent direct change to the target that the business write does not touch
+  may be ordered after the apply instead of refusing it. On MySQL such a change waits for the apply.
+- Applying over HTTP does not invalidate CRUD cache tags of the written entity; a cached route needs its own invalidation.
+- Proposals need a tenant request.
+- When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
+- Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
 
 ## Secrets providers (0.10)
 

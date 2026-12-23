@@ -4,7 +4,7 @@
  */
 import { expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
-import { createLegalHolds, type LegalHoldStore } from "@xonava/core/governance"
+import { createLegalHolds, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
 
 export type Tables = Record<string, object>
 export interface PruneStores {
@@ -18,6 +18,7 @@ export interface PruneStores {
   temporal(): Promise<number>
   sequence(): Promise<number>
   inbox(): Promise<number>
+  approvals(): Promise<number>
 }
 export interface GovernancePruneHarness {
   readonly dialect: "pg" | "mysql" | "d1"
@@ -27,6 +28,7 @@ export interface GovernancePruneHarness {
   readonly holds: LegalHoldStore
   readonly prunes: PruneStores
   reset(): Promise<void>
+  scrubber: FrameworkDataScrubber
 }
 
 interface Db {
@@ -36,6 +38,11 @@ interface Db {
 
 export const DAY = 86_400_000
 const OLD = new Date(Date.now() - 30 * DAY)
+
+const proposal = (id: string, status: string) => ({
+  id, tenantId: "t1", operationKey: "order.cancel", definitionVersion: 1, status, revision: 1, payload: "{\"note\":\"marker\"}", inputDigest: "d1", proposerId: "c1", proposerAuthority: "{}",
+  resourceType: "order", resourceId: "o1", resourceVersion: "1", requiredApprovals: 1, createdAtMs: 1, expiresAtMs: 2, closedAtMs: status === "rejected" || status === "applied" ? 2 : null,
+})
 
 export function registerGovernancePruneTests(harness: () => GovernancePruneHarness): void {
   const scopeId = (tenantId: string) => encodeExecutionScopeId({ kind: "tenant", tenantId })
@@ -64,13 +71,14 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
       { name: "workflowInstances", table: "workflows", tied: true, seed: [["workflows", workflow]] },
       { name: "temporal", table: "temporalRevisions", tied: true, seed: [["temporalRevisions", { ...history, kind: "created", state: json({ total: 1 }) }], ["temporalSnapshots", { ...history, state: json({ total: 1 }) }]] },
       { name: "sequence", table: "sequences", tied: true, seed: [["sequences", { scopeId: scopeId("t1"), name: "invoice", period: "2000", value: 1 }]] },
+      { name: "approvals", table: "approvals", tied: true, seed: [["approvals", proposal("a1", "rejected")]] },
       { name: "inbox", table: mysql ? "atomicRecords" : "inboxRecords", tied: false, seed: [[mysql ? "atomicRecords" : "inboxRecords", { recordKey: "r1", record: json({ state: "processed", processedAt: OLD.toISOString() }) }]] },
     ]
   }
 
   const count = async (table: string): Promise<number> => (await (harness().db as Db).select().from(harness().tables[table]!)).length
 
-  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox"] as const)("a hold stops the %s prune until it is released", async (name) => {
+  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals"] as const)("a hold stops the %s prune until it is released", async (name) => {
     const { db, tables, holds: store, prunes } = harness()
     const found = cases().find((entry) => entry.name === name)!
     await harness().reset()
@@ -89,5 +97,17 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     await holds.release({ tenantId: "t2", id: other.id, reason: "closed", actorId: "u1" })
     if (!found.tied) expect(await prunes[name]()).toBe(1)
     expect(await count(found.table)).toBe(0)
+  })
+
+  it("erasure closes an open proposal of the subject and removes its input and reasons, so it is never applied", async () => {
+    const { db, tables, scrubber } = harness()
+    await harness().reset()
+    await (db as Db).insert(tables.approvals!).values(proposal("open", "approved"))
+    await (db as Db).insert(tables.approvalDecisions!).values({ id: "d1", tenantId: "t1", approvalId: "open", approverId: "boss", approver: "{}", decision: "approve", inputDigest: "d1", reason: "marker", decidedAtMs: 1 })
+    expect(await scrubber.scrub({ tenantId: "t2", resources: [{ type: "order", id: "o1" }], terms: ["o1"] })).toEqual({})
+    await scrubber.scrub({ tenantId: "t1", resources: [{ type: "order", id: "o1" }], terms: ["o1"] })
+    const rows = [...await (db as Db).select().from(tables.approvals!), ...await (db as Db).select().from(tables.approvalDecisions!)]
+    expect(JSON.stringify(rows)).not.toContain("marker")
+    expect(rows[0]).toMatchObject({ status: "rejected", revision: 2, payload: "{}" })
   })
 }

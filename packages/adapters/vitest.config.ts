@@ -20,6 +20,7 @@ export default defineConfig({
       "@xonava/core/operation": path.resolve(import.meta.dirname, "../core/src/operation"),
       "@xonava/core/persistence": path.resolve(import.meta.dirname, "../core/src/persistence"),
       "@xonava/core/query": path.resolve(import.meta.dirname, "../core/src/query"),
+      "@xonava/core/approval": path.resolve(import.meta.dirname, "../core/src/approval"),
       "@xonava/core/cache": path.resolve(import.meta.dirname, "../core/src/cache"),
       "@xonava/core/rate-limit": path.resolve(import.meta.dirname, "../core/src/rate-limit"),
       "@xonava/core/resilience": path.resolve(import.meta.dirname, "../core/src/resilience"),

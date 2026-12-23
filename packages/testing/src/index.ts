@@ -44,4 +44,7 @@ export type {
 } from "./contracts/shared-conformance"
 export { runSecretProviderConformanceTests } from "./contracts/secret-provider"
 export type { SecretProviderHarness } from "./contracts/secret-provider"
+export { runApprovalContractTests, APPROVAL_CONTRACT_ORDER } from "./contracts/approvals"
+export type { ApprovalContractHarness, ApprovalContractOptions, ApprovalContractOrder } from "./contracts/approvals"
+export { createInMemoryApprovalProvider } from "./in-memory-approvals"
 export * from "./governance"

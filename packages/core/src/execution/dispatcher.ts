@@ -18,7 +18,7 @@ import type {
 import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { abortableSleep } from "./abortableSleep"
-import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "./release"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled, JobCapacityError } from "./release"
 import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
@@ -316,7 +316,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
       const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
         endSpanError(runSpan, error)
         log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
-        return releaseAfterSetupFailure({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`)
+        return handBack({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`, "Job released: setup failed")
       })
       if (outcome.kind === "succeeded" || outcome.kind === "released") endSpanOk(runSpan)
       else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
@@ -407,12 +407,13 @@ function handBackTime(clock: DispatcherClock, leaseDurationMs: number): Date {
 }
 
 /**
- * Hands a claimed job back after setup failed before its handler ran, without consuming an attempt, so it does not sit
+ * Hands a claimed job back after setup failed before its handler ran, or its handler had no capacity to start
+ * (JobCapacityError), without consuming an attempt, so it does not sit
  * claimed until its lease lapses. Retried no sooner than one lease duration later: a persistent setup fault must not
  * spin on every tick. Never throws: the configured clock may be the thing that failed, and the other claimed jobs of the
  * batch still need to run. Without a release primitive, or when it fails, the lease simply lapses (lease_lost).
  */
-async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }, error: string): Promise<JobOutcome> {
+async function handBack(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }, error: string, notice: string): Promise<JobOutcome> {
   const { job, store, workerId, leaseDurationMs, log, clock } = args
   if (!job.fence || typeof store.release !== "function") return { kind: "lease_lost", error }
   try {
@@ -424,7 +425,7 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
     }
     const released = await store.release({ jobId: job.id, fence: job.fence, nextAttemptAt, reason: boundJobErrorMessage(error) })
     if (released.applied) {
-      log.warn("Job released: setup failed", { jobId: job.id, jobType: job.jobType, error })
+      log.warn(notice, { jobId: job.id, jobType: job.jobType, error })
       return { kind: "retried", error }
     }
   } catch (releaseError) {
@@ -785,6 +786,10 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     if (leaseLost) {
       if (executionPromise !== undefined) await waitForExecutionSettlement(executionPromise, cancellationGraceMs, clock)
       return { kind: "lease_lost", error: "Job lease was lost" }
+    }
+    if (!timedOut && error instanceof JobCapacityError) {
+      await stopHeartbeat()
+      return await handBack({ ...args, job }, errorMessage(error), "Job released: no capacity")
     }
     const message = timedOut ? `Job ${job.id} timed out after ${timeoutMs}ms` : errorMessage(error)
     return await handleJobError({ job, store, def, retryPolicy, fence, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })

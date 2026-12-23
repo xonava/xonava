@@ -3,13 +3,14 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import {
-  createDrizzleJobStore, createDrizzlePgAuditRetention, createDrizzlePgIdempotencyStore, createDrizzlePgLegalHoldStore, createDrizzlePgGovernanceRequestStore, createDrizzlePgSubjectKeyStore, createDrizzlePgOutboxTableRetention,
+  createDrizzleJobStore, createDrizzlePgAuditRetention, createDrizzlePgIdempotencyStore, createDrizzlePgLegalHoldStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry, createDrizzlePgGovernanceScrubber, registerPgApprovalEntities, createDrizzlePgGovernanceRequestStore, createDrizzlePgSubjectKeyStore, createDrizzlePgOutboxTableRetention,
   createPgSession, DrizzlePgJobProgressStore, DrizzlePgSequenceStore, DrizzlePgTemporalHistoryStore, DrizzlePgWorkflowStore, PgAtomicRecordBackend, type DrizzleJobStore,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
 import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
+import { approvalRetentionPrune } from "@xonava/core/approval"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const SCHEMA = "df_governance"
@@ -31,10 +32,16 @@ describe("PostgreSQL legal holds", () => {
     const audit = createDrizzlePgAuditRetention(session, tables.auditRecords)
     const outbox = createDrizzlePgOutboxTableRetention(db as never, tables.outboxEvents, { delivery: { get: async () => ({ state: "published" }) as never } })
     const inbox = new PgAtomicRecordBackend<string, never>({ pool, table: `${SCHEMA}.inbox_records`, encodeKey: (key) => key })
+    const registry = new DrizzleEntityRegistry()
+    registerPgApprovalEntities(registry as never, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions })
+    const persistence = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never })
+    const holdStore = createDrizzlePgLegalHoldStore(db as never, tables.governanceHolds)
     harness = {
+      scrubber: createDrizzlePgGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions }),
       dialect: "pg", db, tables: tables as unknown as Tables, holds: createDrizzlePgLegalHoldStore(db, tables.governanceHolds),
-      reset: async () => { await pool.query(`TRUNCATE ${["jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "inbox_records", "governance_holds"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
+      reset: async () => { await pool.query(`TRUNCATE ${["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "inbox_records", "governance_holds"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
       prunes: {
+        approvals: async () => (await approvalRetentionPrune(persistence, { olderThanMs: DAY, holds: holdStore }).run(10)).deleted,
         jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,
         jobProgress: async () => (await progress.prune()).deleted,
         idempotency: async () => (await idempotency.prune({ retention: { completedTtlMs: DAY, abandonedTtlMs: DAY } })).deleted,

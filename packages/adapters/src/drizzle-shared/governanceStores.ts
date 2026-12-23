@@ -81,6 +81,8 @@ export interface GovernanceScrubTables {
   readonly temporalHeads?: object
   readonly temporalRevisions?: object
   readonly temporalSnapshots?: object
+  readonly approvals?: object
+  readonly approvalDecisions?: object
 }
 
 /** Ids per statement, so one statement stays below D1's 100 bound values. */
@@ -127,7 +129,49 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       const set: Row = { payload: emptied(t.payload!), ...(t.resultPayload ? { resultPayload: null } : {}), ...(t.metadata ? { metadata: null } : {}) }
       count("jobs", dialect.affectedRows(await session.update(tables.jobs).set(set).where(and(eq(t.tenantId!, request.tenantId), or(...holding.flatMap((column) => contains(column, terms)))))))
     }
+    if (tables.approvals !== undefined) await scrubApprovals(request.tenantId, resources, terms, count)
     if (tables.audit !== undefined) count("audit", await scrubAudit(request.tenantId, resources, terms))
+  }
+
+  /**
+   * A proposal is the subject's when it targets one of their resources, they proposed it, or its input holds a term (sealed
+   * input cannot be searched). An open one is closed as rejected, so it is never applied; the input, its digest and the
+   * decision reasons are removed. The writes are conditional on the revision, so an apply running at the same time wins or loses whole.
+   */
+  async function scrubApprovals(tenantId: string, resources: FrameworkScrubRequest["resources"], terms: readonly string[], count: (name: string, changed: number) => void): Promise<void> {
+    const t = tables.approvals as Table
+    const d = tables.approvalDecisions as Table | undefined
+    const match = [
+      ...resources.map((resource) => and(eq(t.resourceType!, resource.type), eq(t.resourceId!, resource.id))!),
+      ...(terms.length > 0 ? [inArray(t.proposerId!, [...terms]), ...contains(t.payload!, terms)] : []),
+    ]
+    if (match.length > 0) {
+      for (;;) {
+        // A scrubbed row no longer matches, so the page is read again until nothing is left.
+        const rows = await session.select().from(tables.approvals).where(and(eq(t.tenantId!, tenantId), sql`${t.inputDigest!} <> ${AUDIT_ERASED_TEXT}`, or(...match))).limit(PAGE)
+        let progressed = 0
+        for (const row of rows) {
+          const open = row.status === "pending" || row.status === "approved"
+          const set: Row = {
+            payload: "{}", inputDigest: AUDIT_ERASED_TEXT, revision: Number(row.revision) + 1,
+            ...(open ? { status: "rejected", closedAtMs: Date.now() } : {}),
+            ...(terms.includes(String(row.proposerId)) ? { proposerId: AUDIT_ERASED_TEXT, proposerAuthority: "{}" } : {}),
+          }
+          const changed = dialect.affectedRows(await session.update(tables.approvals).set(set).where(and(eq(t.tenantId!, tenantId), eq(t.id!, row.id), eq(t.revision!, row.revision))))
+          if (changed > 0 && d !== undefined) count("approvalDecisions", dialect.affectedRows(await session.update(tables.approvalDecisions).set({ reason: null, inputDigest: AUDIT_ERASED_TEXT }).where(and(eq(d.tenantId!, tenantId), eq(d.approvalId!, row.id)))))
+          progressed += changed
+        }
+        count("approvals", progressed)
+        if (rows.length === 0 || progressed === 0) break
+      }
+    }
+    if (d !== undefined && terms.length > 0) {
+      // Decisions the subject took on other proposals: their identity and reason go, the decision stays counted.
+      const own = await session.select().from(tables.approvalDecisions).where(and(eq(d.tenantId!, tenantId), inArray(d.approverId!, [...terms]))).limit(PAGE)
+      for (const row of own) {
+        count("approvalDecisions", dialect.affectedRows(await session.update(tables.approvalDecisions).set({ approverId: `${AUDIT_ERASED_TEXT}:${String(row.id)}`, approver: "{}", reason: null }).where(and(eq(d.tenantId!, tenantId), eq(d.id!, row.id)))))
+      }
+    }
   }
 
   async function scrubAudit(tenantId: string, resources: FrameworkScrubRequest["resources"], terms: readonly string[]): Promise<number> {

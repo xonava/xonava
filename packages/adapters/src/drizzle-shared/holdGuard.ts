@@ -2,6 +2,7 @@
  * The legal-hold condition every delete statement of the framework carries, so that it is decided by the same statement that
  * deletes. See docs/spec/data-governance.md for how each database orders a hold against a delete already running.
  */
+import { APPROVAL_NAMESPACE } from "@xonava/core/approval"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { governanceEntityKey, LegalHoldError, type EntityGovernance } from "@xonava/core/governance"
@@ -68,12 +69,17 @@ export function governedDelete(args: {
   readonly asText: (column: AnyColumn) => SQL<unknown>
 }): GovernedDelete | undefined {
   const { entity, columns, tables } = args
-  if (entity.governance === undefined) return undefined
   const name = governanceEntityKey(entity)
   const column = (field: string): AnyColumn => {
     const found = columns[field]
     if (found === undefined) throw new LegalHoldError(name)
     return found
+  }
+  if (entity.governance === undefined) {
+    // Approval proposals are framework rows: any hold of their tenant keeps them.
+    if (entity.namespace !== APPROVAL_NAMESPACE || entity.tenantField === undefined) return undefined
+    const tenant = column(entity.tenantField)
+    return Object.freeze({ allowed: tenantNotHeld(tables, tenant), held: sql`NOT ${tenantNotHeld(tables, tenant, false)}`, refusal: () => new LegalHoldError(name) })
   }
   const key = args.asText(column(entity.primaryKey ?? "id"))
   const subject = entity.governance.subject

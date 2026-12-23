@@ -3,13 +3,14 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe } from "vitest"
 import {
-  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
+  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, registerMySqlApprovalEntities, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
   DrizzleMySqlJobProgressStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
 import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
+import { approvalRetentionPrune } from "@xonava/core/approval"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const DATABASE = uniqueMySqlDatabase("governance")
@@ -32,10 +33,16 @@ describe("MySQL legal holds", () => {
     const audit = createDrizzleMySqlAuditRetention(db as never, tables.audit)
     const outbox = createDrizzleMySqlOutboxTableRetention(db as never, tables.outbox, { delivery: { get: async () => ({ state: "published" }) as never } })
     const inbox = new MySqlAtomicRecordBackend<string, never>(pool, "atomic_records", (key) => key)
+    const registry = new DrizzleMySqlEntityRegistry()
+    registerMySqlApprovalEntities(registry as never, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions })
+    const persistence = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never })
+    const holdStore = createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds)
     harness = {
+      scrubber: createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions }),
       dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
-      reset: async () => { for (const name of ["jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds"]) await pool.query(`DELETE FROM \`${name}\``) },
+      reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds"]) await pool.query(`DELETE FROM \`${name}\``) },
       prunes: {
+        approvals: async () => (await approvalRetentionPrune(persistence, { olderThanMs: DAY, holds: holdStore }).run(10)).deleted,
         jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,
         jobProgress: async () => (await progress.prune()).deleted,
         idempotency: async () => (await idempotency.prune({ retention: { completedTtlMs: DAY, abandonedTtlMs: DAY } })).deleted,

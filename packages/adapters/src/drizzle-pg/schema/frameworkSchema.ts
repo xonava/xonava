@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0021_data_governance"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0021_data_governance"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -35,6 +35,8 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "governance_holds",
   governanceRequests: "governance_requests",
@@ -386,6 +388,50 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const approvals = table(names.approvals, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    operationKey: text("operation_key").notNull(),
+    definitionVersion: integer("definition_version").notNull(),
+    status: text("status").notNull(),
+    revision: integer("revision").notNull(),
+    payload: text("payload").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    proposerId: text("proposer_id").notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: integer("required_approvals").notNull(),
+    createdAtMs: bigintNumber("created_at_ms").notNull(),
+    expiresAtMs: bigintNumber("expires_at_ms").notNull(),
+    closedAtMs: bigintNumber("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = table(names.approvalDecisions, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    approvalId: text("approval_id").notNull(),
+    approverId: text("approver_id").notNull(),
+    approver: text("approver").notNull(),
+    decision: text("decision").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    reason: text("reason"),
+    decidedAtMs: bigintNumber("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fkey`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
@@ -433,7 +479,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -458,6 +504,8 @@ export const xonavaTemporalHeads: PgFrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: PgFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaApprovals: PgFrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: PgFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion
 export const xonavaGovernanceHolds: PgFrameworkSchema["governanceHolds"] = defaults.governanceHolds
 export const xonavaGovernanceRequests: PgFrameworkSchema["governanceRequests"] = defaults.governanceRequests
