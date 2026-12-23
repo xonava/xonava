@@ -1,0 +1,7 @@
+export { createApprovalService, type ApprovalMethod, DEFAULT_APPROVAL_PAYLOAD_BYTES } from "./service"
+export type { ApplyInput, ApplyOutcome, ApprovalAction, ApprovalAuthorizationArgs, ApprovalDecisionView, ApprovalDetail, ApprovalIdInput, ApprovalService, ApprovalServiceOptions, ApprovalView, DecideInput, ListApprovalsInput, ProposeInput, ResolveApprovalIdentityArgs, ResolvedApprovalIdentity } from "./service"
+export { APPROVAL_DECISION_ENTITY, APPROVAL_ENTITY, APPROVAL_NAMESPACE, APPROVAL_STATUSES, APPROVAL_WRITABLE_FIELDS } from "./records"
+export type { ApprovalDecisionRecord, ApprovalRecord, ApprovalStatus } from "./records"
+export { MAX_REQUIRED_APPROVALS } from "../operation/approvalDefinition"
+export type { ApprovalTarget, ApprovalTargetVersion, OperationApprovalConfig, SeparationOfDutiesArgs } from "../operation/approvalDefinition"
+export { approvalRetentionPrune } from "./prune"

@@ -17,6 +17,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/approval` | Approvals: `createApprovalService`, `approvalRetentionPrune` and the two stored entities ([approvals guide](../guides/approvals.md)) |
 | `@xonava/core/encryption` | Field encryption: `createFieldEncryption`, `createSecretFieldKeys`, `reencryptFields`, `createEncryptedTemporalHistoryStore`, the declaration checks an adapter applies ([field encryption guide](../guides/field-encryption.md)) |
 | `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy; `abortSignalError` (the framework error for an aborted signal) |
 | `@xonava/core/rules` | Deterministic, versioned and effective-dated business-rule evaluation |
@@ -69,6 +70,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose |
 |---|---|
 | `@xonava/testing` | All suite runners, including `runJobStoreReserveStartContractTests` for a `JobStore` that reserves on claim and counts the attempt at `start` |
+| `@xonava/testing/contracts/approvals` | `runApprovalContractTests` and `APPROVAL_CONTRACT_ORDER`: the behaviour every provider must give the approval service |
 | `@xonava/testing/repositories` | Repository contract suite |
 | `@xonava/testing/predicates` | Predicate contract suite |
 | `@xonava/testing/abac` | ABAC invariant suite |
