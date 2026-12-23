@@ -74,8 +74,9 @@ describe("d1 schedule store claim row decoding", () => {
     expect(readback.kind).toBe("select")
     expect(readback.limit).toBe(1)
     const token = claimTokensOf(f.ops[1]!.set as Record<string, unknown>, "sqlite").get("s1")
-    expect(norm(readback.where!.sql)).toContain('(("platform_schedules"."id" = ? and "platform_schedules"."claim_token" = ?) and "platform_schedules"."lease_owner" = ? and "platform_schedules"."last_status" = ? and "platform_schedules"."lease_expires_at" >')
-    expect(readback.where!.params).toEqual(["s1", token, "w", "running"])
+    expect(norm(readback.where!.sql)).toContain('("platform_schedules"."id" IN (SELECT key FROM json_each(?)) and "platform_schedules"."claim_token" = (SELECT value FROM json_each(?) WHERE key = "platform_schedules"."id") and "platform_schedules"."lease_owner" = ? and "platform_schedules"."last_status" = ? and "platform_schedules"."lease_expires_at" >')
+    const claimed = JSON.stringify({ s1: token })
+    expect(readback.where!.params).toEqual([claimed, claimed, "w", "running"])
   })
 
   it("resolves timezones only for tenant claims and falls back to the platform timezone", async () => {

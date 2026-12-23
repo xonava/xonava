@@ -458,8 +458,8 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
   it("validates the audit field classification", () => {
     const audit = (fieldClassification: unknown) => make({ audit: { resource: "person", fieldClassification } })
     expect(failure(audit({ ghost: "mask" }))).toBe(ent(`references unknown audit classification field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
-    expect(failure(audit({ name: "hide" }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.`))
-    expect(failure(audit({ name: undefined }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.`))
+    expect(failure(audit({ name: "hide" }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use include, mask, omit or reveal.`))
+    expect(failure(audit({ name: undefined }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use include, mask, omit or reveal.`))
     for (const classification of ["include", "mask", "omit"]) {
       expect(() => run(audit({ name: classification })), classification).not.toThrow()
     }

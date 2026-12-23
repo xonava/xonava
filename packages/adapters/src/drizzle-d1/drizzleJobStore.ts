@@ -1,6 +1,7 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, lt, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { d1ClaimTokens } from "./d1ClaimTokens"
 import { ConfigurationError, ConflictError, FENCED_OUT, createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -372,10 +373,10 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       }
     }
     if (claimedIds.length === 0) return []
-    const tokenReadback = [...claimTokens.entries()].map(([id, token]) => and(eq(this.jobs.id!, id), eq(this.jobs.claimToken!, token)))
+    const batch = d1ClaimTokens(claimTokens)
     const claimed = await this.db.select().from(this.jobsTable).where(and(
       // Read back by the fresh claim token only: a short lease that elapsed meanwhile must not hide the reservation.
-      or(...tokenReadback), eq(this.jobs.leaseOwner!, args.workerId),
+      batch.claimed(this.jobs.id!), eq(this.jobs.claimToken!, batch.tokenOf(this.jobs.id!)), eq(this.jobs.leaseOwner!, args.workerId),
     )).limit(claimedIds.length)
     return claimed.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
   }
