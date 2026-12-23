@@ -85,3 +85,11 @@ subject is closed as rejected, so it can never be applied.
 
 A hold targets the tenant, an entity, one row (`resource`) or a subject. It stops the repository's deletes of governed
 entities (`LegalHoldError`), retention, erasure and every framework prune. Pass `holds` to `approvalRetentionPrune`.
+
+## HTTP and OpenAPI
+
+`createGovernanceHandlers({ management, resolveContext, assertValidCsrf, reportError })` (`@xonava/adapters/http`) returns
+`listHolds`, `placeHold`, `releaseHold`, `requestExport`, `requestErasure` and `getRequest`; you route them. Bodies are
+limited to 16 KB, every answer is `Cache-Control: no-store`, and the working progress of a request is never sent: an export
+names its files and an erasure its report. `createGovernanceRouteContracts()` (`@xonava/adapters/openapi`) describes them for
+`generateOpenApiDocument`.

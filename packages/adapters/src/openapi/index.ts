@@ -33,3 +33,4 @@ export type {
   OpenApiServer,
 } from "./types"
 export { createApprovalRouteContracts } from "./approvalRoutes"
+export { createGovernanceRouteContracts } from "./governanceRoutes"

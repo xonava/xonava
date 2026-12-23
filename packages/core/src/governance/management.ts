@@ -84,8 +84,8 @@ export function createGovernanceManagement(options: GovernanceManagementOptions)
       authorization: { authorize: () => allow(request, action) },
       audit: {
         action: action, resourceType, auditGuarantee: "atomic",
-        resolveResourceId: ({ result }) => (result as T).id,
-        extractNewValue: ({ result }) => audited(result as T),
+        resolveResourceId: ({ result }) => result.id,
+        extractNewValue: ({ result }) => audited(result),
       },
       prepare,
     }
@@ -161,7 +161,8 @@ export function createGovernanceManagement(options: GovernanceManagementOptions)
     async getRequest(request: RequestContext, id: string): Promise<GovernanceRequest> {
       const found = await options.requests.get(tenantOf(request), required(id, "Request id"))
       if (found === undefined) throw new NotFoundError("Request not found")
-      return read(request, found.kind === "erasure" ? "governance.erase" : "governance.export", async () => found)
+      const exporting = (found.progress as { full?: boolean }).full === true ? "governance.export.full" : "governance.export"
+      return read(request, found.kind === "erasure" ? "governance.erase" : exporting, async () => found)
     },
   })
 }

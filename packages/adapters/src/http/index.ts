@@ -18,3 +18,5 @@ export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtec
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
 export { createApprovalHandlers } from "./approvalHandlers"
 export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"
+export { createGovernanceHandlers } from "./governance"
+export type { GovernanceHandlerOptions, GovernanceHandlers } from "./governance"
