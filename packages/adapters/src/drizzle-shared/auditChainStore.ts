@@ -36,6 +36,7 @@ function toRow(raw: Record<string, unknown>): AuditChainRow {
   return {
     id: String(raw.id), createdAtMs: millis(raw.createdAt), tenantId: nullable(raw.tenantId as string | null), action: String(raw.action), resourceType: String(raw.resourceType),
     resourceId: String(raw.resourceId), actorId: String(raw.actorId), actorType: String(raw.actorType), oldValue: json(raw.oldValue), newValue: json(raw.newValue), metadata: json(raw.metadata),
+    ...(raw.reason === null || raw.reason === undefined ? {} : { reason: String(raw.reason) }),
     seal: nullable(raw.seal as string | null), sealKid: nullable(raw.sealKid as string | null),
     fieldDigests: raw.fieldDigests === null || raw.fieldDigests === undefined ? null : (json(raw.fieldDigests) as Record<string, { d: string; s?: string }>), erased: nullable(raw.erased as string | null),
     chainScope: nullable(raw.chainScope as string | null), chainSeq: raw.chainSeq === null || raw.chainSeq === undefined ? null : Number(raw.chainSeq),

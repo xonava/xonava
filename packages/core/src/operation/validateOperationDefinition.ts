@@ -1,4 +1,5 @@
 import { ConfigurationError, ValidationError } from "../domain"
+import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOperationDefinition } from "./operationDefinition"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
@@ -201,6 +202,7 @@ function validateAuditAndOutbox<TInput, TResult, TCommand>(
       throw new ValidationError(`Audit configuration is incomplete for operation ${definition.key}.`)
     }
     resolveAuditValueLimits(audit.valueLimits, `Operation ${definition.key}`)
+    assertAuditReasonConfig(audit, `Operation ${definition.key}`)
     if (audit.auditGuarantee !== undefined && !AUDIT_GUARANTEES.has(audit.auditGuarantee)) {
       throw new ValidationError(`Invalid audit guarantee for operation ${definition.key}.`)
     }

@@ -34,6 +34,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column chain_prev text [PgText]",
     "column chain_mac text [PgText]",
     "column chain_kid text [PgText]",
+    "column reason text [PgText]",
     "index audit_records_created_idx (created_at)",
     "unique index audit_records_chain_uq (chain_scope, chain_seq)",
     "index audit_records_pending_idx (created_at, id) where seal IS NOT NULL AND chain_seq IS NULL",

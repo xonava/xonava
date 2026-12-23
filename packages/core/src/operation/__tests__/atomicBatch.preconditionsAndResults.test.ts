@@ -473,3 +473,16 @@ describe("atomic-batch effect typing", () => {
     expect(run).not.toHaveBeenCalled()
   })
 })
+
+describe("atomic batch audit reason", () => {
+  const audit = { action: "a", resourceType: "r", resolveResourceId: () => "1", resolveReason: ({ input }: { input: { why?: string } }) => input.why, reasonRequired: true }
+  it("adds the reason to the batched record, and prepares nothing without a required one", async () => {
+    const { provider, plans } = batchProvider()
+    await runOperation({ operation: environment({}, provider), definition: batch({ audit }), input: { why: "review" } })
+    expect(plans[0]!.items.find((item) => item.kind === "audit")).toMatchObject({ record: { reason: "review" } })
+    const prepare = vi.fn(() => ({ commands: ["c1"], result: { ok: true } }))
+    await expect(runOperation({ operation: environment({}, provider), definition: batch({ audit, prepare }), input: {} })).rejects.toThrow("needs a reason")
+    expect(prepare).not.toHaveBeenCalled()
+    expect(plans).toHaveLength(1)
+  })
+})

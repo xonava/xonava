@@ -87,6 +87,9 @@ export interface AuditConfig {
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   requiredStateSemantics?: "committed-state"
+  /** Why the change was made, read from the operation input (the validated request body is part of it). */
+  resolveReason?(args: { input: unknown }): string | null | undefined
+  reasonRequired?: boolean
 }
 export type ListDefaults = { sortColumn?: string; sortDesc?: boolean }
 export type ListPaginationConfig =

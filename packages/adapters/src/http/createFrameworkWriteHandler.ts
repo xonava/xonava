@@ -11,6 +11,7 @@ import { requestIo, systemIoClock } from "./requestIo"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
 import type { OperationDefinition } from "@xonava/core/operation"
+import { resolveAuditReason } from "@xonava/core/events"
 import { resolveOperationIdempotencyPolicy, runOperation } from "@xonava/core/operation"
 import type { CapabilityCheckConfig } from "@xonava/core/entity"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
@@ -430,6 +431,7 @@ export function createFrameworkWriteHandler<
           // A derived key is a function of the resolved input, so the input is resolved first (never from an existing record,
           // which a derived handler cannot configure). No reservation exists yet, so a failure here has nothing to release.
           await resolveRequestInput()
+          resolveAuditReason(args.definition.audit, input as TInput)
           idempotencyKey = deriveIdempotencyKey(idempotencyPolicy.key, input as TInput)
         }
 

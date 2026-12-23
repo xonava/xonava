@@ -18,7 +18,7 @@ export const AUDIT_CHAIN_GENESIS = "genesis"
 /** The scope under which the activation record is stored in the marker table and anchored. It cannot collide with a chain scope (`g`, `t:<tenant>`). */
 export const AUDIT_ACTIVATION_SCOPE = "@activation"
 /** Fields whose content may be erased without breaking the chain; each is covered by a salted keyed digest, not by its content. */
-export const AUDIT_ERASABLE_FIELDS = ["actorId", "resourceId", "oldValue", "newValue", "metadata"] as const
+export const AUDIT_ERASABLE_FIELDS = ["actorId", "resourceId", "oldValue", "newValue", "metadata", "reason"] as const
 export type AuditErasableField = (typeof AUDIT_ERASABLE_FIELDS)[number]
 /** What an erased text field holds; erased JSON fields hold null. */
 export const AUDIT_ERASED_TEXT = "[erased]"
@@ -123,6 +123,8 @@ export interface AuditChainRow {
   readonly oldValue: unknown
   readonly newValue: unknown
   readonly metadata: unknown
+  /** Absent on a record written without a reason; such a record seals exactly as before reasons existed. */
+  readonly reason?: string | null
   readonly seal: string | null
   readonly sealKid: string | null
   /** Field name → `{ d, s }`: the salted keyed digest and the field's own random salt. Erasing a field drops its `s`, which no one can guess back. */
@@ -141,7 +143,7 @@ export interface AuditFieldDigest { readonly d: string; readonly s?: string }
 export interface AuditSeal {
   readonly seal: string
   readonly sealKid: string
-  readonly fieldDigests: Readonly<Record<AuditErasableField, AuditFieldDigest>>
+  readonly fieldDigests: Readonly<Record<Exclude<AuditErasableField, "reason">, AuditFieldDigest> & { reason?: AuditFieldDigest }>
   readonly chainScope: string
 }
 
@@ -150,7 +152,7 @@ type SealFacts = Pick<AuditChainRow, "id" | "createdAtMs" | "tenantId" | "action
 function fieldValue(row: Pick<AuditChainRow, AuditErasableField>, field: AuditErasableField): Json { return stored(row[field]) }
 export function auditFieldDigest(key: Uint8Array, keyId: string, saltHex: string, field: AuditErasableField, value: unknown): string { return mac(key, "field", [keyId, saltHex, field, stored(value)]) }
 export function computeAuditSeal(key: Uint8Array, keyId: string, facts: SealFacts, digests: Readonly<Record<string, AuditFieldDigest>>): string {
-  return mac(key, "seal", [keyId, facts.id, facts.createdAtMs, auditChainScope(facts.tenantId), facts.tenantId, facts.action, facts.resourceType, facts.actorType, ...AUDIT_ERASABLE_FIELDS.map((field) => digests[field]?.d ?? null)])
+  return mac(key, "seal", [keyId, facts.id, facts.createdAtMs, auditChainScope(facts.tenantId), facts.tenantId, facts.action, facts.resourceType, facts.actorType, ...AUDIT_ERASABLE_FIELDS.flatMap((field) => (field === "reason" && digests.reason === undefined ? [] : [digests[field]?.d ?? null]))])
 }
 export function computeAuditLink(key: Uint8Array, keyId: string, link: { scope: string; seq: number; id: string; seal: string; prev: string }): string {
   return mac(key, "link", [keyId, link.scope, link.seq, link.id, link.seal, link.prev])
@@ -181,15 +183,16 @@ export function createAuditSealer(keyring: AuditKeyring, options: { readonly ran
     const key = await keyring.key(keyId)
     if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
     const salt = () => Array.from(random(16), (byte) => byte.toString(16).padStart(2, "0")).join("")
-    const fieldDigests = Object.fromEntries(AUDIT_ERASABLE_FIELDS.map((field) => { const s = salt(); return [field, Object.freeze({ d: auditFieldDigest(key, keyId, s, field, row[field]), s })] })) as Record<AuditErasableField, AuditFieldDigest>
+    const fields = AUDIT_ERASABLE_FIELDS.filter((field) => field !== "reason" || (row.reason ?? null) !== null)
+    const fieldDigests = Object.fromEntries(fields.map((field) => { const s = salt(); return [field, Object.freeze({ d: auditFieldDigest(key, keyId, s, field, row[field]), s })] })) as unknown as AuditSeal["fieldDigests"]
     return Object.freeze({ seal: computeAuditSeal(key, keyId, facts, fieldDigests), sealKid: keyId, fieldDigests: Object.freeze(fieldDigests), chainScope: auditChainScope(facts.tenantId) })
   }
   return Object.freeze({
     async seal(record: AuditRecord): Promise<AuditSeal> {
-      const row = { actorId: record.actor.id, resourceId: record.resourceId, oldValue: record.oldValue, newValue: record.newValue, metadata: record.metadata ?? null }
+      const row = { actorId: record.actor.id, resourceId: record.resourceId, oldValue: record.oldValue, newValue: record.newValue, metadata: record.metadata ?? null, reason: record.reason ?? null }
       return sealValues({ id: record.id, createdAtMs: record.occurredAt.getTime(), tenantId: record.tenantId, action: record.action, resourceType: record.resourceType, actorType: record.actor.kind }, row)
     },
-    async sealRow(row: AuditChainRow): Promise<AuditSeal> { return sealValues(row, row) },
+    async sealRow(row: AuditChainRow): Promise<AuditSeal> { return sealValues(row, row as unknown as Record<AuditErasableField, unknown>) },
   })
 }
 
@@ -340,6 +343,8 @@ async function checkRecord(row: AuditChainRow, keyring: AuditKeyring, scope: str
   for (const field of AUDIT_ERASABLE_FIELDS) {
     if (erasedFields.has(field)) continue
     const digest = row.fieldDigests[field]
+    // A reason-less record has no reason digest; a reason that appears on one has none either and is reported.
+    if (field === "reason" && digest === undefined && (row.reason ?? null) === null) continue
     if (digest?.s === undefined || digest.d !== auditFieldDigest(key, row.sealKid, digest.s, field, fieldValue(row, field))) edited.push(field)
   }
   if (row.seal !== computeAuditSeal(key, row.sealKid, row, row.fieldDigests)) edited.push("structure")

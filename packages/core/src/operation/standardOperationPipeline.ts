@@ -3,6 +3,7 @@ import { assertRequestBoundToOperation, createOperationRunContext, createPostCom
 import type { InternalOperationRunContext } from "./operationRunContext"
 import { runAfterCommitHooks } from "./hooks"
 import { resolveAuditValueLimits, sanitizeAuditValue, type AuditRecord } from "../events/durability/audit"
+import { resolveAuditReason } from "../events/durability/auditReason"
 import type { InteractiveTransactionProvider } from "../persistence/provider"
 import { supportsInteractiveTransactions } from "../persistence/provider"
 import { declaresSavepoints } from "../persistence/savepoint"
@@ -73,6 +74,8 @@ export async function runStandardOperation<TInput, TResult>(args: {
     throw new ConfigurationError(`Operation ${args.definition.key} requires interactive transactions.`)
   }
 
+  // Refused here, before any transaction or business write.
+  const reason = resolveAuditReason(args.definition.audit, args.input, args.operation.auditSanitizer)
   const auditMode = resolveAuditDelivery(args.definition, supportsTransactions, inTransaction)
   const execute = async (operation: InternalOperationRunContext, nested: NestedInvocationTracker, span: SpanHandle | undefined): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
@@ -118,7 +121,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     await revalidateAuthorizationFacts({ plan, operation, ...(operation.authorizationFactRevalidator !== undefined ? { revalidator: operation.authorizationFactRevalidator } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const finalResult = await runAfterHooks({ operation: createRepresentationContext(operation), input, result, ...(args.definition.after !== undefined ? { hooks: args.definition.after } : {}) })
-    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode })
+    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode, reason })
     // Checked after buildAudit: an outbox-delivered audit adds its own outbox record, and it must be refused here too
     // rather than appended outside a transaction.
     if (!inTransaction && operation.outboxRecords.length > 0) {
@@ -260,7 +263,7 @@ function preflight<TInput, TResult>(args: { operation: InternalOperationRunConte
   if (args.definition.outbox?.required && (!args.operation.outboxSinkFactory || args.mode !== "required")) throw new ConfigurationError("Required outbox refused: it needs required standard atomicity and an outbox sink, and one is missing. Fix: declare atomicity { kind: \"standard\", mode: \"required\" } and bind an outbox sink factory.")
 }
 
-function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string }): AuditRecord | null {
+function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string; reason: string | undefined }): AuditRecord | null {
   const config = args.definition.audit
   const actor = args.operation.request?.identity.actor
   if (!config || !actor) return null
@@ -272,6 +275,7 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
     tenantId: args.operation.request?.scope.kind === "tenant" ? args.operation.request.scope.tenantId : null,
     oldValue: config.extractOldValue ? sanitize(config.extractOldValue({ input: args.input }) ?? {}) as Record<string, unknown> : null,
     newValue: config.extractNewValue ? sanitize(config.extractNewValue({ input: args.input, result: args.result }) ?? {}) as Record<string, unknown> : null,
+    ...(args.reason !== undefined ? { reason: args.reason } : {}),
   }
   if (args.auditMode === "transactional") return record
   if (args.auditMode === "outbox") {

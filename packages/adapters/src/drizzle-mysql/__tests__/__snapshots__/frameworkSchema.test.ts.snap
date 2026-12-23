@@ -37,6 +37,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column chain_prev varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column chain_mac varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column chain_kid varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column reason text [MySqlText]",
     "index audit_created_idx (created_at)",
     "unique index audit_chain_uq (chain_scope, chain_seq)",
     "index audit_pending_idx (chain_seq, created_at, id)",

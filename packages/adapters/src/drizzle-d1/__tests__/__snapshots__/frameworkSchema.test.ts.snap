@@ -34,6 +34,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column chain_prev text [SQLiteText]",
     "column chain_mac text [SQLiteText]",
     "column chain_kid text [SQLiteText]",
+    "column reason text [SQLiteText]",
     "index audit_records_created_idx (created_at)",
     "unique index audit_records_chain_uq (chain_scope, chain_seq)",
     "index audit_records_pending_idx (created_at, id) where seal IS NOT NULL AND chain_seq IS NULL",

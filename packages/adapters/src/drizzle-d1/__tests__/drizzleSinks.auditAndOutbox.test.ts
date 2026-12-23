@@ -46,6 +46,18 @@ describe("D1 audit sink", () => {
   })
 })
 
+describe("D1 audit sink reason", () => {
+  it("refuses a reason on a table without the column, and writes it where the column is mapped", async () => {
+    const columns = () => ({ id: text("id").primaryKey(), createdAt: integer("created_at"), action: text("action") })
+    const scripted = createScriptedDb("sqlite", () => [])
+    const without = new DrizzleAuditSink(scripted.db as never, sqliteTable("a1", columns()))
+    await expect(without.write({ ...auditRecord("r1"), reason: "why" } as AuditRecord)).rejects.toThrow(/no reason column.*Fix:/)
+    expect(scripted.ops).toHaveLength(0)
+    await new DrizzleAuditSink(scripted.db as never, sqliteTable("a2", { ...columns(), reason: text("reason") })).write({ ...auditRecord("r2"), reason: "why" } as AuditRecord)
+    expect(scripted.ops[0]!.values).toMatchObject({ reason: "why" })
+  })
+})
+
 describe("D1 outbox sink", () => {
   const sinkTable = sqliteTable("dx_outbox_sink", {
     id: text("id").primaryKey(), type: text("type"), payload: text("payload"), idempotencyScope: text("idempotency_scope"), idempotencyKey: text("idempotency_key"), eventFingerprint: text("event_fingerprint"),

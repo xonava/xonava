@@ -558,3 +558,31 @@ describe("execution flow", () => {
     expect(failures.map((failure) => failure.phase)).toEqual(expect.arrayContaining(["onBusinessResult", "afterCommit"]))
   })
 })
+
+describe("audit reason", () => {
+  const audit = (extra: Record<string, unknown> = {}) => ({ action: "a", resourceType: "r", resolveResourceId: () => "1", resolveReason: ({ input }: { input: { why?: string } }) => input.why, reasonRequired: true, auditGuarantee: "atomic", ...extra })
+  const run = (definition: never, input: unknown, overrides: Record<string, unknown> = {}) => runOperation({ operation: environment(overrides), definition, input })
+
+  it("puts the reason on the record, and omits the property without one", async () => {
+    const written: Record<string, unknown>[] = []
+    const auditSinkFactory = { create: () => ({ write: async (entry: Record<string, unknown>) => { written.push(entry) } }) }
+    await run(mutation({ audit: audit() }), { why: "  review  " }, { auditSinkFactory })
+    await run(mutation({ audit: audit({ reasonRequired: false }) }), {}, { auditSinkFactory })
+    expect(written[0]!.reason).toBe("review")
+    expect(Object.hasOwn(written[1]!, "reason")).toBe(false)
+  })
+
+  it("refuses a missing or invalid reason before the transaction and the business write", async () => {
+    for (const input of [{}, { why: "" }]) {
+      const { provider, calls } = recordingProvider()
+      const execute = vi.fn(async () => ({ ok: true }))
+      await expect(run(mutation({ audit: audit(), execute }), input, { persistence: provider, auditSinkFactory: { create: () => ({ write: async () => {} }) } })).rejects.toThrow(ValidationError)
+      expect(execute).not.toHaveBeenCalled()
+      expect(calls).toHaveLength(0)
+    }
+  })
+
+  it("refuses reasonRequired without resolveReason when the definition runs", async () => {
+    await expect(run(mutation({ audit: audit({ resolveReason: undefined }) }), {})).rejects.toThrow(ConfigurationError)
+  })
+})

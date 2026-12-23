@@ -137,6 +137,8 @@ export interface AuditRecord {
   oldValue: Record<string, unknown> | null
   newValue: Record<string, unknown> | null
   metadata?: Record<string, unknown>
+  /** Why the change was made. May hold personal data; erasable like `actorId`. */
+  reason?: string
 }
 
 export function buildAuditRecord(args: {

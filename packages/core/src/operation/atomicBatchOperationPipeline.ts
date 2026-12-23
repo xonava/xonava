@@ -4,6 +4,7 @@ import { assertRequestBoundToOperation, captureOperationExecutionAuthority, crea
 import type { InternalOperationRunContext } from "./operationRunContext"
 import type { AtomicBatchOperationDefinition, AtomicBatchPreparationContext } from "./operationDefinition"
 import { resolveAuditValueLimits, sanitizeAuditValue } from "../events/durability/audit"
+import { resolveAuditReason } from "../events/durability/auditReason"
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { AtomicBatchItem, AtomicBatchItemResult, AtomicBatchPlan, AtomicBatchProvider, TenantScopedAtomicBatchPlan, TenantScopedAtomicBatchProvider } from "../persistence/provider"
 import { isTenantScopedPersistenceProvider, supportsAtomicBatch, supportsTenantScopedAtomicBatch } from "../persistence/provider"
@@ -51,6 +52,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
   assertExecutionActive(args.operation.signal, args.operation.deadline, args.operation.services.clock)
   if (args.nested !== true) assertRequestBoundToOperation(args.operation, args.definition.key)
   const provider = args.operation.persistence
+  const reason = resolveAuditReason(args.definition.audit, args.input, args.operation.auditSanitizer)
   for (const capability of args.definition.requiredRuntimeCapabilities ?? []) requireRuntimeCapability(args.operation.runtimeCapabilities, capability)
   const semantic = args.definition.commands === "semantic"
   // A semantic batch is handed to the provider's semantic port, so the provider need not (and may not) offer the opaque one.
@@ -136,6 +138,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
           newValue: audit.extractNewValue
             ? sanitize(audit.extractNewValue({ input, result: prepared.result }) ?? {}) as Record<string, unknown>
             : null,
+          ...(reason !== undefined ? { reason } : {}),
         }
         if (semantic) semanticCommands.push(auditCommand(record))
         else items.push({ kind: "audit", record })

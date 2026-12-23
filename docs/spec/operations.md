@@ -47,7 +47,8 @@ Core MUST NOT rely on an adapter honouring `io`. The guard `guardIo(port, IO_POR
 
 - an operation's persistence view: user code (before hooks, `execute`, nested operations) receives the provider through `guardPersistenceIo`, so every repository call, `runInTransaction` and atomic-batch execution of a run fails once the run's signal aborts or its deadline passes, and carries the run's `io`; the raw transaction provider is kept for infrastructure because adapters resolve their database session from that exact object;
 - the run's transaction: `runInTransaction` always receives the run's `io` in `TransactionOptions.io`, beside the `timeoutMs` derived from the remaining deadline;
-- the audit and outbox sinks the pipeline writes;
+- the audit and outbox sinks the pipeline writes (an audit record may carry a [reason](audit-chain.md#reason), resolved
+  from the operation input before any transaction, in the standard, nested and atomic-batch pipelines alike);
 - the job, schedule and workflow dispatchers, the outbox and inbox delivery runners and the retention runner, through their stop signal (`signal`), and the HTTP write handler's rate limiting and idempotency acquisition, through the request's signal and deadline;
 - rate limiting (`io` on `checkRateLimit`/`enforceRateLimit`; a cancelled caller is never waved through by `fail-open`), sequence allocation (`request.io`) and temporal reconstruction (`options.io`).
 

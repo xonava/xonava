@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.11.0: from 0.10.x](#upgrading-to-0110-from-010x)
   - [Upgrading to 0.10.1: from 0.10.0](#upgrading-to-0101-from-0100)
   - [Upgrading to 0.10.0: from 0.9.x](#upgrading-to-0100-from-09x)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
@@ -278,6 +279,18 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.11.0: from 0.10.x
+
+Apply one migration on your database before deploying; the schema version check lists it. It adds the nullable
+`audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
+`NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
+
+| Database   | Migration                 | Notes                                |
+|------------|---------------------------|--------------------------------------|
+| PostgreSQL | `0017_audit_reason.sql`   | Safe to re-run                       |
+| MySQL      | `0019_audit_reason.sql`   | Apply exactly once, after `0018`     |
+| D1         | `0018_audit_reason.sql`   | Apply exactly once, after `0017`     |
 
 ### Upgrading to 0.10.1: from 0.10.0
 

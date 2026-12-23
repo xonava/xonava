@@ -1,4 +1,5 @@
 import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
+import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
@@ -67,6 +68,9 @@ export interface EntityAuditConfig {
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   fallbackAuditGuarantee?: "best-effort"
   requiredStateSemantics?: "committed-state"
+  /** Why the change was made, read from the operation input (the validated request body is part of it). */
+  resolveReason?(args: { input: unknown }): string | null | undefined
+  reasonRequired?: boolean
 }
 export interface EntityQueryLimits {
   maxPredicateDepth?: number
@@ -370,7 +374,7 @@ export type BrandedEntityDefinition<
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
-const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -442,6 +446,7 @@ export function defineEntity<
 ): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes> {
   if (input.audit && Object.hasOwn(input.audit, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" audit must use false or a configuration object without enabled.`)
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
+  if (input.audit) assertAuditReasonConfig(input.audit, `Entity "${input.entity.name}"`)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
   assertKnownKeys(input.entity.name, "validation", input.validation, VALIDATION_KEYS)
   if (input.cache && input.cache.invalidation !== undefined && input.cache.invalidation !== "entity" && input.cache.invalidation !== "entity+scope") throw new ConfigurationError(`Entity "${input.entity.name}" cache.invalidation must be "entity" or "entity+scope". Fix: use one of them, or omit it for "entity".`)
@@ -486,6 +491,8 @@ export function defineEntity<
       ...(input.audit?.auditGuarantee !== undefined ? { auditGuarantee: input.audit.auditGuarantee } : {}),
       ...(input.audit?.fallbackAuditGuarantee !== undefined ? { fallbackAuditGuarantee: input.audit.fallbackAuditGuarantee } : {}),
       ...(input.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: input.audit.requiredStateSemantics } : {}),
+      ...(input.audit?.resolveReason !== undefined ? { resolveReason: input.audit.resolveReason } : {}),
+      ...(input.audit?.reasonRequired !== undefined ? { reasonRequired: input.audit.reasonRequired } : {}),
       ...(input.audit?.fieldClassification ? { fieldClassification: { ...input.audit.fieldClassification } } : {}),
       ...(input.audit?.valueLimits !== undefined ? { valueLimits: { ...resolveAuditValueLimits(input.audit.valueLimits, `Entity "${input.entity.name}"`) } } : {}),
     },

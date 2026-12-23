@@ -4,6 +4,7 @@ import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { TransactionOptions } from "../persistence/provider"
 import type { TransactionRetryConfig } from "./transactionRetry"
 import type { AuditFieldClassifications, AuditValueLimits } from "../events/durability/audit"
+import type { AuditReasonConfig } from "../events/durability/auditReason"
 import type { OperationDataAccessDeclaration } from "./operationResources"
 import type { AuthorizedExecutionPlan } from "../security"
 
@@ -89,7 +90,7 @@ export interface OperationAuthorizationPort<TInput = unknown> {
 /** The delivery guarantee requested for an operation audit record. */
 export type AuditGuarantee = "atomic" | "durable" | "best-effort"
 
-export interface OperationAuditConfig<TInput, TResult> {
+export interface OperationAuditConfig<TInput, TResult> extends AuditReasonConfig<TInput> {
   action: string
   resourceType: string
   required?: boolean
