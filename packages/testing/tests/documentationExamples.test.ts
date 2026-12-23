@@ -39,6 +39,7 @@ import {
   type WarehouseOptions,
 } from "./supportingReadsExample"
 import { projects as quickStartProjects, projectTable as quickStartTable, registry as quickStartRegistry } from "./quickStartExample"
+import { createBranchOrderHandlers, type BranchOrder, type Membership } from "./rolesGuideExample"
 import { adapterDeps, createOrderHandlers, inMemoryOrders, orders, ordersRequestNormalization, type Order, type VerifiedLogin } from "./ownershipGuideExample"
 
 describe("canonical documentation examples", () => {
@@ -665,6 +666,69 @@ describe("canonical documentation examples", () => {
       const blocks = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!.trimEnd())
       expect(blocks.length).toBeGreaterThan(0)
       for (const block of blocks) expect(example, `guide block not found in supportingReadsExample.ts:\n${block}`).toContain(block)
+    })
+  })
+
+  const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8")
+  const tsBlocks = (path: string) => [...source(path).matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!.trimEnd())
+  // Example files are indented inside functions; guides are not.
+  const flat = (text: string) => text.split("\n").map((line) => line.trim()).join("\n")
+  const expectCompiled = (block: string, example: string) => expect(flat(source(example)), block).toContain(flat(block))
+
+  it("keeps the new ts blocks of the operations guides identical to compiled code", () => {
+    const audit = tsBlocks("../../../docs/guides/activate-the-audit-chain.md")
+    const added = [
+      ...audit,
+      ...tsBlocks("../../../docs/guides/field-encryption.md").filter((block) => block.includes("createEnvSecretProvider")),
+      ...tsBlocks("../../../docs/guides/understanding-errors.md").filter((block) => block.includes("createFetchHandler")),
+    ]
+    expect(added).toHaveLength(audit.length + 2)
+    for (const block of added) expectCompiled(block, "./operationsGuideExample.ts")
+  })
+
+  describe("several roles and branches guide (docs/guides/several-roles-and-branches.md)", () => {
+    const B1 = "00000000-0000-4000-8000-0000000000b1"
+    const B2 = "00000000-0000-4000-8000-0000000000b2"
+    const B3 = "00000000-0000-4000-8000-0000000000b3"
+    const order = (id: string, branchId: string): BranchOrder => ({ id, tenantId: "t1", branchId, status: "open", version: 1 })
+
+    function setup() {
+      const store = inMemoryOrders([order(B1, "b1"), order(B2, "b2"), order(B3, "b3")] as unknown as Order[])
+      const memberships: Membership[] = [{ branchId: "b1", role: "manager" }, { branchId: "b2", role: "viewer" }]
+      const handlers = createBranchOrderHandlers(
+        { createPersistence: store.createPersistence, getCacheAdapter: async () => ({}) as never },
+        async () => memberships,
+        async () => ({ userId: "u1", tenantId: "t1", sessionId: "s1" }),
+      )
+      return { store, handlers }
+    }
+    const patch = (id: string) => new Request(`https://shop.test/orders/${id}`, {
+      method: "PATCH", body: JSON.stringify({ status: "done" }), headers: { "content-type": "application/json", "if-match": "1", "idempotency-key": `patch-${id}` },
+    })
+
+    it("reads cover both branches", async () => {
+      const response = await setup().handlers.list(new Request("https://shop.test/orders"))
+      expect(response.status).toBe(200)
+      const body = await response.json() as { data?: BranchOrder[]; rows?: BranchOrder[] }
+      expect((body.data ?? body.rows ?? []).map((row) => row.branchId).sort()).toEqual(["b1", "b2"])
+    })
+
+    it("updates only the managed branch", async () => {
+      const { handlers, store } = setup()
+      const status = (id: string) => (store.rows.get(id) as unknown as BranchOrder).status
+      const update = (id: string) => handlers.update(patch(id), { params: Promise.resolve({ id }) })
+      expect((await update(B1)).status).toBe(200)
+      expect(status(B1)).toBe("done")
+      for (const id of [B2, B3]) {
+        expect((await update(id)).status).toBeGreaterThanOrEqual(400)
+        expect(status(id)).toBe("open")
+      }
+    })
+
+    it("keeps every ts block in the guide identical to the compiled example", () => {
+      const blocks = tsBlocks("../../../docs/guides/several-roles-and-branches.md")
+      expect(blocks.length).toBeGreaterThan(0)
+      for (const block of blocks) expectCompiled(block, "./rolesGuideExample.ts")
     })
   })
 })

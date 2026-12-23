@@ -545,8 +545,13 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const selected = (await this.db.select({ id }).from(this.jobsTable).where(expired).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
     // The orphan sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash leaves orphans).
     if (selected.length === 0) return { deleted: 0 }
-    const deleted = getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, selected), expired)))
-    await this.db.delete(this.executionsTable).where(and(inArray(this.execJobId, selected), sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId})`))
+    // D1 binds at most 100 values in one statement, so the ids are deleted in groups that leave room for the window's own values.
+    let deleted = 0
+    for (let start = 0; start < selected.length; start += 90) {
+      const ids = selected.slice(start, start + 90)
+      deleted += getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, ids), expired)))
+      await this.db.delete(this.executionsTable).where(and(inArray(this.execJobId, ids), sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId})`))
+    }
     await this.sweepOrphanHistory(limit)
     return { deleted }
   }

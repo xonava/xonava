@@ -26,7 +26,7 @@ definition needs `cache: false`; `email` may be in `filterableColumns`, not in `
 ## Create the keys
 
 Each tenant needs two secrets of 32 random bytes, one for values and one for blind indexes, in a store that has
-versions (Vault KV 2, AWS Secrets Manager). Create them when you provision the tenant.
+versions (Vault KV 2, AWS Secrets Manager, or [versioned Worker bindings](#on-cloudflare-workers)). Create them when you provision the tenant.
 
 ```ts
 import { createFieldEncryption, createSecretFieldKeys } from "@xonava/core/encryption"
@@ -46,7 +46,29 @@ const persistence = createDrizzlePersistenceProvider({ db, registry, fieldEncryp
 Size the cache above the number of tenant keys in use (two per tenant, plus older versions): the default of 100 entries
 makes a large deployment read the store on most requests.
 
-The environment secret provider reports no versions and cannot be used here.
+### On Cloudflare Workers
+
+The environment secret provider works when each key lists its `versions`. A reference without a version reads `current`.
+
+```ts
+const secrets = createEnvSecretProvider({
+  source: env,
+  keys: {
+    "tenant-t1/field-value": { current: "2", versions: { "1": "T1_VALUE_1", "2": "T1_VALUE_2" }, encoding: "base64" },
+    "tenant-t1/field-index": { current: "1", versions: { "1": "T1_INDEX_1" }, encoding: "base64" },
+  },
+})
+const fieldEncryption = createFieldEncryption({
+  keys: createSecretFieldKeys({
+    secrets,
+    reference: (scope, version) => secretReference("env", `tenant-${scope.tenantId}/field-${scope.purpose}`, version),
+  }),
+})
+```
+
+Keep older versions listed until everything sealed with them is re-encrypted. One key set per tenant needs one binding
+per tenant, purpose and version, so a vault suits many tenants better. The single-variable form
+(`"<key>": "<VARIABLE>"`) reports no versions and cannot be used here.
 
 ## Encrypt data that already exists
 

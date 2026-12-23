@@ -26,8 +26,10 @@ The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the rele
   lists, per guarantee, the API and the adversarial case. The audit, outbox, idempotency and tag generation tables (and, on D1, the
   assertion table with its ownership-fence trigger) come from the shipped migrations on every database; only the business
   tables are created by the suite. A deployment whose own tables diverge from the shipped shapes is outside the evidence.
-- **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
-  suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
+- **Delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old suites listed
+  them without exercising the adapter. They have store-level differential suites, not certification evidence. The temporal
+  checks `temporal.atomicAppend` and `temporal.monotonicRevision` and the sequence check `sequence.atomicGapless` are
+  certified on PostgreSQL, MySQL and D1 (see [certification](spec/certification.md)).
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
   replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
 - **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
@@ -51,6 +53,8 @@ you upgrade through.
 
 These differences are intentional. The differential suites accept exactly these behaviours.
 
+- **D1 bound parameters.** D1 allows 100 in one statement. An `in` list of more than 10 values binds one; a repository statement that
+  would still need more (very many short lists or conditions) is refused with a validation error, where PostgreSQL and MySQL run it.
 - **D1 claim read-back.** D1 reads a claimed job back in a separate statement after the claim `UPDATE`.
   A `cancel` that lands between the two can leave the claim result without a job it reserved (no
   attempt was counted for it). The job ends `cancelled` either way. `start` has no such gap: it reads the

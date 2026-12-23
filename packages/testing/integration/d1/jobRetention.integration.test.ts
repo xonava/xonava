@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
 import type { JobRetentionPort, JobStore } from "@xonava/core/execution"
@@ -6,6 +6,7 @@ import { DrizzleD1JobProgressStore, createDrizzleD1Adapter, createDrizzleJobStor
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 import { defineJobRetentionScenarios } from "../shared/jobRetention.js"
+import { requesterOf } from "../shared/jobStoreDifferentialModel.js"
 
 // The tables are the shipped ones: the reference migrations applied to a fresh database, mapped with the adapter's Drizzle schema.
 const { jobs, jobExecutions: execs } = createD1FrameworkSchema()
@@ -21,6 +22,12 @@ describe("D1 job retention", () => {
   })
   afterAll(async () => { await fixture?.close() })
   const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prepare(sql).bind(...params).run() }
+  it("prunes more jobs than one D1 statement can bind ids for", async () => {
+    await run("DELETE FROM jobs")
+    for (let n = 0; n < 120; n++) await store.enqueue({ requester: requesterOf("sys"), job: { executionScope: { kind: "system", systemKey: "framework" }, jobType: "retention", jobVersion: 1, payload: { n }, runAt: new Date(0), maxAttempts: 3 } })
+    await run(`UPDATE jobs SET status = 'succeeded', completed_at = ${NOW_MS} - 259200000`)
+    expect(await store.prune({ completedTtlMs: 86_400_000, limit: 200 })).toEqual({ deleted: 120 })
+  })
   defineJobRetentionScenarios({
     label: "d1",
     store: new Proxy({} as JobStore & JobRetentionPort, { get: (_target, property) => (...args: unknown[]) => ((store as never)[property as never] as (...a: unknown[]) => unknown).apply(store, args) }),

@@ -23,3 +23,7 @@ stryker-setup-*.js
 # Example applications: build output and local state
 examples/*/dist/
 examples/*/.state/
+
+# Copied into each package at pack time from the root (scripts/release/packDocs.mjs)
+packages/*/CHANGELOG.md
+packages/*/docs/

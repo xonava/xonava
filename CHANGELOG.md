@@ -7,6 +7,29 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.10.1] — 2026-12-23
+
+A patch release. No default changes, no migration and no API change.
+
+### Fixed
+
+- **D1: large filters and includes no longer fail.** D1 allows 100 bound parameters in one statement, so an `in` filter with
+  99 or more values, or an included list from page size 98, failed with a 500. An `in` list of more than 10 values now binds
+  one JSON parameter. A repository statement that would still need more than 100 is refused with a validation error that
+  says how to shorten it. Lists with fractional, unsafe or unusual text values are still bound one by one.
+- **D1: job and outbox table retention** deletes ids in groups, so a large batch no longer exceeds the same limit.
+
+### Added
+
+- The three packages now contain `CHANGELOG.md` and the upgrade guide (`docs/guides/upgrading.md`), breaking changes first.
+
+### Documentation
+
+- New guides: [several roles and branches per user](docs/guides/several-roles-and-branches.md) and
+  [activate the audit chain](docs/guides/activate-the-audit-chain.md).
+- Field encryption keys from versioned Worker bindings, tenant-aware uniqueness, aggregates on D1, pruning from a Worker,
+  and why anonymous writes are refused. Known limitations no longer say that sequence and temporal checks are uncertified.
+
 ## [0.10.0] — 2026-12-22
 
 Performance, tooling and data security. Two defaults change: a refused write is answered before its body is read, and

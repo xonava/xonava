@@ -9,3 +9,16 @@ Snapshots MUST contain every declared member exactly once and MUST NOT contain u
 The aggregate layer does not implement a commit mechanism, load entities itself, compensate already-committed external effects, or replace OCC. Callers MUST use authoritative scoped repositories, preserve OCC fences, and keep external effects behind the existing outbox/workflow mechanisms. Atomic-batch callers MUST construct the proposed snapshot from the exact commands they submit.
 
 The aggregate conformance suite covers compilation, phase behavior, exact membership, deterministic transition checks, scoped transaction use, serializable defaults, rollback on failure, provider capability refusal, and exception normalization. Traceability: `@xonava/core/aggregate`.
+
+## Concurrency on D1
+
+D1 has no interactive transaction, so invariants are evaluated only while the atomic batch is prepared. Another request
+can commit between that read and the batch. Make the batch fail when a row an invariant depended on has changed:
+
+- write each such row with its `expectedVersion` (a version field on the entity), or with the required state in the
+  write's condition; a conditional write that matches no row rolls the whole batch back;
+- for a row the invariant only reads, include a version-checked write of it in the same batch (bumping its version), so
+  two commands cannot both pass on the same snapshot.
+
+A rule over a set of rows (a sum, a count) needs one such guard row, for example the parent, that every command touching
+the set writes with its expected version.
