@@ -99,3 +99,4 @@ export function installShutdownSignals(shutdown: ShutdownCoordinator, options: S
 }
 
 export * from "./webhookTransport"
+export * from "./workerThreads"
