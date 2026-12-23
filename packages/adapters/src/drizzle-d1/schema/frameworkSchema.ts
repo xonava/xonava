@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -40,6 +40,8 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "framework_temporal_revisions",
   temporalSnapshots: "framework_temporal_snapshots",
   sequences: "framework_sequences",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
 })
 
@@ -392,12 +394,56 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const approvals = sqliteTable(names.approvals, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    operationKey: text("operation_key").notNull(),
+    definitionVersion: number("definition_version").notNull(),
+    status: text("status").notNull(),
+    revision: number("revision").notNull(),
+    payload: text("payload").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    proposerId: text("proposer_id").notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: number("required_approvals").notNull(),
+    createdAtMs: number("created_at_ms").notNull(),
+    expiresAtMs: number("expires_at_ms").notNull(),
+    closedAtMs: number("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = sqliteTable(names.approvalDecisions, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    approvalId: text("approval_id").notNull(),
+    approverId: text("approver_id").notNull(),
+    approver: text("approver").notNull(),
+    decision: text("decision").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    reason: text("reason"),
+    decidedAtMs: number("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fk`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = sqliteTable(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, approvals, approvalDecisions, schemaVersion }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -423,4 +469,6 @@ export const xonavaTemporalHeads: D1FrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: D1FrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
+export const xonavaApprovals: D1FrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: D1FrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion

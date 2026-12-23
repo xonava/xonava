@@ -124,6 +124,8 @@ function correlate(request: RequestContext, approvalId: string, now: Date, signa
 }
 
 const encoder = new TextEncoder()
+/** A sealed payload is larger than its text, and a D1 row holds at most 2 MB. */
+const MAX_PAYLOAD_BYTES = 1_000_000
 const hash = (text: string): string => sha256Hex(encoder.encode(text))
 
 function requireTenant(request: RequestContext | undefined): { request: RequestContext; tenantId: string } {
@@ -171,7 +173,7 @@ const overlaps = (a: ExecutionIdentity, b: ExecutionIdentity): boolean => [a.act
 
 export function createApprovalService(options: ApprovalServiceOptions) {
   const maxBytes = options.maxPayloadBytes ?? DEFAULT_APPROVAL_PAYLOAD_BYTES
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new ConfigurationError("Approval maxPayloadBytes must be a positive whole number. Fix: set it, or omit it for 65536.")
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PAYLOAD_BYTES) throw new ConfigurationError(`Approval maxPayloadBytes must be a whole number from 1 to ${MAX_PAYLOAD_BYTES}. Fix: set it, or omit it for 65536.`)
   if (typeof options.authorize !== "function" || typeof options.resolveRequest !== "function") throw new ConfigurationError("The approval service needs authorize and resolveRequest, because nothing may be decided or applied without them. Fix: pass both.")
   const definitions = new Map<string, Definition>()
   for (const candidate of options.operations) {
@@ -310,8 +312,9 @@ export function createApprovalService(options: ApprovalServiceOptions) {
       assertStorable(definition, parsed)
       const config = definition.approval
       const target = await config.capture({ input: parsed, operation })
-      if (typeof target?.resourceType !== "string" || typeof target.resourceId !== "string" || (typeof target.version !== "string" && !Number.isSafeInteger(target.version))) {
-        throw new ConfigurationError(`The approval capture of ${definition.key} did not return { resourceType, resourceId, version }. Fix: return the target and its version.`)
+      const fits = (value: unknown, max: number) => typeof value === "string" && value.length > 0 && value.length <= max
+      if (!fits(target?.resourceType, 128) || !fits(target.resourceId, 255) || (!Number.isSafeInteger(target.version) && !fits(target.version, 255))) {
+        throw new ConfigurationError(`The approval capture of ${definition.key} did not return { resourceType, resourceId, version } that can be stored. Fix: return the target and its version, with a resourceType of at most 128 characters and a resourceId and version of at most 255.`)
       }
       const required = assertRequiredApprovals(typeof config.requiredApprovals === "function" ? config.requiredApprovals({ input: parsed, request }) : config.requiredApprovals, `Operation ${definition.key} approval`)
       const id = operation.services.idGenerator()
@@ -545,14 +548,14 @@ export function createApprovalService(options: ApprovalServiceOptions) {
 
   /**
    * A concurrent decision makes a compare-and-set miss: the step is read and decided again, so none is lost. An atomic
-   * batch reports the miss as `semantic-batch-miss`; a serializable apply may be rolled back by the database.
+   * batch reports the miss as `semantic-batch-miss` (`mutation-assertion` on D1); a serializable apply may be rolled back by the database.
    */
   async function contended<T>(environment: OperationEnvironment, run: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try { return await run() } catch (error) {
         const reason = (error as { details?: { reason?: unknown } }).details?.reason
         const classification = (error as { classification?: unknown }).classification
-        const retryable = reason === APPROVAL_CONTENTION || reason === "semantic-batch-miss" || classification === "serialization" || classification === "deadlock"
+        const retryable = reason === APPROVAL_CONTENTION || reason === "semantic-batch-miss" || reason === "mutation-assertion" || classification === "serialization" || classification === "deadlock"
         if (!retryable || attempt >= RETRIES || environment.signal?.aborted === true) throw error
       }
     }

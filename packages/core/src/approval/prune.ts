@@ -25,14 +25,12 @@ export function approvalRetentionPrune(persistence: PersistenceProvider, options
     async run(batch: number, io?: IoContext) {
       const cutoff = now() - options.olderThanMs
       const proposals = persistence.repository<ApprovalRecord, string>(APPROVAL_ENTITY)
-      const found = await proposals.findMany({
-        filter: Predicate.or(
-          Predicate.and(Predicate.in("status", ["rejected", "withdrawn", "applied"]), Predicate.lt("closedAtMs", cutoff)),
-          Predicate.and(Predicate.in("status", ["pending", "approved"]), Predicate.lt("expiresAtMs", cutoff)),
-        ),
-        pagination: { kind: "offset", page: 1, pageSize: batch },
-      }, ...ioArgs(io))
-      const ids = found.rows.map((row) => row.id)
+      // Two queries, so each one is a range of its own index.
+      const select = async (statuses: string[], field: string, take: number) => (await proposals.findMany({
+        filter: Predicate.and(Predicate.in("status", statuses), Predicate.lt(field, cutoff)), pagination: { kind: "offset", page: 1, pageSize: take },
+      }, ...ioArgs(io))).rows.map((row) => row.id)
+      const ids = await select(["rejected", "withdrawn", "applied"], "closedAtMs", batch)
+      if (ids.length < batch) ids.push(...await select(["pending", "approved"], "expiresAtMs", batch - ids.length))
       if (ids.length === 0) return { deleted: 0 }
       // Decisions first: a crash between the two leaves a closed proposal that the next run selects again.
       await (persistence.repository<ApprovalDecisionRecord, string>(APPROVAL_DECISION_ENTITY) as unknown as Deleting).deleteWhere(Predicate.in("approvalId", ids), undefined, ...ioArgs(io))

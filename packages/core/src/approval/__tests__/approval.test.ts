@@ -322,8 +322,8 @@ describe("state", () => {
     const view = await t.approved()
     const foreign = t.env("mallory", "tenant-2")
     const decide = { approvalId: view.id, inputDigest: view.inputDigest }
-    for (const call of [t.service.get(foreign, decide), t.service.approve(foreign, decide), t.service.reject(foreign, decide), t.service.withdraw(foreign, decide), t.service.apply(foreign, decide)]) {
-      await expect(call).rejects.toMatchObject({ code: "NOT_FOUND", message: "Approval not found" })
+    for (const call of [t.service.get, t.service.approve, t.service.reject, t.service.withdraw, t.service.apply]) {
+      await expect(call(foreign, decide)).rejects.toMatchObject({ code: "NOT_FOUND", message: "Approval not found" })
     }
     expect((await t.service.list(foreign)).rows).toEqual([])
   })
