@@ -60,10 +60,26 @@ const approvals = createApprovalService({
   operations: [setCreditLimit],
   // One question per action: propose, approve, reject, withdraw, apply or read.
   authorize: ({ action, operation }) => (action === "approve" || action === "reject" ? mayDecide(operation.request!.identity.actor.id) : true),
-  // The stored identity's rights as they are now, or null when it has none. Applying asks for the proposer and every approver.
-  resolveRequest,
+  // The stored identity as it is now: { request, enforceAbac, authorizationFactRevalidator? }, or null when it has no
+  // rights left. `enforceAbac: null` says the application uses no attribute policies; leaving it out is refused.
+  resolveIdentity,
 })
 ```
+
+`resolveIdentity` is where the held change gets its rights. Applying runs the operation as the proposer, with the
+proposer's request, `enforceAbac` and `authorizationFactRevalidator`, and asks each approver's policies again with theirs.
+Nothing bound to the person who calls `apply` reaches either check. An application with attribute policies returns an
+enforcer built for that identity (and `operationKey`):
+
+```ts
+return {
+  request,
+  enforceAbac: { enforce: (action, record, changedFields) => authorizer.assertWrite({ action, record, ...(changedFields ? { changedFields } : {}) }) },
+}
+```
+
+Answering `enforceAbac: null` while the caller of `apply` carries an enforcer is refused. The HTTP handlers always give
+the caller one, so an application served by them returns an enforcer.
 
 The proposer can never approve, whatever `authorize` answers. `approval.separationOfDuties` on the operation adds further
 restrictions.
@@ -81,6 +97,9 @@ const applied = await approvals.apply(env("alice"), reviewed)
 `approve` never applies on its own. An approver sends the digest of the input they reviewed (`get` returns the input and
 the digest). One `reject` closes the proposal; the proposer can `withdraw` it. Every record of one proposal in the audit
 log carries its id as `metadata.approvalId` and `metadata.correlationId`.
+
+When a counted approver loses the right to approve (removed, suspended, or their policy withdrawn), the proposal cannot
+be applied, and one decision per person means nobody can replace theirs in it. Withdraw it and propose the change again.
 
 ## Store it
 
@@ -105,6 +124,9 @@ Each handler has the steps of a write handler: session, CSRF, module admission (
 `withdraw`, `apply`, `read` on the module `approvals`), rate limit and `Idempotency-Key`. Give the normalization one route
 binding per method, keyed `approvals.<method>`. `apply` answers with the proposal, not with the operation's result.
 `createApprovalRouteContracts()` from `@xonava/adapters/openapi` documents the seven routes.
+
+While proposing, the held operation's `authorize` sees the caller's own enforcer, which over HTTP is built from the
+policies of the module `approvals`: allow there what that `authorize` enforces. Applying uses `resolveIdentity`'s.
 
 ## Keep the tables small
 

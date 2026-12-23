@@ -2,11 +2,13 @@
 import { createApprovalHandlers } from "@xonava/adapters/http"
 import type { ApprovalHandlerOptions } from "@xonava/adapters/http"
 import { DrizzleEntityRegistry, registerPgApprovalEntities } from "@xonava/adapters/drizzle-pg"
-import { approvalRetentionPrune, createApprovalService, type ApprovalServiceOptions } from "@xonava/core/approval"
+import { approvalRetentionPrune, createApprovalService, type ApprovalServiceOptions, type ResolvedApprovalIdentity } from "@xonava/core/approval"
+import type { createAbacAuthorizer, RequestContext } from "@xonava/core/domain"
 import { createOperation, type OperationEnvironment } from "@xonava/core/operation"
 import { updateCommand, checkCommand, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan } from "@xonava/core/security"
 
+type AbacAuthorizer = ReturnType<typeof createAbacAuthorizer>
 interface Account { id: string; tenantId: string; creditLimit: number; version: number }
 export const ACCOUNT: VersionedEntityDescriptor<Account> = {
   name: "accounts", primaryKey: "id", tenantField: "tenantId", versionField: "version",
@@ -61,14 +63,23 @@ export const setCreditLimit = createOperation<SetLimit, { creditLimit: number }>
 }).definition
 // --8<-- end
 
-export function createService(resolveRequest: ApprovalServiceOptions["resolveRequest"], mayDecide: (userId: string) => boolean) {
+/** What `resolveIdentity` answers where the application has attribute policies. */
+export function resolvedWithPolicies(request: RequestContext, authorizer: AbacAuthorizer): ResolvedApprovalIdentity {
+  return {
+  request,
+  enforceAbac: { enforce: (action, record, changedFields) => authorizer.assertWrite({ action, record, ...(changedFields ? { changedFields } : {}) }) },
+}
+}
+
+export function createService(resolveIdentity: ApprovalServiceOptions["resolveIdentity"], mayDecide: (userId: string) => boolean) {
   // --8<-- service
   const approvals = createApprovalService({
     operations: [setCreditLimit],
     // One question per action: propose, approve, reject, withdraw, apply or read.
     authorize: ({ action, operation }) => (action === "approve" || action === "reject" ? mayDecide(operation.request!.identity.actor.id) : true),
-    // The stored identity's rights as they are now, or null when it has none. Applying asks for the proposer and every approver.
-    resolveRequest,
+    // The stored identity as it is now: { request, enforceAbac, authorizationFactRevalidator? }, or null when it has no
+    // rights left. `enforceAbac: null` says the application uses no attribute policies; leaving it out is refused.
+    resolveIdentity,
   })
   // --8<-- end
   return approvals

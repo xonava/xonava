@@ -26,7 +26,7 @@ describe("approvals guide (docs/guides/approvals.md)", () => {
     const memory = createInMemoryApprovalProvider({ transactions })
     await memory.persistence.repository(ACCOUNT).insert({ id: "acct-1", tenantId: "t1", creditLimit: 1_000, version: 1 })
     const env = (userId: string) => createOperationContext({ persistence: memory.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, request: request(identityOf(userId), "t1"), auditSinkFactory: memory.auditSinkFactory })
-    const approvals = createService(({ identity, tenantId }) => request(identity, tenantId), (userId) => userId !== "mallory")
+    const approvals = createService(({ identity, tenantId }) => ({ request: request(identity, tenantId), enforceAbac: null }), (userId) => userId !== "mallory")
     const { proposal, applied } = await raiseLimit(approvals, env)
     expect(proposal.requiredApprovals).toBe(2)
     expect(applied).toMatchObject({ approval: { status: "applied" }, result: { creditLimit: 250_000 } })

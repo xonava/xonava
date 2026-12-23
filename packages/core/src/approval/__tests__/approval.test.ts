@@ -12,7 +12,7 @@ import { Predicate } from "../../domain/predicate"
 import { createFieldEncryption } from "../../encryption/fieldEncryption"
 import { checkCommand, deleteCommand, insertCommand, updateCommand } from "../../persistence/atomicBatchCommands"
 import type { PersistenceProvider, VersionedEntityDescriptor } from "../../persistence/provider"
-import { createUnrestrictedMutationPlan } from "../../security/authorizedExecutionPlan"
+import { createAuthorizedExecutionPlan, createUnrestrictedMutationPlan } from "../../security/authorizedExecutionPlan"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { sha256Hex } from "../../serialization/sha256"
 import { createApprovalGuardedPersistenceProvider, protectApprovalEntity } from "../../operation/approvalEntities"
@@ -53,7 +53,7 @@ function request(userId: string, tenantId = "tenant-1", operationKey = "orders.a
   }, new Date(NOW))
 }
 
-function setup(options: { transactions?: boolean; approval?: Partial<OperationApprovalConfig<Input>>; service?: Partial<ApprovalServiceOptions>; batchKind?: boolean; fail?: { next: boolean } } = {}) {
+function setup(options: { transactions?: boolean; approval?: Partial<OperationApprovalConfig<Input>>; service?: Partial<ApprovalServiceOptions>; batchKind?: boolean; fail?: { next: boolean }; authorizeRun?: (operation: { request?: RequestContext }) => { allowed: boolean; plan?: ReturnType<typeof createUnrestrictedMutationPlan> } } = {}) {
   const memory = createMemory(options.transactions === false ? { transactions: false } : {})
   const revoked = new Set<string>()
   const denied = new Set<string>()
@@ -82,7 +82,7 @@ function setup(options: { transactions?: boolean; approval?: Partial<OperationAp
     ...(fail.next ? [checkCommand({ entity: ORDER, id: "absent" })] : []),
   ]
   const common = {
-    key: "orders.amount", kind: "mutation" as const, idempotency: { mode: "required" as const }, authorization: { authorize }, approval,
+    key: "orders.amount", kind: "mutation" as const, idempotency: { mode: "required" as const }, authorization: { authorize: options.authorizeRun ? async ({ operation }: { operation: { request?: RequestContext } }) => options.authorizeRun!(operation) : authorize }, approval,
     audit: { action: "order.amount", resourceType: "order", auditGuarantee: "atomic" as const, resolveResourceId: ({ input }: { input: Input }) => input.orderId, extractNewValue: ({ input }: { input: Input }) => ({ ...input }), fieldClassification: { note: "omit" as const } },
   }
   const operation = createOperation<Input, number>(options.batchKind
@@ -103,7 +103,7 @@ function setup(options: { transactions?: boolean; approval?: Partial<OperationAp
       actions.push(action)
       return !denied.has(`${action}:${operation.request!.identity.actor.id}`)
     },
-    resolveRequest: ({ identity, tenantId }) => (revoked.has(identity.actor.id) ? null : request(identity.actor.id, tenantId)),
+    resolveIdentity: ({ identity, tenantId }) => (revoked.has(identity.actor.id) ? null : { request: request(identity.actor.id, tenantId), enforceAbac: null }),
     ...options.service,
   })
   const env = (userId: string, tenantId = "tenant-1", operationKey = "orders.amount"): OperationEnvironment => createOperationContext({
@@ -283,9 +283,39 @@ describe("who may decide", () => {
     expect(t.order().amount).toBe(1)
   })
 
+  it("refuses a resolver answer without an explicit enforcer, or with a broken one", async () => {
+    for (const answer of [{}, { enforceAbac: undefined }, { enforceAbac: {} }]) {
+      const t = setup({ service: { resolveIdentity: (({ identity }: { identity: { actor: { id: string } } }) => ({ request: request(identity.actor.id), ...answer })) as never } })
+      const view = await t.approved()
+      await expect(t.apply(view)).rejects.toThrow(/enforceAbac.*Fix:/)
+      expect(t.order().amount).toBe(1)
+    }
+    const bare = setup({ service: { resolveIdentity: (({ identity }: { identity: { actor: { id: string } } }) => request(identity.actor.id)) as never } })
+    await expect(bare.apply(await bare.approved())).rejects.toThrow("Fix:")
+  })
+
+  it("revalidates the held operation with the proposer's revalidator, never the applier's", async () => {
+    let applier = 0
+    let proposer = 0
+    const fact = { factKey: "grade", version: "1", observedAt: NOW, revalidation: { kind: "transaction-check" as const, checkKey: "grade" } }
+    for (const resolved of [false, true]) {
+      const t = setup({
+        authorizeRun: (operation) => ({ allowed: true, plan: createAuthorizedExecutionPlan({ ...createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: new Set(["amount"]) }), dynamicFacts: [fact] }) }),
+        service: { resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: null, ...(resolved ? { authorizationFactRevalidator: { revalidate: async () => { proposer += 1; return true } } as never } : {}) }) },
+      })
+      const view = await t.approved()
+      const environment = { ...t.env("carol"), authorizationFactRevalidator: { revalidate: async () => { applier += 1; return true } } as never }
+      const run = t.service.apply(environment, { approvalId: view.id, inputDigest: view.inputDigest })
+      if (resolved) await run
+      else await expect(run).rejects.toThrow("revalidator")
+    }
+    expect(applier).toBe(0)
+    expect(proposer).toBeGreaterThan(0)
+  })
+
   it("refuses a resolved request for another identity or tenant", async () => {
     for (const forged of [request("alice", "tenant-2"), request("eve")]) {
-      const t = setup({ service: { resolveRequest: () => forged } })
+      const t = setup({ service: { resolveIdentity: () => ({ request: forged!, enforceAbac: null }) } })
       const view = await t.approved()
       await expect(t.apply(view)).rejects.toThrow("no longer has the rights")
     }
@@ -347,11 +377,11 @@ describe("state", () => {
     const held = await moved.approved()
     const service = createApprovalService({
       operations: [createOperation({ ...moved.operation, approval: { ...moved.operation.approval!, definitionVersion: (version += 1) } } as OperationDefinition<Input, number>).definition],
-      authorize: () => true, resolveRequest: ({ identity }) => request(identity.actor.id),
+      authorize: () => true, resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: null }),
     })
     await expect(service.apply(moved.env("carol"), { approvalId: held.id, inputDigest: held.inputDigest })).rejects.toThrow("unknown or has changed")
     await expect(service.approve(moved.env("erin"), { approvalId: held.id, inputDigest: held.inputDigest })).rejects.toThrow("is approved")
-    const unknown = createApprovalService({ operations: [], authorize: () => true, resolveRequest: () => null })
+    const unknown = createApprovalService({ operations: [], authorize: () => true, resolveIdentity: () => null })
     await expect(unknown.apply(moved.env("carol"), { approvalId: held.id, inputDigest: held.inputDigest })).rejects.toThrow("unknown or has changed")
     await expect(unknown.propose(moved.env("alice"), { operationKey: "orders.amount", input: {} })).rejects.toThrow("not registered")
   })
@@ -491,7 +521,7 @@ describe("no way around it", () => {
       approval: { requiredApprovals: 1, expiresInMs: 1_000, definitionVersion: 1, input: inputSchema, capture: () => ({ resourceType: "vault", resourceId: "1", version: "a" }) },
       execute: async ({ operation }) => { await operation.persistence.repository(vault).insert({ id: "1" }) },
     } as OperationDefinition<Input, void>).definition
-    const service = createApprovalService({ operations: [write], authorize: () => true, resolveRequest: ({ identity }) => request(identity.actor.id) })
+    const service = createApprovalService({ operations: [write], authorize: () => true, resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: null }) })
     const environment = (user: string) => ({ ...t.env(user), requireMutationPlan: false })
     const view = await service.propose(environment("alice"), { operationKey: "vault.write", input })
     await service.approve(environment("bob"), { approvalId: view.id, inputDigest: view.inputDigest })
@@ -569,10 +599,10 @@ describe("definitions", () => {
       await expect(t.apply(view)).rejects.toThrow("does not check the target")
     }
     await expect(setup({ approval: { capture: () => ({ resourceType: "order" }) as never } }).propose()).rejects.toThrow("did not return")
-    expect(() => createApprovalService({ operations: [createOperation({ ...base, approval: undefined } as never).definition], authorize: () => true, resolveRequest: () => null })).toThrow("declares none")
+    expect(() => createApprovalService({ operations: [createOperation({ ...base, approval: undefined } as never).definition], authorize: () => true, resolveIdentity: () => null })).toThrow("declares none")
     const operation = setup().operation
-    expect(() => createApprovalService({ operations: [operation, operation], authorize: () => true, resolveRequest: () => null })).toThrow("twice")
+    expect(() => createApprovalService({ operations: [operation, operation], authorize: () => true, resolveIdentity: () => null })).toThrow("twice")
     expect(() => createApprovalService({ operations: [], authorize: () => true } as never)).toThrow("Fix:")
-    expect(() => createApprovalService({ operations: [], authorize: () => true, resolveRequest: () => null, maxPayloadBytes: 0 })).toThrow("maxPayloadBytes")
+    expect(() => createApprovalService({ operations: [], authorize: () => true, resolveIdentity: () => null, maxPayloadBytes: 0 })).toThrow("maxPayloadBytes")
   })
 })

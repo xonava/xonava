@@ -3,7 +3,7 @@ import type { IdempotencyPort } from "@xonava/core/events"
 import { createOperation } from "@xonava/core/operation"
 import { type VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution } from "@xonava/core/security"
-import { bindAbacSecurityDigest, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
+import { bindAbacSecurityDigest, ForbiddenError, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
 import { describe, expect, it, vi } from "vitest"
 import { createInMemoryApprovalProvider } from "../../../../testing/src/in-memory-approvals"
 import { generateOpenApiDocument } from "../../openapi"
@@ -18,11 +18,11 @@ const ORDER: VersionedEntityDescriptor<Order> = { name: "orders", primaryKey: "i
 type Input = { amount: number }
 const METHODS = ["propose", "approve", "reject", "withdraw", "apply", "get", "list"] as const
 
-const bundle = (moduleKey: string) => bindAbacSecurityDigest({
+const bundle = (moduleKey: string, updates: readonly string[] = ["update"]) => bindAbacSecurityDigest({
   mode: "platform", moduleKey, context: {}, defaultEffect: "deny", fieldCatalog: {},
   policies: [{
     source: { policyId: "allow", scopeType: "platform_default" }, moduleKey, effect: "allow", priority: 1,
-    payload: { actions: [...METHODS, "read", "manage"], capabilities: ["manage"], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } } },
+    payload: { actions: [...METHODS, "read", "manage", ...updates], capabilities: ["manage"], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } } },
     compiledConditions: { kind: "literal", value: true },
   }],
 } as never)
@@ -47,6 +47,8 @@ function idempotencyPort(): SerializedResponseIdempotencyPort & { markCommittedI
 }
 
 function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
+  /** What `resolveIdentity` says about attribute policies: the proposer's denies, allows, or there are none. */
+  const policies = { proposer: "allow" as "allow" | "deny" | "none" }
   const memory = createInMemoryApprovalProvider()
   const operation = createOperation<Input, number>({
     key: "orders.amount", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" },
@@ -57,6 +59,7 @@ function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
       capture: async ({ operation }) => ({ resourceType: "order", resourceId: "o-1", version: (await operation.persistence.repository<Order, string>(ORDER).findById("o-1"))!.version }),
     },
     execute: async ({ operation, input }) => {
+      operation.enforceAbac?.enforce("update", { id: "o-1" })
       await operation.persistence.repository<Order, string>(ORDER).update("o-1", { amount: input.amount }, { optimisticConcurrency: { expectedVersion: 1 } })
       return 4242
     },
@@ -75,15 +78,17 @@ function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
   } as never
   const service = createApprovalService({
     operations: [operation], authorize: () => true,
-    resolveRequest: ({ identity, tenantId }) => {
+    resolveIdentity: ({ identity, tenantId }) => {
       const scope = { kind: "tenant", tenantId } as const
       const scopeId = encodeExecutionScopeId(scope)
       const now = "2026-09-10T00:00:00.000Z"
-      return freezeRequestContext({
+      const enforceAbac = policies.proposer === "none" ? null : { enforce: () => { if (policies.proposer === "deny" && identity.actor.id === "alice") throw new ForbiddenError("The proposer's policy denies the change.") } }
+      const request = freezeRequestContext({
         requestId: "r-1", correlationId: "c-1", identity, scope, scopeId,
         authority: { identity, correlationId: "c-1", grant: { grantId: "g-1", source: { kind: "route", routeKey: "x" }, target: { scope, scopeId }, purpose: "test", reason: "test", issuedAt: now, policy: { policyKey: "test", policyVersion: 1, policyDigest: "test", evaluatedAt: now, authorizationModel: "snapshot" }, delegationChain: [], impersonation: { kind: "none" } } },
         route: { routeKey: "x", operationKey: "orders.amount", definitionVersion: 1 }, signal: new AbortController().signal,
       }, new Date(now))
+      return { request, enforceAbac }
     },
   })
   const deps: FrameworkAdapterDeps = { assertValidCsrf: vi.fn(), resolveAbacBundle: vi.fn(async ({ moduleKey }) => bundle(moduleKey)), resolveModuleAuthorizationFacts: allowAllModuleFacts, createIdempotencyPort: <T>() => port as unknown as IdempotencyPort<T> }
@@ -106,7 +111,7 @@ function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
     return { status: response.status, body }
   }
   const seed = () => memory.persistence.repository<Order, string>(ORDER).insert({ id: "o-1", tenantId: "t1", amount: 1, version: 1 })
-  return { call, seed, memory, deps }
+  return { call, seed, memory, deps, policies }
 }
 
 describe("approval HTTP handlers", () => {
@@ -136,6 +141,29 @@ describe("approval HTTP handlers", () => {
     expect(listed.body.rows).toHaveLength(1)
     expect((await t.call("list", { as: "bob", query: "?pageSize=101" })).status).toBe(400)
     expect((await t.call("list", { as: "bob", query: "?extra=1" })).status).toBe(400)
+  })
+
+  it("applies under the proposer's policies, not the applying caller's", async () => {
+    const t = setup()
+    await t.seed()
+    const approved = async () => {
+      const { id, inputDigest } = (await t.call("propose", { body: { operationKey: "orders.amount", input: { amount: 7 } } })).body as { id: string; inputDigest: string }
+      await t.call("approve", { as: "bob", id, body: { inputDigest } })
+      return { as: "carol", id, body: { inputDigest } }
+    }
+    const held = await approved()
+    // The applier's module policies allow the update; the proposer's deny it.
+    t.policies.proposer = "deny"
+    expect((await t.call("apply", held)).status).toBe(403)
+    // No policies for the proposer, while the caller is held to some: a misconfiguration, never an unchecked run.
+    t.policies.proposer = "none"
+    expect((await t.call("apply", held)).status).toBe(500)
+    expect(t.memory.rows("orders")[0]).toMatchObject({ amount: 1 })
+    // The applier's module policies do not allow the update; the proposer's do.
+    t.policies.proposer = "allow"
+    vi.mocked(t.deps.resolveAbacBundle).mockImplementation(async ({ moduleKey }) => bundle(moduleKey, []))
+    expect(await t.call("apply", held)).toMatchObject({ status: 200, body: { status: "applied" } })
+    expect(t.memory.rows("orders")[0]).toMatchObject({ amount: 7 })
   })
 
   it("rejects, withdraws, and answers another tenant's proposal as a missing one", async () => {

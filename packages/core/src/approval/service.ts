@@ -1,5 +1,7 @@
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError, type ExecutionIdentity, type RequestContext } from "../domain"
 import { freezeRequestContext } from "../domain/requestContext"
+import type { AbacWriteEnforcer } from "../security/abac"
+import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import { toValidationSchema } from "../domain/schemaValidation"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { FieldEncryption } from "../encryption/fieldEncryption"
@@ -71,12 +73,22 @@ export interface ApprovalAuthorizationArgs {
   readonly approval?: ApprovalView
 }
 
-export interface ResolveApprovalRequestArgs {
+export interface ResolveApprovalIdentityArgs {
   /** The stored identity of the proposer or of one approver. */
   readonly identity: ExecutionIdentity
   readonly tenantId: string
   readonly operationKey: string
   readonly purpose: "proposer" | "approver"
+}
+
+/** What `resolveIdentity` answers for one stored identity. */
+export interface ResolvedApprovalIdentity {
+  /** A request context of that identity in the proposal's tenant. */
+  readonly request: RequestContext
+  /** That identity's attribute policies, or an explicit `null`: the application uses none. A missing key is refused. */
+  readonly enforceAbac: AbacWriteEnforcer | null
+  /** Revalidates the dynamic facts of that identity's authorization. */
+  readonly authorizationFactRevalidator?: AuthorizationFactRevalidator
 }
 
 export interface ApprovalServiceOptions {
@@ -85,10 +97,10 @@ export interface ApprovalServiceOptions {
   /** Who may propose, approve, reject, withdraw, apply and read. */
   readonly authorize: (args: ApprovalAuthorizationArgs) => Promise<AuthorizationDecision | boolean> | AuthorizationDecision | boolean
   /**
-   * A request context for a stored identity with the rights that identity has NOW, or null when it has none (removed,
-   * suspended). Applying authorizes the proposer and every counted approver again with it.
+   * A stored identity with the rights it has NOW, or null when it has none (removed, suspended). Applying authorizes the
+   * proposer and every counted approver again with these values only; nothing bound to the caller who applies reaches them.
    */
-  readonly resolveRequest: (args: ResolveApprovalRequestArgs) => Promise<RequestContext | null> | RequestContext | null
+  readonly resolveIdentity: (args: ResolveApprovalIdentityArgs) => Promise<ResolvedApprovalIdentity | null> | ResolvedApprovalIdentity | null
   /** Seals stored inputs. Required to hold inputs with credential-like or encrypted-field values. */
   readonly fieldEncryption?: FieldEncryption
   /** Largest stored input, in bytes of canonical JSON (default 65536). */
@@ -175,10 +187,31 @@ const overlaps = (a: ExecutionIdentity, b: ExecutionIdentity): boolean => [a.act
 /** The seven methods of the service. */
 export type ApprovalMethod = "propose" | "approve" | "reject" | "withdraw" | "apply" | "get" | "list"
 
+/**
+ * Whose each member of the environment is while a held operation is applied. A member added to `OperationEnvironment` does
+ * not compile until it is listed here, and only the applier's are copied.
+ */
+const APPLY_ENVIRONMENT = {
+  persistence: "applier", runtimeCapabilities: "applier", services: "applier", signal: "applier", deadline: "applier",
+  executionBudget: "applier", nestingDepth: "applier", auditSink: "applier", auditSinkFactory: "applier", outboxSinkFactory: "applier",
+  auditSanitizer: "applier", maskingKey: "applier", requireMutationPlan: "applier", strictEffectTyping: "applier",
+  onCommittedEffectFailure: "applier", traceSpan: "applier",
+  request: "proposer", enforceAbac: "proposer", authorizationFactRevalidator: "proposer",
+  applyGrant: "service",
+} as const satisfies Record<keyof OperationEnvironment, "applier" | "proposer" | "service">
+
+function applierMembers(environment: OperationEnvironment): OperationEnvironment {
+  const members = Object.entries(APPLY_ENVIRONMENT).flatMap(([name, owner]) => {
+    const value = environment[name as keyof OperationEnvironment]
+    return owner === "applier" && value !== undefined ? [[name, value]] : []
+  })
+  return Object.fromEntries(members) as unknown as OperationEnvironment
+}
+
 export function createApprovalService(options: ApprovalServiceOptions) {
   const maxBytes = options.maxPayloadBytes ?? DEFAULT_APPROVAL_PAYLOAD_BYTES
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PAYLOAD_BYTES) throw new ConfigurationError(`Approval maxPayloadBytes must be a whole number from 1 to ${MAX_PAYLOAD_BYTES}. Fix: set it, or omit it for 65536.`)
-  if (typeof options.authorize !== "function" || typeof options.resolveRequest !== "function") throw new ConfigurationError("The approval service needs authorize and resolveRequest, because nothing may be decided or applied without them. Fix: pass both.")
+  if (typeof options.authorize !== "function" || typeof options.resolveIdentity !== "function") throw new ConfigurationError("The approval service needs authorize and resolveIdentity, because nothing may be decided or applied without them. Fix: pass both.")
   const definitions = new Map<string, Definition>()
   for (const candidate of options.operations) {
     const definition = validateOperationDefinition(candidate as OperationDefinition<unknown, unknown>)
@@ -450,19 +483,33 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     },
   })
 
-  /** The request of a stored identity with its current rights, or a refusal. The host's answer must be for that identity and tenant. */
-  async function currentRequest(identity: ExecutionIdentity, tenantId: string, operationKey: string, purpose: "proposer" | "approver"): Promise<RequestContext> {
-    const request = await options.resolveRequest({ identity, tenantId, operationKey, purpose })
-    if (request === null || request === undefined || request.scope.kind !== "tenant" || request.scope.tenantId !== tenantId || !sameIdentity(request.identity, identity)) {
-      throw new ForbiddenError(`The ${purpose} of this proposal no longer has the rights it needs.`)
-    }
-    return request
+  /**
+   * The rights of a stored identity now, or a refusal. The host's answer must be for that identity and tenant, and must say
+   * which attribute policies apply: an unsaid one would leave `operation.enforceAbac?.enforce` unchecked.
+   */
+  async function currentIdentity(environment: OperationEnvironment, identity: ExecutionIdentity, tenantId: string, operationKey: string, purpose: "proposer" | "approver"): Promise<ResolvedApprovalIdentity> {
+    const resolved = await options.resolveIdentity({ identity, tenantId, operationKey, purpose })
+    const refused = () => new ForbiddenError(`The ${purpose} of this proposal no longer has the rights it needs.`)
+    if (resolved === null || resolved === undefined) throw refused()
+    const enforceAbac = resolved.enforceAbac
+    if (enforceAbac !== null && typeof enforceAbac?.enforce !== "function") throw new ConfigurationError(`resolveIdentity answered without enforceAbac for the ${purpose}. Fix: return the identity's AbacWriteEnforcer, or enforceAbac: null when the application uses no attribute policies.`)
+    if (enforceAbac === null && environment.enforceAbac !== undefined) throw new ConfigurationError(`resolveIdentity answered enforceAbac: null for the ${purpose}, but the caller of apply is held to attribute policies. Fix: return the identity's AbacWriteEnforcer.`)
+    const { request } = resolved
+    if (request?.scope.kind !== "tenant" || request.scope.tenantId !== tenantId || !sameIdentity(request.identity, identity)) throw refused()
+    return resolved
   }
+
+  /** The members of an environment that belong to one identity. Absent means none, never the caller's. */
+  const boundTo = (resolved: ResolvedApprovalIdentity) => ({
+    request: resolved.request,
+    ...(resolved.enforceAbac === null ? {} : { enforceAbac: resolved.enforceAbac }),
+    ...(resolved.authorizationFactRevalidator === undefined ? {} : { authorizationFactRevalidator: resolved.authorizationFactRevalidator }),
+  })
 
   interface Ready {
     readonly record: ApprovalRecord
     readonly parsed: unknown
-    readonly proposer: RequestContext
+    readonly proposer: ResolvedApprovalIdentity
   }
 
   /** Everything applying needs to hold, other than what the business transaction itself compares. */
@@ -485,13 +532,13 @@ export function createApprovalService(options: ApprovalServiceOptions) {
         for (const approval of approvals) {
           const identity = JSON.parse(approval.approver) as StoredApprover
           if (overlaps(identity, authority.identity)) throw new ForbiddenError("The proposer of a change cannot approve it.")
-          const request = await currentRequest(identity, tenantId, record.operationKey, "approver")
-          const asApprover: AuthorizationOperationContext = { ...operation, request, ...(environment.enforceAbac === undefined ? {} : { enforceAbac: environment.enforceAbac }) }
+          const resolved = await currentIdentity(environment, identity, tenantId, record.operationKey, "approver")
+          const asApprover: AuthorizationOperationContext = { ...operation, ...boundTo(resolved) }
           if (!(await decide("approve", asApprover, record.operationKey, view)).allowed) throw new ForbiddenError("An approver of this proposal may no longer approve it.")
           const allowed = await definition.approval.separationOfDuties?.({ proposer: authority.identity, approver: identity, input: parsed })
           if (allowed !== undefined && allowed !== true) throw new ForbiddenError("Separation of duties no longer allows an approval of this proposal.")
         }
-        ready.value = { record, parsed, proposer: await currentRequest(authority.identity, tenantId, record.operationKey, "proposer") }
+        ready.value = { record, parsed, proposer: await currentIdentity(environment, authority.identity, tenantId, record.operationKey, "proposer") }
         return null
       },
     }).definition
@@ -532,10 +579,12 @@ export function createApprovalService(options: ApprovalServiceOptions) {
       },
     })
     const inherited = (environment as { readonly commitMarkers?: readonly unknown[] }).commitMarkers ?? []
+    const held = boundTo(proposer)
     const operation = {
-      ...environment,
-      // The held operation runs as the proposer; cancellation and deadline stay the applier's.
-      request: correlate(proposer, record.id, new Date(now()), environment.request!.signal),
+      ...applierMembers(environment),
+      // The held operation runs as the proposer, under the proposer's policies; cancellation and deadline stay the applier's.
+      ...held,
+      request: correlate(held.request, record.id, new Date(now()), environment.request!.signal),
       applyGrant: grant,
       commitMarkers: [...inherited, {
         name: "approval-apply",

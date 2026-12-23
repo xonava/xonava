@@ -107,7 +107,7 @@ describe("retention", () => {
 })
 
 describe("service options", () => {
-  const options = { operations: [createOperation({ ...standard, approval } as never).definition], authorize: () => true, resolveRequest: () => null }
+  const options = { operations: [createOperation({ ...standard, approval } as never).definition], authorize: () => true, resolveIdentity: () => null }
   it("bounds the held payload", () => {
     for (const maxPayloadBytes of [0, 1.5, 1_000_001]) expect(() => createApprovalService({ ...options, maxPayloadBytes })).toThrow("maxPayloadBytes must be a whole number from 1 to 1000000")
     for (const maxPayloadBytes of [1, 1_000_000]) expect(() => createApprovalService({ ...options, maxPayloadBytes })).not.toThrow()

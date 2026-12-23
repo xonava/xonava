@@ -579,6 +579,8 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   may be ordered after the apply instead of refusing it. On MySQL such a change waits for the apply.
 - Applying over HTTP does not invalidate CRUD cache tags of the written entity; a cached route needs its own invalidation.
 - Proposals need a tenant request.
+- When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
+- Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
 
 ## Secrets providers (0.10)
 

@@ -1,8 +1,8 @@
 import { APPROVAL_ENTITY, approvalRetentionPrune, createApprovalService, type ApprovalTarget, type ApprovalView } from "@xonava/core/approval"
-import { encodeExecutionScopeId, freezeRequestContext, Predicate, type Principal, type RequestContext } from "@xonava/core/domain"
+import { encodeExecutionScopeId, ForbiddenError, freezeRequestContext, Predicate, type Principal, type RequestContext } from "@xonava/core/domain"
 import { createOperation, createOperationContext, type OperationEnvironment } from "@xonava/core/operation"
 import { checkCommand, updateCommand, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
-import { createUnrestrictedMutationPlan } from "@xonava/core/security"
+import { createUnrestrictedMutationPlan, type AbacWriteEnforcer } from "@xonava/core/security"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 
 export interface ApprovalContractOrder { id: string; tenantId: string; amount: number; version: number }
@@ -77,6 +77,12 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
     /** Awaited after an approval has read the proposal and its decisions, before it writes. */
     let holdDecision: (() => Promise<unknown>) | undefined
     const revoked = new Set<string>()
+    /** Policy answers, `<action>:<user>`; `abac` says whether the resolver hands out enforcers. */
+    const policyDenied = new Set<string>()
+    let abac = false
+    const enforcerFor = (userId: string): AbacWriteEnforcer => ({
+      enforce(action) { if (policyDenied.has(`${action}:${userId}`)) throw new ForbiddenError(`The policy of ${userId} denies ${action}.`) },
+    })
 
     const orders = () => harness.persistence.repository<ApprovalContractOrder, string>(APPROVAL_CONTRACT_ORDER)
     const order = async () => (await orders().findById("order-1"))!
@@ -91,7 +97,10 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
       const common = {
         key: `contract.${kind}`, kind: "mutation" as const, idempotency: { mode: "required" as const },
         authorization: {
-          authorize: async ({ operation }: { operation: { request?: RequestContext } }) => ({ allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: new Set(["id", "tenantId", "amount", "version"]) }) }),
+          authorize: async ({ operation }: { operation: { request?: RequestContext; enforceAbac?: AbacWriteEnforcer } }) => {
+            operation.enforceAbac?.enforce("run", {})
+            return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: new Set(["id", "tenantId", "amount", "version"]) }) }
+          },
         },
         audit: { action: "order.amount", resourceType: "order", auditGuarantee: "atomic" as const, resolveResourceId: ({ input }: { input: Input }) => input.orderId },
         approval: {
@@ -113,7 +122,8 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
         ? { ...common, atomicity: { kind: "atomic-batch" }, commands: "semantic", prepare }
         : {
             ...common, atomicity: { kind: "standard", mode: "required" },
-            execute: async ({ operation, input }: { operation: { persistence: { repository: PersistenceProvider["repository"] } }; input: Input }) => {
+            execute: async ({ operation, input }: { operation: { persistence: { repository: PersistenceProvider["repository"] }; enforceAbac?: AbacWriteEnforcer }; input: Input }) => {
+              operation.enforceAbac?.enforce("write", {})
               const repository = operation.persistence.repository<ApprovalContractOrder, string>(APPROVAL_CONTRACT_ORDER)
               const current = (await repository.findById(input.orderId))!
               await repository.update(input.orderId, { amount: input.amount }, { optimisticConcurrency: { expectedVersion: current.version } })
@@ -126,12 +136,16 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
 
     const service = createApprovalService({
       operations: [definition("standard"), definition("atomic-batch")],
-      authorize: () => true,
-      resolveRequest: ({ identity, tenantId }) => (revoked.has(identity.actor.id) ? null : request(identity.actor.id, tenantId)),
+      authorize: ({ action, operation }) => {
+        if (action === "approve") operation.enforceAbac?.enforce("decide", {})
+        return true
+      },
+      resolveIdentity: ({ identity, tenantId }) => (revoked.has(identity.actor.id) ? null : { request: request(identity.actor.id, tenantId), enforceAbac: abac ? enforcerFor(identity.actor.id) : null }),
     })
     const env = (userId: string, tenantId = "tenant-1"): OperationEnvironment => createOperationContext({
       persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, request: request(userId, tenantId),
       auditSinkFactory: harness.auditSinkFactory, clock: { now: () => new Date(Date.now() + offset) },
+      ...(abac ? { enforceAbac: enforcerFor(userId) } : {}),
       idGenerator: () => `approval-contract-${++ids}`,
     })
 
@@ -144,6 +158,8 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
       failNext = false
       holdCapture = holdDecision = undefined
       revoked.clear()
+      policyDenied.clear()
+      abac = false
     })
 
     for (const kind of ["standard", "atomic-batch"] as const) {
@@ -171,6 +187,29 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
           const audit = await harness.audit()
           expect(audit.map((record) => record.action).sort()).toEqual(["approval.applied", "approval.approved", "approval.approved", "approval.proposed", "order.amount"])
           for (const record of audit) expect(typeof record.metadata === "string" ? JSON.parse(record.metadata) : record.metadata).toEqual({ approvalId: view.id, correlationId: view.id })
+        })
+
+        it("applies under the proposer's and each approver's policies, never the applier's", async () => {
+          abac = true
+          const view = await approved()
+          policyDenied.add("run:alice")
+          await expect(apply(view)).rejects.toThrow("policy of alice")
+          policyDenied.clear()
+          policyDenied.add("decide:bob")
+          await expect(apply(view)).rejects.toThrow("policy of bob")
+          expect(await order()).toMatchObject({ amount: 1, version: 1 })
+          policyDenied.clear()
+          for (const action of ["run", "write", "decide"]) policyDenied.add(`${action}:carol`)
+          await apply(view)
+          expect((await order()).amount).toBe(50)
+        })
+
+        it("refuses a resolver with no policies when the applier has some", async () => {
+          const view = await approved()
+          const applier = { ...env("carol"), enforceAbac: enforcerFor("carol") }
+          await expect(service.apply(applier, decision(view))).rejects.toThrow("Fix:")
+          expect(await status(view)).toBe("approved")
+          expect((await order()).amount).toBe(1)
         })
 
         it("leaves a failed write approved and re-appliable", async () => {

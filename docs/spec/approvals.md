@@ -32,10 +32,30 @@ per action (`propose`, `approve`, `reject`, `withdraw`, `apply`, `read`).
 - **withdraw** is for the proposer.
 - **apply** requires state `approved`, not expired, a matching digest, a registered operation with the same definition
   version, an input that still parses to the same JSON, the required number of decisions on that digest, the proposer and
-  every counted approver still allowed (through `resolveRequest`, the authorizer and `separationOfDuties`), and the captured
+  every counted approver still allowed (through `resolveIdentity`, the authorizer and `separationOfDuties`), and the captured
   target unchanged. The operation runs as the proposer. The transition to `applied` and its audit record commit in the same
   transaction or atomic batch as the business write: it applies at most once, and a failed write leaves it `approved`.
   On a transaction the apply is serializable and compares the target inside it; in an atomic batch `batchGuard` checks do.
+
+## Whose rights
+
+`resolveIdentity` answers `{ request, enforceAbac, authorizationFactRevalidator? }` for a stored identity, or `null` when it
+has no rights left. `enforceAbac` is a required key: that identity's write enforcer, or an explicit `null` meaning the
+application uses none. A missing or malformed value, and a `null` while the caller of `apply` carries an enforcer, MUST be
+refused as a configuration error. The held operation and each approver check MUST use only the resolved values for these
+three. Members of the operation environment while applying:
+
+| Members                                                                                             | Whose                   |
+|-----------------------------------------------------------------------------------------------------|-------------------------|
+| `request`, `enforceAbac`, `authorizationFactRevalidator`                                             | the proposer's, resolved |
+| `persistence`, `runtimeCapabilities`, `services`, `signal`, `deadline`, `executionBudget`, `nestingDepth` | the applier's      |
+| `auditSink`, `auditSinkFactory`, `outboxSinkFactory`, `auditSanitizer`, `maskingKey`, `requireMutationPlan`, `strictEffectTyping`, `onCommittedEffectFailure`, the tracing span | the applier's |
+| `applyGrant`                                                                                        | issued by the service   |
+
+The applier's members are deployment infrastructure, so `persistence` and the sinks MUST NOT be narrowed to the applying
+person's own rights. The idempotency receipt of `apply` is the applier's. Idempotency, audit of the decision and the
+request's correlation and cancellation stay with the applier. While proposing, the held operation is authorized in the
+caller's environment, enforcer included: the caller is the proposer.
 
 ## Refusal of other paths
 

@@ -56,15 +56,12 @@ const listQuery = z.strictObject({
   page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional(),
 })
 
-/** The service takes its environment from the handler; the caller's module ABAC must not constrain the held operation. */
-function environmentOf(context: OperationEnvironment): OperationEnvironment {
-  const { enforceAbac: _caller, ...environment } = context
-  return environment
-}
-
 /**
  * HTTP handlers for the approval service, with the steps every write handler has (session, CSRF, module admission, rate limit,
  * `Idempotency-Key`). A proposal of another tenant answers exactly as a missing one does: `404`.
+ *
+ * The writes keep the caller's own `enforceAbac` (built from the `moduleKey` policies). Applying never passes it to the held
+ * operation, which runs under what `resolveIdentity` answers for the proposer.
  */
 export function createApprovalHandlers(options: ApprovalHandlerOptions): ApprovalHandlers {
   const { service } = options
@@ -99,7 +96,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
       recoverCommittedResponse: async ({ resource, context }: { resource: { id: string }; context: RequestContext }) => (name === "propose" ? null : await rebuilt(context, resource.id)) as never,
       ...(name === "propose" ? { toResponse: (view: unknown) => frameworkJson(view, { status: 201 }) } : {}),
     }
-    writeRunners.set(args, (context, input) => run(environmentOf(context), input as never))
+    writeRunners.set(args, (context, input) => run(context, input as never))
     return createFrameworkWriteHandler(args as unknown as Parameters<typeof createFrameworkWriteHandler>[0])
   }
 
