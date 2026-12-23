@@ -10,7 +10,7 @@ import {
 import { DrizzleAuditSink, createDrizzleD1AuditChain } from "@xonava/adapters/drizzle-d1"
 import { createAuditSealer } from "@xonava/core/events"
 import { auditKeyring } from "../integration/shared/auditChain.js"
-import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
+import { createD1FrameworkSchema, xonavaIdempotencyAssertions } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
 import { recordD1 } from "./recorders.js"
 import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
@@ -86,7 +86,7 @@ beforeAll(async () => {
     .register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex })
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {
-    provider: () => createDrizzlePersistenceProvider({ db: session, registry, fieldEncryption: scaleEncryption } as never),
+    provider: () => createDrizzlePersistenceProvider({ db: drizzle(db as never), registry, fieldEncryption: scaleEncryption, mutationAssertionTable: xonavaIdempotencyAssertions } as never),
     jobs: createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } }) as never,
     schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
     workflows: new DrizzleD1WorkflowStore(db as never) as never,

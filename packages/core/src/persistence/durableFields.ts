@@ -213,7 +213,7 @@ export function assertDurablePredicate(entity: DurableCodecEntity, filter: Predi
  * of an insert or update are in the canonical encoded form, and the condition of an update or delete follows the predicate rule.
  */
 export function assertDurableCommand(entity: DurableCodecEntity, command: { readonly kind: "insert" | "update" | "delete" | "check"; readonly values?: object; readonly condition?: PredicateNode }): void {
-  if (command.values !== undefined) assertEncodedDurableFields(entity, command.values)
+  if (command.kind !== "delete" && command.kind !== "check" && command.values !== undefined) assertEncodedDurableFields(entity, command.values)
   if (command.kind !== "insert") assertDurablePredicate(entity, command.condition)
 }
 

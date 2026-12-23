@@ -60,7 +60,7 @@ describe("tenant-scoped semantic atomic batch", () => {
     await scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "1", condition: Predicate.eq("status", "open") })])
     const [check] = spy.mock.calls[0]![0] as [Extract<AtomicBatchCommand, { kind: "check" }>]
     expect(check.condition).toEqual(Predicate.and(Predicate.eq("status", "open"), Predicate.eq("tenantId", "tenant-a")))
-    await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "2" })])).rejects.toThrow("matched no row")
+    await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "2" })])).rejects.toThrow("batch condition did not match")
     await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity: globalEntity, id: "1" })])).rejects.toThrow(/Check refused: global entity "globals" cannot be checked/)
     expect(base.tables.rows!.map((row) => row.version)).toEqual([1, 1])
   })
