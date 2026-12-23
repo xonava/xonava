@@ -94,7 +94,7 @@ describe("scopes over CRUD handlers", () => {
       repo,
       list: () => handlers.list!(request("GET")),
       detail: () => handlers.detail!(request("GET"), { id: "w1" } as never),
-      create: () => handlers.create!(request("POST", { name: "n" }), { params: Promise.resolve({}) } as never),
+      create: () => handlers.create!(request("POST", { name: "n" })),
       update: () => handlers.update!(request("PATCH", { name: "n" }), { params: Promise.resolve({ id: "w1" }) } as never),
       remove: () => handlers.delete!(request("DELETE"), { params: Promise.resolve({ id: "w1" }) } as never),
     }
