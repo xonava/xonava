@@ -18,7 +18,7 @@ export function csvCellText(value: unknown, formulaGuard: boolean): string {
   if (value === null || value === undefined) return ""
   if (value instanceof Date) return value.toISOString()
   if (typeof value === "object") return JSON.stringify(value)
-  if (typeof value !== "string") return String(value as number | boolean | bigint)
+  if (typeof value !== "string") return String(value)
   return formulaGuard ? guardCsvFormula(value) : value
 }
 

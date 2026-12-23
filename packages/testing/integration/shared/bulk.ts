@@ -57,6 +57,11 @@ export interface AppOptions {
   readonly maxRows?: number
   /** Answers each authorization of a job; false means the requester lost the right. */
   readonly allowed?: () => boolean
+  /** Replacements for the handler tests of the adapters package. */
+  readonly runtime?: Record<string, unknown>
+  readonly stores?: Record<string, unknown>
+  readonly imports?: Record<string, unknown>
+  readonly exports?: Record<string, unknown>
 }
 
 export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
@@ -93,15 +98,17 @@ export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
     auditSinkFactory: () => ({ write: (record) => { audits.push({ action: record.action }); return Promise.resolve() } }),
     cursorIntegrity,
     runtimeCapabilities: { deferredExecution: true, cache: false },
+    ...options.runtime,
   }
   const objects = new InMemoryObjectStore()
   const mode = options.mode ?? "create"
   const bulk = createBulk(entity as never, runtime, {
-    import: { mode, ...(mode === "create" ? {} : { key: "sku" }), fields: ["sku", "name", "qty", "secret", "owner"], optional: ["secret"], maxRows: options.maxRows ?? 1000, batchSize: options.batchSize ?? 2, onError: options.onError ?? "continue" },
-    export: { fields: ["sku", "name", "qty", "secret", "owner"], maxRows: 400, partRows: 2 },
+    import: { mode, ...(mode === "create" ? {} : { key: "sku" }), fields: ["sku", "name", "qty", "secret", "owner"], optional: ["secret"], maxRows: options.maxRows ?? 1000, batchSize: options.batchSize ?? 2, onError: options.onError ?? "continue", ...options.imports },
+    export: { fields: ["sku", "name", "qty", "secret", "owner"], maxRows: 400, partRows: 2, ...options.exports },
   }, {
     objects, jobs: driver.jobs(), progress: driver.progress(), pageSize: 2, 
     resolveSession: async (authority) => options.allowed?.() === false ? null : trustedSession(authority.scope, authority.provenance.actor.id),
+    ...options.stores,
   })
   const crud = CRUD(entity as never, runtime)
   const handlers = bulk.handlers as Required<typeof bulk.handlers>
