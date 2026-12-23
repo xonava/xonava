@@ -20,6 +20,7 @@ export interface SeedNames {
   readonly outboxRecords: string
   readonly inboxRecords: string | null
   readonly approvals: string
+  readonly webhookDeliveries: string
 }
 
 /**
@@ -75,6 +76,12 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
   }
   if (names.inboxRecords === null) await deliveryRows("both", names.outboxRecords, "scope:msg-")
   else { await deliveryRows("outbox", names.outboxRecords, "scope:msg-"); await deliveryRows("inbox", names.inboxRecords, "scope:consumer:msg-") }
+  // webhook deliveries: twenty endpoints of one tenant in a hundred, 1.5% finished long ago and due for pruning.
+  await seedTable(d, names.webhookDeliveries, sizes.records, {
+    id: d.cat("'whd_'", d.pad(i, 9)), tenant_id: bucket(i, 100, [[10, "'t1'"]], "'t2'"), endpoint_id: d.cat("'whe_'", d.pad(`(${i} % 20)`, 2)), event_id: d.pad(i, 9),
+    event_type: "'order.created'", body: "'{}'", status: "'succeeded'", attempts: "1", generation: "1", history: "'[]'",
+    created_at: "'2030-01-01T00:00:00.000Z'", updated_at: bucket(i, 200, [[3, "'2020-01-01T00:00:00.000Z'"]], "'2030-01-01T00:00:00.000Z'"),
+  })
   await seedTable(d, names.audit, sizes.audit, {
     id: d.cat("'aud-'", d.pad(i, 9)), action: "'update'", resource_type: "'item'", resource_id: d.cat("'r'", i), actor_id: "'a'", actor_type: "'user'",
     created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),

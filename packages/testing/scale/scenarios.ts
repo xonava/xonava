@@ -66,6 +66,7 @@ export interface ScaleStores {
   auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
+  webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
   /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
   seedFairness(): Promise<void>
   /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
@@ -112,6 +113,11 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "schedule claim", touches: /\bschedules\b/i, rowsReadBudget: 600, run: () => stores.schedules.claimDueSchedules({ workerId: "scale-worker", limit: 10, leaseDurationMs: 60_000, now: now() }) },
     { name: "workflow admin list by status", touches: /workflows/i, rowsReadBudget: 600, run: () => stores.workflows.list({ status: "failed", limit: 50 }) },
     { name: "workflow instance prune", touches: /workflows/i, rowsReadBudget: 4000, run: () => stores.workflows.pruneInstances({ olderThanMs: 30 * DAY, limit: 50 }) },
+    { name: "webhook deliveries of one endpoint, first and next page", touches: /webhook_deliveries/i, rowsReadBudget: 600, run: async () => {
+      await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50 })
+      await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50, after: "whd_000000021" })
+    } },
+    { name: "webhook delivery prune", touches: /webhook_deliveries/i, rowsReadBudget: 4000, run: () => stores.webhooks.pruneDeliveries("2021-01-01T00:00:00.000Z", 50) },
     { name: "outbox delivery due discovery", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.outbox.listDue({ limit: 10, now: now() }) },
     { name: "inbox due discovery", touches: /inbox_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.inbox.listDue({ limit: 10, now: now() }) },
     { name: "outbox delivery prune", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.outbox.prune({ publishedTtlMs: 30 * DAY, limit: 50 }) },
