@@ -61,7 +61,8 @@ export interface SubjectErasure {
 export const emptyErasureProgress = (): ErasureProgress => ({ step: 0, entities: {}, framework: {}, keyDestroyed: false })
 
 const blocking = (holds: readonly LegalHold[], governed: readonly Governed[], subject: { type: string; id: string }): LegalHold | undefined =>
-  holds.find((hold) => governed.some((entity) => holdCovers(hold.target, { entity: entity.key, subject })))
+  // A hold on one row is checked against each row, so it blocks only the subject that row belongs to.
+  holds.find((hold) => hold.target.kind !== "resource" && governed.some((entity) => holdCovers(hold.target, { entity: entity.key, subject })))
 
 export function createSubjectErasure(options: SubjectErasureOptions): SubjectErasure {
   const now = options.now ?? (() => new Date())

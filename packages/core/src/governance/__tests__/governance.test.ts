@@ -1,0 +1,479 @@
+import { describe, expect, it } from "vitest"
+import { BusinessRuleError, ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../domain"
+import type { PredicateNode } from "../../domain/predicate"
+import type { EntityDescriptor, PersistenceProvider } from "../../persistence/provider"
+import { createInMemoryGovernanceRequestStore, createInMemoryLegalHoldStore, createInMemorySubjectKeyStore } from "../../../../testing/src/governance"
+import {
+  anonymizingPatch, createBusinessRetentionPrunes, createGovernanceHttpHandler, createGovernanceManagement, createLegalHolds, createSubjectErasure, createSubjectExport, createSubjectKeys, deletesRow, emptyErasureProgress,
+  ERASED, ERASURE_BATCH, EXPORT_PAGE, GOVERNANCE_ACTIONS, governanceEntityKey, governanceOpenApiPaths, governedEntities, holdCovers, isErasedValue, LegalHoldError, MAX_ACTIVE_HOLDS, MAX_HOLD_REASON, normalizeGovernance, rowHeld,
+  SUBJECT_ENVELOPE_PREFIX, SubjectKeyDestroyedError, validateHoldTarget, withSubjectKeys, type GovernanceAction, type GovernanceAuditEntry, type GovernanceRequest, type LegalHoldTarget,
+} from ".."
+
+type Row = Record<string, unknown>
+
+const fields = {
+  id: { type: "string" }, tenantId: { type: "string" }, version: { type: "integer" }, deletedAt: { type: "datetime", nullable: true }, customerId: { type: "string" },
+  email: { type: "string" }, note: { type: "string", nullable: true }, secret: { type: "string", encrypted: true }, closedAt: { type: "datetime" }, total: { type: "integer" },
+} as const
+const base = { name: "orders", primaryKey: "id", tenantField: "tenantId", versionField: "version", deletedAtField: "deletedAt", fields } as unknown as EntityDescriptor<Row>
+const declare = (value: unknown, classifications = {}) => normalizeGovernance(base, value, classifications)
+const subject = { type: "customer", field: "customerId" }
+
+describe("governance declaration", () => {
+  it("accepts every action and freezes the result", () => {
+    const rules = { subject, retention: { after: "closedAt", days: 1, action: "delete" }, personalFields: { customerId: "delete", email: { fixed: "gone" }, note: "null", secret: "destroy-key" } }
+    const out = declare(rules)
+    expect(out).toEqual(rules)
+    expect(Object.isFrozen(out) && Object.isFrozen(out.subject) && Object.isFrozen(out.personalFields) && Object.isFrozen(out.retention)).toBe(true)
+    expect(declare({})).toEqual({})
+    expect(declare({ subject, retention: { after: "closedAt", days: 36_500, action: "erase" }, personalFields: { note: "null", email: { fixed: "" } } }).retention?.action).toBe("erase")
+  })
+
+  it.each<[string, unknown, RegExp]>([
+    ["not an object", 1, /governance is not an object/],
+    ["null", null, /governance is not an object/],
+    ["an array", [], /governance is not an object/],
+    ["unknown key", { other: 1 }, /unknown key "other"/],
+    ["unknown subject key", { subject: { ...subject, extra: 1 } }, /subject has the unknown key "extra"/],
+    ["bad subject type", { subject: { type: "a b", field: "customerId" } }, /subject.type is not a name/],
+    ["numeric subject type", { subject: { type: 1, field: "customerId" } }, /subject.type/],
+    ["missing subject field", { subject: { type: "customer", field: "nope" } }, /subject.field names no declared field/],
+    ["prototype field", { subject: { type: "customer", field: "toString" } }, /names no declared field/],
+    ["tenant subject field", { subject: { type: "customer", field: "tenantId" } }, /is the tenant field/],
+    ["personal fields without subject", { personalFields: { email: "delete" } }, /without a subject/],
+    ["unknown personal field", { subject, personalFields: { nope: "delete" } }, /unknown key "nope"/],
+    ["primary key", { subject, personalFields: { id: "delete" } }, /key, tenant, version or soft-delete/],
+    ["tenant key", { subject, personalFields: { tenantId: "delete" } }, /key, tenant/],
+    ["version key", { subject, personalFields: { version: "delete" } }, /key, tenant/],
+    ["soft-delete key", { subject, personalFields: { deletedAt: "null" } }, /key, tenant/],
+    ["subject field nulled", { subject, personalFields: { customerId: "null" } }, /is the subject field/],
+    ["null on a required field", { subject, personalFields: { email: "null" } }, /not nullable/],
+    ["destroy-key on plain field", { subject, personalFields: { email: "destroy-key" } }, /not encrypted/],
+    ["fixed on a number", { subject, personalFields: { total: { fixed: "x" } } }, /fixed text on a string field/],
+    ["fixed not a string", { subject, personalFields: { email: { fixed: 1 } } }, /fixed text/],
+    ["unknown action", { subject, personalFields: { email: "wipe" } }, /is not an object/],
+    ["extra action key", { subject, personalFields: { email: { fixed: "x", also: 1 } } }, /unknown key "also"/],
+    ["retention on text", { retention: { after: "email", days: 1, action: "delete" } }, /not a date field/],
+    ["retention days zero", { retention: { after: "closedAt", days: 0, action: "delete" } }, /retention.days/],
+    ["retention days fraction", { retention: { after: "closedAt", days: 1.5, action: "delete" } }, /retention.days/],
+    ["retention days large", { retention: { after: "closedAt", days: 36_501, action: "delete" } }, /retention.days/],
+    ["retention action", { retention: { after: "closedAt", days: 1, action: "archive" } }, /not delete or erase/],
+    ["retention unknown key", { retention: { after: "closedAt", days: 1, action: "delete", x: 1 } }, /unknown key "x"/],
+    ["erase without fields", { retention: { after: "closedAt", days: 1, action: "erase" } }, /without personalFields/],
+    ["erase with delete", { subject, retention: { after: "closedAt", days: 1, action: "erase" }, personalFields: { email: "delete" } }, /only with null and fixed/],
+    ["erase with destroy-key", { subject, retention: { after: "closedAt", days: 1, action: "erase" }, personalFields: { secret: "destroy-key" } }, /only with null and fixed/],
+  ])("refuses %s with a fix", (_, value, message) => {
+    expect(() => declare(value)).toThrow(message)
+    expect(() => declare(value)).toThrow(ConfigurationError)
+    expect(() => declare(value)).toThrow(/Entity "orders".*Fix: .+\./)
+  })
+
+  it.each(["confidential", "restricted"])("requires an action for a %s field on an entity with a subject", (classification) => {
+    expect(() => declare({ subject }, { email: classification })).toThrow(`field "email" is ${classification}`)
+    expect(declare({ subject, personalFields: { email: "delete" } }, { email: classification }).personalFields).toEqual({ email: "delete" })
+    expect(declare({}, { email: classification })).toEqual({})
+    expect(declare({ subject }, { id: classification, tenantId: classification, customerId: classification, email: "public" })).toEqual({ subject })
+  })
+
+  it("reads the field's own classification too", () => {
+    const entity = { ...base, fields: { ...fields, email: { type: "string", classification: "restricted" } } } as unknown as EntityDescriptor<Row>
+    expect(() => normalizeGovernance(entity, { subject })).toThrow(/restricted/)
+  })
+})
+
+describe("legal holds", () => {
+  const row = { entity: "orders", id: "o1", subject: { type: "customer", id: "c1" } }
+  it.each<[LegalHoldTarget, boolean]>([
+    [{ kind: "tenant" }, true],
+    [{ kind: "entity", entity: "orders" }, true], [{ kind: "entity", entity: "carts" }, false],
+    [{ kind: "resource", entity: "orders", id: "o1" }, true], [{ kind: "resource", entity: "orders", id: "o2" }, false], [{ kind: "resource", entity: "carts", id: "o1" }, false],
+    [{ kind: "subject", subjectType: "customer", subjectId: "c1" }, true], [{ kind: "subject", subjectType: "customer", subjectId: "c2" }, false], [{ kind: "subject", subjectType: "staff", subjectId: "c1" }, false],
+  ])("%o covers the row: %s", (target, covered) => {
+    expect(holdCovers(target, row)).toBe(covered)
+    expect(validateHoldTarget(target)).toEqual(target)
+  })
+
+  it("covers no subjectless row by subject, and assumes the worst when the row id is unknown", () => {
+    expect(holdCovers({ kind: "subject", subjectType: "customer", subjectId: "c1" }, { entity: "orders" })).toBe(false)
+    expect(holdCovers({ kind: "resource", entity: "orders", id: "o1" }, { entity: "orders" })).toBe(true)
+    expect(holdCovers({ kind: "resource", entity: "carts", id: "o1" }, { entity: "orders" })).toBe(false)
+  })
+
+  it.each([undefined, null, {}, { kind: "row" }, { kind: "entity" }, { kind: "entity", entity: "" }, { kind: "resource", entity: "orders" }, { kind: "subject", subjectType: "customer" }, { kind: "subject", subjectId: "c" }])("refuses the target %o", (target) => {
+    expect(() => validateHoldTarget(target as never)).toThrow(ValidationError)
+  })
+
+  it("requires a reason, actor and tenant within bounds, and caps the active holds", async () => {
+    const holds = createLegalHolds(createInMemoryLegalHoldStore())
+    const input = { tenantId: "t1", target: { kind: "tenant" } as const, reason: "case", actorId: "u" }
+    for (const bad of [{ reason: "" }, { reason: "  " }, { reason: "x".repeat(MAX_HOLD_REASON + 1) }, { actorId: "" }, { tenantId: "" }]) await expect(holds.place({ ...input, ...bad })).rejects.toThrow(ValidationError)
+    for (let index = 0; index < MAX_ACTIVE_HOLDS; index += 1) await holds.place(input)
+    await expect(holds.place(input)).rejects.toThrow(/at most/)
+    await expect(holds.release({ tenantId: "t1", id: "none", reason: "r", actorId: "u" })).rejects.toThrow(NotFoundError)
+  })
+
+  it("names entities with their namespace", () => {
+    expect(governanceEntityKey({ name: "orders" })).toBe("orders")
+    expect(governanceEntityKey({ name: "orders", namespace: "shop" })).toBe("shop:orders")
+  })
+})
+
+/** Rows in memory; `referenced` ids refuse deletion the way a foreign key does. */
+function memory(data: Record<string, Row[]>, referenced: ReadonlySet<string> = new Set()) {
+  const match = (row: Row, node: PredicateNode | undefined): boolean => {
+    if (node === undefined) return true
+    const n = node as { kind: string; filters?: PredicateNode[]; field?: string; op?: string; value?: unknown }
+    if (n.kind === "and") return n.filters!.every((filter) => match(row, filter))
+    const value = row[n.field!] as string
+    if (n.op === "eq") return value === n.value
+    if (n.op === "gt") return value > (n.value as string)
+    if (n.op === "lt") return value < (n.value as string)
+    throw new Error(`unsupported ${n.op}`)
+  }
+  const calls: { method: string; args: unknown[] }[] = []
+  const provider = {
+    dialect: "memory", capabilities: {},
+    repository: (entity: EntityDescriptor<Row>) => {
+      const rows = () => (data[entity.name] ??= [])
+      const byId = (id: unknown) => rows().find((row) => row.id === id)
+      return {
+        async findById(id: string) { return byId(id) ? { ...byId(id)! } : null },
+        async findMany(options: { filter?: PredicateNode; pagination?: { pageSize: number } }) {
+          return { rows: rows().filter((row) => match(row, options.filter)).sort((a, b) => String(a.id).localeCompare(String(b.id))).slice(0, options.pagination?.pageSize ?? 100).map((row) => ({ ...row })) }
+        },
+        async insert(row: Row) { rows().push({ ...row }); return { ...row } },
+        async update(id: string, patch: Row, options?: unknown) { calls.push({ method: "update", args: [id, patch, options] }); Object.assign(byId(id)!, patch); return { ...byId(id)! } },
+        async delete(id: string, options?: unknown) {
+          calls.push({ method: "delete", args: [id, options] })
+          if (referenced.has(id)) throw new BusinessRuleError("Referenced record not found")
+          const index = rows().findIndex((row) => row.id === id)
+          if (index < 0) throw new NotFoundError("gone")
+          rows().splice(index, 1)
+        },
+        updateManyWhere: async () => 0,
+      }
+    },
+  } as unknown as PersistenceProvider
+  return { provider, calls, data }
+}
+
+const orders: EntityDescriptor<Row> = { ...base, governance: declare({ subject, personalFields: { email: { fixed: "removed" }, note: "null", secret: "destroy-key" } }) }
+const carts = { name: "carts", primaryKey: "id", tenantField: "tenantId", fields, deleteStrategy: "occ-soft", activeRowFilter: { kind: "and", filters: [] }, deletedAtField: "deletedAt",
+  governance: { subject, retention: { after: "closedAt", days: 30, action: "delete" as const }, personalFields: { customerId: "delete" as const, note: "null" as const } } } as unknown as EntityDescriptor<Row>
+const entities = [{ entity: orders }, { entity: carts }]
+const order = (id: string, customerId = "c1"): Row => ({ id, tenantId: "t1", version: 3, customerId, email: "e@x", note: "n", secret: "s", deletedAt: null })
+const cart = (id: string, closedAt = "2020-01-01T00:00:00.000Z", customerId = "c1"): Row => ({ id, tenantId: "t1", customerId, note: "n", closedAt })
+
+describe("governed entities", () => {
+  it("sees soft-deleted rows and deletes them for good, keeping the hold declaration", () => {
+    const [, governed] = governedEntities(entities)
+    expect(governed!.descriptor).not.toHaveProperty("activeRowFilter")
+    expect(governed!.descriptor).not.toHaveProperty("deletedAtField")
+    expect(governed!.descriptor).not.toHaveProperty("deleteStrategy")
+    expect(governed!.descriptor.governance).toBe(carts.governance)
+    expect(governedEntities([{ entity: { ...carts, deleteStrategy: "forbidden" } }])[0]!.descriptor.deleteStrategy).toBe("forbidden")
+    expect(() => governedEntities([{ entity: base }])).toThrow(/no governance declaration/)
+    expect(governedEntities([{ entity: { ...orders, primaryKey: undefined } as never }])[0]!.primaryKey).toBe("id")
+  })
+
+  it("patches only what still holds a value", () => {
+    const [governed] = governedEntities(entities)
+    expect(anonymizingPatch(governed!, order("o1"))).toEqual({ email: "removed", note: null })
+    expect(anonymizingPatch(governed!, { ...order("o1"), email: "removed", note: null })).toEqual({})
+    expect(deletesRow(governed!)).toBe(false)
+    expect(deletesRow(governedEntities(entities)[1]!)).toBe(true)
+    expect(rowHeld([{ target: { kind: "subject", subjectType: "customer", subjectId: "c1" } }] as never, governed!, order("o1"))).toBe(true)
+    expect(rowHeld([{ target: { kind: "subject", subjectType: "customer", subjectId: "null" } }] as never, governed!, { ...order("o1"), customerId: null })).toBe(false)
+  })
+})
+
+const caller = { tenantId: "t1", actorId: "officer" }
+const input = { subjectType: "customer", subjectId: "c1", reason: "asked" }
+
+function setup(data: Record<string, Row[]>, referenced?: ReadonlySet<string>) {
+  const store = memory(data, referenced)
+  const holds = createInMemoryLegalHoldStore()
+  const requests = createInMemoryGovernanceRequestStore()
+  const audits: GovernanceAuditEntry[] = []
+  const management = createGovernanceManagement({ holds, requests, authorize: () => true, audit: async (entry) => { audits.push(entry) } })
+  return { ...store, holds, requests, audits, management, persistence: () => store.provider }
+}
+
+describe("erasure", () => {
+  it("applies each declared action, scrubs before and after, retires caches, destroys the key and audits counts only", async () => {
+    const t = setup({ orders: [order("o1"), order("o2", "c2")], carts: [cart("k1"), cart("k2")] }, new Set(["k2"]))
+    const scrubs: { resources: unknown; terms: readonly string[] }[] = []
+    const retired: unknown[] = []
+    const reports: GovernanceRequest[] = []
+    const keyStore = createInMemorySubjectKeyStore()
+    const keys = createSubjectKeys(keyStore, {} as never)
+    const erasure = createSubjectErasure({
+      entities, persistence: t.persistence, holds: t.holds, requests: t.requests, keys, now: () => new Date(5),
+      scrubber: { scrub: async (request) => { scrubs.push(request); return { audit: 1 } } },
+      invalidate: async (...args) => { retired.push(args) },
+      audit: async (request) => { reports.push(request) },
+    })
+    const request = await t.management.requestErasure(caller, input)
+    const done = await erasure.run("t1", request.id)
+    expect(done).toMatchObject({ state: "completed", updatedAt: new Date(5), progress: { keyDestroyed: true, framework: { audit: 5 }, entities: { orders: { anonymized: 1, deleted: 0, unchanged: 0 }, carts: { deleted: 1, anonymized: 1, unchanged: 0 } } } })
+    expect(t.data.orders).toEqual([{ ...order("o1"), email: "removed", note: null }, order("o2", "c2")])
+    expect(t.data.carts).toEqual([{ ...cart("k2"), note: null }])
+    expect(t.calls[0]).toEqual({ method: "update", args: ["o1", { email: "removed", note: null }, { optimisticConcurrency: { expectedVersion: 3 } }] })
+    expect(scrubs[0]).toEqual({ tenantId: "t1", resources: [{ type: "orders", id: "o1" }], terms: ["o1"] })
+    expect(scrubs.at(-1)).toEqual({ tenantId: "t1", resources: [{ type: "customer", id: "c1" }], terms: ["c1"] })
+    expect(retired).toEqual([["t1", "orders", ["o1"]], ["t1", "carts", ["k1", "k2"]]])
+    expect(await keyStore.get("t1", "customer", "c1")).toMatchObject({ wrapped: null })
+    expect(reports.map((report) => report.state)).toEqual(["completed"])
+    expect(await erasure.step("t1", request.id)).toEqual(done)
+  })
+
+  it("pages in batches and stops at the step limit", async () => {
+    const t = setup({ orders: Array.from({ length: ERASURE_BATCH + 1 }, (_, index) => order(`o${String(index).padStart(3, "0")}`)) })
+    const erasure = createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, keys: createSubjectKeys(createInMemorySubjectKeyStore(), {} as never), audit: async () => {} })
+    const request = await t.management.requestErasure(caller, input)
+    expect(await erasure.run("t1", request.id, 1)).toMatchObject({ state: "running", progress: { step: 0, after: `o0${ERASURE_BATCH - 1}` } })
+    expect((await erasure.step("t1", request.id)).progress).toMatchObject({ step: 1, entities: { orders: { anonymized: ERASURE_BATCH + 1 } } })
+    expect((await erasure.step("t1", request.id)).state).toBe("completed")
+  })
+
+  it("blocks on a hold that covers the subject or a row, and fails closed without keys for destroy-key", async () => {
+    const t = setup({ orders: [order("o1")] })
+    const erasure = createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
+    const request = await t.management.requestErasure(caller, input)
+    const subjectHold = await t.management.placeHold(caller, { target: { kind: "subject", subjectType: "customer", subjectId: "c1" }, reason: "case" })
+    expect(await erasure.run("t1", request.id)).toMatchObject({ state: "blocked", progress: { detail: `hold ${subjectHold.id}` } })
+    await t.management.releaseHold(caller, { id: subjectHold.id, reason: "r" })
+    const rowHold = await t.management.placeHold(caller, { target: { kind: "resource", entity: "orders", id: "o1" }, reason: "case" })
+    expect(await erasure.run("t1", request.id)).toMatchObject({ state: "blocked", progress: { detail: "a hold covers a row" } })
+    expect(t.data.orders).toEqual([order("o1")])
+    await t.management.releaseHold(caller, { id: rowHold.id, reason: "r" })
+    expect(await erasure.run("t1", request.id)).toMatchObject({ state: "failed", progress: { detail: "ValidationError" } })
+    await expect(erasure.step("t2", request.id)).rejects.toThrow(NotFoundError)
+  })
+
+  it("keeps running after a concurrent write and records other failures by class", async () => {
+    const t = setup({ orders: [order("o1")] })
+    let error: Error | undefined = new ConflictError("busy")
+    const erasure = createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {}, scrubber: { scrub: async () => { if (error) throw error; return {} } } })
+    const request = await t.management.requestErasure(caller, input)
+    expect((await erasure.step("t1", request.id)).state).toBe("running")
+    error = new TypeError("secret value")
+    const failed = await erasure.step("t1", request.id)
+    expect(failed).toMatchObject({ state: "failed", progress: { detail: "TypeError" } })
+    expect(JSON.stringify(failed)).not.toContain("secret value")
+  })
+
+  it("leaves a referenced row with nothing to anonymize as a failure", async () => {
+    const entity = { ...carts, governance: { subject, personalFields: { customerId: "delete" as const } } }
+    const t = setup({ carts: [cart("k1")] }, new Set(["k1"]))
+    const erasure = createSubjectErasure({ entities: [{ entity }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
+    const request = await t.management.requestErasure(caller, input)
+    expect(await erasure.run("t1", request.id)).toMatchObject({ state: "failed", progress: { detail: "BusinessRuleError" } })
+  })
+
+  it("does not return a stale result when another worker moved the request", async () => {
+    const t = setup({})
+    const requests = { ...t.requests, update: async () => false }
+    const erasure = createSubjectErasure({ entities: [], persistence: t.persistence, holds: t.holds, requests, audit: async () => { throw new Error("must not audit") } })
+    const request = await t.management.requestErasure(caller, input)
+    expect(await erasure.step("t1", request.id)).toEqual(request)
+    expect(request.progress).toEqual(emptyErasureProgress())
+  })
+})
+
+describe("business retention", () => {
+  const now = () => new Date("2026-06-01T00:00:00.000Z")
+  it("walks every tenant within the limit, counts first, skips held rows and audits counts", async () => {
+    const t = setup({ carts: [cart("k1"), cart("k2"), cart("k3", undefined, "c9"), cart("k4", "2026-05-30T00:00:00.000Z")] })
+    const summaries: unknown[] = []
+    const [prune, ...rest] = createBusinessRetentionPrunes({ entities, persistence: t.persistence, holds: t.holds, tenants: async () => ["t1"], audit: async (s) => { summaries.push(s) }, now })
+    expect(rest).toEqual([])
+    expect(prune).toMatchObject({ name: "governance.retention.carts", limit: 100 })
+    await t.management.placeHold(caller, { target: { kind: "subject", subjectType: "customer", subjectId: "c9" }, reason: "case" })
+    expect(await prune!.count!(10)).toMatchObject({ count: 2 })
+    expect(await prune!.count!(1)).toMatchObject({ count: 1 })
+    expect(await prune!.run(1)).toEqual({ deleted: 1 })
+    expect(await prune!.run(10)).toEqual({ deleted: 1 })
+    expect(await prune!.run(10)).toEqual({ deleted: 0 })
+    expect(t.data.carts!.map((row) => row.id)).toEqual(["k3", "k4"])
+    expect(summaries).toEqual([
+      { tenantId: "t1", entity: "carts", deleted: 1, anonymized: 0, held: 0 },
+      { tenantId: "t1", entity: "carts", deleted: 1, anonymized: 0, held: 1 },
+      { tenantId: "t1", entity: "carts", deleted: 0, anonymized: 0, held: 1 },
+    ])
+  })
+
+  it("anonymizes for the erase action, pages past held rows, and stops on abort", async () => {
+    const entity = { ...carts, governance: { subject, retention: { after: "closedAt", days: 30, action: "erase" as const }, personalFields: { note: "null" as const } } }
+    const t = setup({ carts: Array.from({ length: 60 }, (_, index) => cart(`k${String(index).padStart(2, "0")}`, undefined, index < 55 ? "c9" : "c1")) })
+    const summaries: unknown[] = []
+    const [prune] = createBusinessRetentionPrunes({ entities: [{ entity }], persistence: t.persistence, holds: t.holds, tenants: async () => ["t1"], audit: async (s) => { summaries.push(s) }, now }, 7)
+    expect(prune!.limit).toBe(7)
+    await t.management.placeHold(caller, { target: { kind: "subject", subjectType: "customer", subjectId: "c9" }, reason: "case" })
+    expect(await prune!.run(7, { signal: AbortSignal.abort() })).toEqual({ deleted: 0 })
+    expect(await prune!.run(7)).toEqual({ deleted: 5 })
+    expect(summaries).toEqual([{ tenantId: "t1", entity: "carts", deleted: 0, anonymized: 5, held: 55 }])
+    expect(await prune!.count!(100)).toMatchObject({ count: 5 })
+    for (const limit of [0, 1.5]) expect(() => createBusinessRetentionPrunes({} as never, limit)).toThrow(/positive integer/)
+  })
+})
+
+describe("export", () => {
+  const objects = () => {
+    const stored = new Map<string, string>()
+    return { stored, store: { put: async (o: { key: string; body: Uint8Array; contentLength: number }) => { expect(o.contentLength).toBe(o.body.byteLength); stored.set(o.key, new TextDecoder().decode(o.body)); return o }, delete: async ({ key }: { key: string }) => stored.delete(key) } as never }
+  }
+
+  it("writes paged parts with their hashes and a manifest, then removes them after expiry unless held", async () => {
+    const t = setup({ orders: Array.from({ length: EXPORT_PAGE + 1 }, (_, index) => order(`o${String(index).padStart(3, "0")}`)) })
+    const o = objects()
+    let time = new Date("2026-01-01T00:00:00.000Z")
+    const exporter = createSubjectExport({ entities: [{ entity: orders }], persistence: t.persistence, requests: t.requests, objects: o.store, now: () => time })
+    const management = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: () => true, audit: async () => {}, now: () => time, exportTtlMs: 1000 })
+    const request = await management.requestExport(caller, { ...input, full: true })
+    const done = await exporter.run("t1", request.id)
+    const manifest = JSON.parse(o.stored.get(`governance-exports/t1/${request.id}/manifest.json`)!)
+    expect(manifest).toMatchObject({ requestId: request.id, subjectType: "customer", full: true, expiresAt: "2026-01-01T00:00:01.000Z", entities: [{ entity: "orders", rows: EXPORT_PAGE + 1 }], exclusions: [] })
+    expect(manifest.parts.map((part: { rows: number }) => part.rows)).toEqual([EXPORT_PAGE, 1])
+    const second = o.stored.get(manifest.parts[1].key)!
+    expect(second).toBe(`${JSON.stringify(order(`o${EXPORT_PAGE}`))}\n`)
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(second)))].map((b) => b.toString(16).padStart(2, "0")).join("")
+    expect(manifest.parts[1].sha256).toBe(digest)
+    expect(await exporter.step("t1", request.id)).toEqual(done)
+    expect(await exporter.expire("t1", request.id, t.holds)).toBe(0)
+    time = new Date("2026-01-01T00:00:01.000Z")
+    const hold = await management.placeHold(caller, { target: { kind: "subject", subjectType: "customer", subjectId: "c1" }, reason: "case" })
+    expect(await exporter.expire("t1", request.id, t.holds)).toBe(0)
+    await management.releaseHold(caller, { id: hold.id, reason: "r" })
+    expect(await exporter.expire("t1", request.id, t.holds)).toBe(3)
+    expect(o.stored.size).toBe(0)
+  })
+
+  it("needs the view unless full, leaves hidden rows out, and refuses another kind of request", async () => {
+    const t = setup({ orders: [order("o1"), order("o2")] })
+    const o = objects()
+    const exporter = createSubjectExport({ entities: [{ entity: orders }], persistence: t.persistence, requests: t.requests, objects: o.store })
+    const request = await t.management.requestExport(caller, input)
+    await expect(exporter.step("t1", request.id)).rejects.toThrow(ForbiddenError)
+    const done = await exporter.run("t1", request.id, async (_, row) => (row.id === "o1" ? null : { id: row.id }))
+    expect([...o.stored.entries()].filter(([key]) => key.endsWith(".ndjson")).map(([, text]) => text)).toEqual(['{"id":"o2"}\n'])
+    expect(done.state).toBe("completed")
+    const erasure = await t.management.requestErasure(caller, input)
+    await expect(exporter.step("t1", erasure.id)).rejects.toThrow(NotFoundError)
+    const hidden = await t.management.requestExport(caller, input)
+    await exporter.run("t1", hidden.id, () => null)
+    expect([...o.stored.keys()].filter((key) => key.includes(hidden.id))).toHaveLength(1)
+  })
+})
+
+describe("management and HTTP", () => {
+  it("asks for the right action, refuses anything but true, and audits with the reason", async () => {
+    const t = setup({})
+    const asked: GovernanceAction[] = []
+    const audits: GovernanceAuditEntry[] = []
+    const allow = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: (action) => { asked.push(action); return true }, audit: async (entry) => { audits.push(entry) }, newId: () => "id-1", now: () => new Date(0) })
+    const hold = await allow.placeHold(caller, { target: { kind: "tenant" }, reason: "why" })
+    expect(await allow.listHolds(caller)).toEqual([hold])
+    await allow.releaseHold(caller, { id: hold.id, reason: "done" })
+    const request = await allow.requestExport(caller, input)
+    expect(request).toMatchObject({ id: "id-1", state: "requested", revision: 1, requestedBy: "officer", expiresAt: new Date(7 * 86_400_000), progress: { step: 0, full: false, parts: [] } })
+    expect(await allow.getRequest(caller, "id-1")).toEqual(request)
+    expect(asked).toEqual(["governance.hold.place", "governance.hold.read", "governance.hold.release", "governance.export", "governance.export"])
+    expect(audits.map((a) => [a.action, a.reason, a.resourceId])).toEqual([["governance.hold.place", "why", "id-1"], ["governance.hold.release", "done", "id-1"], ["governance.export", "asked", "id-1"]])
+    expect(GOVERNANCE_ACTIONS).toHaveLength(6)
+
+    const deny = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: () => "yes" as never, audit: async () => { throw new Error("no") } })
+    for (const call of [() => deny.placeHold(caller, { target: { kind: "tenant" }, reason: "r" }), () => deny.releaseHold(caller, { id: "x", reason: "r" }), () => deny.listHolds(caller), () => deny.requestExport(caller, input), () => deny.requestExport(caller, { ...input, full: true }), () => deny.requestErasure(caller, input)]) {
+      await expect(call()).rejects.toThrow(ForbiddenError)
+    }
+    await expect(deny.getRequest(caller, "id-1")).rejects.toThrow(/governance.export/)
+    for (const bad of [{ tenantId: "", actorId: "a" }, { tenantId: "t", actorId: " " }]) await expect(allow.listHolds(bad)).rejects.toThrow(ValidationError)
+    for (const bad of [{ subjectType: "" }, { subjectId: "x".repeat(1001) }, { reason: "" }]) await expect(allow.requestErasure(caller, { ...input, ...bad })).rejects.toThrow(ValidationError)
+  })
+
+  it("maps routes and errors", async () => {
+    const t = setup({})
+    let failure: Error | undefined
+    const management = createGovernanceManagement({ holds: t.holds, requests: t.requests, authorize: (_, who) => { if (failure) throw failure; return who.actorId === "officer" }, audit: async () => {} })
+    const handle = createGovernanceHttpHandler(management, { basePath: "/g", caller: (r) => (r.headers.get("who") ? { tenantId: "t1", actorId: r.headers.get("who")! } : null) })
+    const send = async (method: string, path: string, body?: string, who = "officer") => {
+      const response = await handle(new Request(`http://x${path}`, { method, headers: who ? { who } : {}, ...(body === undefined ? {} : { body }) }))
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      return { status: response.status, body: await response.json() as Record<string, unknown> }
+    }
+    expect((await send("GET", "/g/holds", undefined, "")).status).toBe(401)
+    expect((await send("GET", "/g/holds", undefined, "other")).status).toBe(403)
+    expect((await send("GET", "/g/holds")).status).toBe(200)
+    expect((await send("DELETE", "/g/holds")).status).toBe(404)
+    expect((await send("GET", "/g/holds/extra/more")).status).toBe(404)
+    expect((await send("GET", "/x/g/holds")).status).toBe(404)
+    for (const body of ["nope", "[]", "null", `{"reason":"${"x".repeat(17_000)}"}`]) expect((await send("POST", "/g/holds", body)).status).toBe(400)
+    const exported = await send("POST", "/g/exports", JSON.stringify(input))
+    expect((await send("GET", `/g/requests/${exported.body.id}`)).body).toMatchObject({ kind: "export" })
+    expect((await send("POST", "/g/erasures", JSON.stringify(input))).body).toMatchObject({ kind: "erasure" })
+    expect((await send("POST", "/g/holds/a%20b/release", '{"reason":"r"}'))).toMatchObject({ status: 404, body: { error: "Active legal hold not found" } })
+    failure = new ConflictError("taken")
+    expect((await send("GET", "/g/holds")).status).toBe(409)
+    failure = new Error("secret detail")
+    expect(await send("GET", "/g/holds")).toEqual({ status: 500, body: { error: "Internal error" } })
+    const paths = governanceOpenApiPaths("/g")
+    expect(Object.keys(paths).sort()).toEqual(["/g/erasures", "/g/exports", "/g/holds", "/g/holds/{id}/release", "/g/requests/{id}"])
+    expect(Object.keys(paths["/g/holds"]!)).toEqual(["get", "post"])
+    expect(paths["/g/holds/{id}/release"]).toMatchObject({ post: { parameters: [{ name: "id", in: "path", required: true }], requestBody: { required: true } } })
+    expect(paths["/g/holds"]!.get).not.toHaveProperty("requestBody")
+    expect(Object.keys(governanceOpenApiPaths())).toContain("/governance/holds")
+  })
+})
+
+describe("subject keys", () => {
+  const source = () => { const key = { id: "k1", material: new Uint8Array(32).fill(3) }; return { currentKey: async () => key, keyById: async () => key } }
+  const ref = { tenantId: "t1", subjectType: "customer", subjectId: "c1" }
+
+  it("round-trips, binds the ciphertext to its subject, and never makes a second key after destruction", async () => {
+    const store = createInMemorySubjectKeyStore()
+    const keys = createSubjectKeys(store, source())
+    const sealed = await keys.encrypt(ref, "value")
+    expect(sealed.startsWith(SUBJECT_ENVELOPE_PREFIX)).toBe(true)
+    expect(sealed).not.toContain("value")
+    expect(await keys.encrypt(ref, "value")).not.toBe(sealed)
+    expect(await keys.decrypt(ref, sealed)).toBe("value")
+    const other = { ...ref, subjectId: "c2" }
+    await keys.encrypt(other, "x")
+    await expect(keys.decrypt(other, sealed)).rejects.toThrow()
+    await expect(keys.decrypt({ ...ref, subjectId: "none" }, sealed)).rejects.toThrow(/no data key/)
+    await expect(keys.decrypt(ref, "plain")).rejects.toThrow(/Not a subject-encrypted/)
+    await expect(keys.decrypt(ref, `${SUBJECT_ENVELOPE_PREFIX}abc`)).rejects.toThrow(/Not a subject-encrypted/)
+    await keys.destroy(ref)
+    expect(await keys.decrypt(ref, sealed)).toBe(ERASED)
+    expect(isErasedValue(ERASED)).toBe(true)
+    expect(isErasedValue({ erased: true })).toBe(false)
+    await expect(keys.encrypt(ref, "again")).rejects.toThrow(SubjectKeyDestroyedError)
+    await expect(createSubjectKeys(store, source()).encrypt(ref, "again")).rejects.toThrow(/destroyed/)
+  })
+
+  it("encrypts destroy-key fields through the persistence wrapper and refuses other methods", async () => {
+    const t = setup({})
+    const keys = createSubjectKeys(createInMemorySubjectKeyStore(), source())
+    const wrapped = withSubjectKeys(t.provider, "t1", keys)
+    expect(wrapped.dialect).toBe("memory")
+    const repository = wrapped.repository(orders as never) as unknown as Record<string, (...args: unknown[]) => Promise<never>>
+    expect(await repository.insert!(order("o1"))).toMatchObject({ secret: "s", email: "e@x" })
+    expect(t.data.orders![0]!.secret).toMatch(/^xsub1\./)
+    expect(await repository.findById!("o1")).toMatchObject({ secret: "s" })
+    expect((await repository.findMany!({}) as { rows: Row[] }).rows[0]).toMatchObject({ secret: "s" })
+    expect(await repository.findById!("none")).toBeNull()
+    expect(await repository.update!("o1", { secret: "t" })).toMatchObject({ secret: "t" })
+    await expect(repository.update!("none", { secret: "t" })).rejects.toThrow(/row not found/)
+    await expect(repository.update!("o1", { secret: ERASED })).rejects.toThrow(/cannot be written back/)
+    await expect(repository.insert!({ ...order("o2"), customerId: null })).rejects.toThrow(/needs "customerId"/)
+    await expect(repository.updateManyWhere!()).rejects.toThrow(/not offered/)
+    expect((repository as unknown as { then?: unknown }).then).toBeUndefined()
+    expect(repository.bulkInsert).toBeUndefined()
+    await keys.destroy(ref)
+    expect(await repository.findById!("o1")).toMatchObject({ secret: ERASED })
+    await repository.delete!("o1")
+    const plain = wrapped.repository(carts as never) as unknown as { updateManyWhere(): Promise<number> }
+    expect(await plain.updateManyWhere()).toBe(0)
+    expect(LegalHoldError.prototype).toBeInstanceOf(ConflictError)
+  })
+})

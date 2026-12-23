@@ -33,7 +33,7 @@ export const MAX_RETENTION_DAYS = 36_500
 
 /** Checks a declaration against the entity. Every refusal ends with a `Fix:`. Returns a frozen copy built from known keys. */
 export function normalizeGovernance<T>(entity: EntityDescriptor<T>, declared: unknown, classifications: Readonly<Record<string, DataClassification | undefined>> = {}): EntityGovernance {
-  const fail = (why: string, fix: string): never => { throw new ConfigurationError(`Entity "${entity.name}" has an invalid governance declaration: ${why}. Fix: ${fix}.`) }
+  const fail = (why: string, fix: string): never => { throw new ConfigurationError(`Entity "${entity.name}" has an invalid governance declaration: ${why}. Fix: change the declaration: ${fix}.`) }
   const object = (value: unknown, what: string, keys: ReadonlySet<string>): Record<string, unknown> => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) fail(`${what} is not an object`, `declare ${what} as an object`)
     const unknown = Object.keys(value as object).find((key) => !keys.has(key))
