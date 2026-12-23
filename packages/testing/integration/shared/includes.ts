@@ -72,7 +72,7 @@ function countingProvider(inner: PersistenceProvider, counts: Map<string, number
   })
 }
 
-function buildApp(driver: IncludeDriver, counts: Map<string, number>, limits?: Record<string, number>) {
+export function buildApp(driver: IncludeDriver, counts: Map<string, number>, limits?: Record<string, number>) {
   const readOnly = { create: false, update: false, delete: false } as const
   const common = { policy: { skipCapabilityCheck: true }, cache: false, audit: false, entityScope: { kind: "tenant" }, routes: readOnly, listDefaults: { sortColumn: "id" }, sortableColumns: ["id"] } as const
   const book: ReturnType<typeof defineEntity> = defineEntity({

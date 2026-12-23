@@ -1,6 +1,6 @@
 {
   "name": "@xonava/testing",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Conformance contracts and test kit for verifying server framework adapters against persistence, cache, concurrency, and access-policy guarantees.",
   "keywords": [
     "server",
@@ -27,7 +27,9 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs/guides/upgrading.md"
   ],
   "publishConfig": {
     "access": "public",
@@ -119,7 +121,7 @@
     "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts crash/gracefulShutdown.mysql.crash.test.ts",
     "soak": "vitest run --config vitest.soak.config.ts",
     "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs"
   },
   "peerDependencies": {
     "vitest": "^4.1.7 || ^5.0.0"
@@ -129,7 +131,7 @@
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "^5.0.5",
-    "@xonava/adapters": "0.10.0",
+    "@xonava/adapters": "0.10.1",
     "drizzle-orm": "0.45.4",
     "esbuild": "0.28.2",
     "miniflare": "5.20261216.0",
@@ -138,6 +140,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@xonava/core": "0.10.0"
+    "@xonava/core": "0.10.1"
   }
 }

@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
+import { outboxClaimFence } from "@xonava/core/events"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore, OutboxTableRetentionPort } from "@xonava/core/events"
 import { D1AtomicRecordBackend, createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
@@ -22,6 +23,17 @@ describe("D1 outbox table retention", () => {
   })
   afterAll(async () => { await fixture?.close() })
   const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prepare(sql).bind(...params).run() }
+  it("deletes more delivered rows than one D1 statement can bind ids for", async () => {
+    await run("DELETE FROM outbox_events")
+    for (let n = 0; n < 120; n++) {
+      const id = `bulk-${n}`, key = { messageId: id, scopeId: OUTBOX_RETENTION_SCOPE as never }
+      await delivery.append({ envelope: { messageId: id, eventType: "e.created", payloadVersion: 1, payload: {} } as never, scopeId: key.scopeId, idempotencyKey: id, state: "pending", attempt: 0, claim: null })
+      const claimed = await delivery.claim(key, "relay", 60_000)
+      await delivery.markPublished(key, outboxClaimFence(claimed!)!)
+      await run(`INSERT INTO outbox_events (id, idempotency_scope, idempotency_key, event_fingerprint, event_type, event_version, aggregate_type, aggregate_id, payload, occurred_at, created_at) VALUES (?1, ?2, ?1, 'fp', 'e.created', 1, 'item', ?1, '{}', ${NOW_MS}, ${NOW_MS} - 7200000)`, id, OUTBOX_RETENTION_SCOPE)
+    }
+    expect(await retention.prune({ olderThanMs: 3_600_000, limit: 200 })).toEqual({ deleted: 120, undelivered: 0 })
+  })
   defineOutboxTableRetentionScenarios({
     label: "d1",
     retention: lazy(() => retention),

@@ -1,3 +1,4 @@
+import { D1_MAX_BOUND_PARAMETERS } from "./d1StatementParams"
 import { and, asc, getTableColumns, inArray, lt, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { uuidv7 } from "uuidv7"
@@ -162,7 +163,8 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
      */
     async prune({ completedTtlMs, limit, now }) {
       const budget = pruneRowBudget(config.maxBatchItems)
-      const wanted = Math.min(limit, budget)
+      // The history lookup binds the selected ids and its limit in one statement.
+      const wanted = Math.min(limit, budget, D1_MAX_BOUND_PARAMETERS - 1)
       const id = column("id"), status = column("status"), completedAt = column("completedAt")
       const cutoff = new Date(now.getTime() - completedTtlMs)
       const selected = (await config.db.select({ id } as never).from(config.jobsTable)

@@ -45,6 +45,8 @@ One budget covers the whole include tree of a request. `includeLimits` overrides
 | `keysPerQuery` | 100 | 100 | Keys in one batched `in` lookup. Lowering it sends smaller statements and more of them; every chunk counts against `maxQueries`. The ceiling is the repository's `maxInValues`. |
 | `pageSize` | 100 | 100 | Related rows in one page of one lookup. Lowering it reads more, smaller pages; every page counts against `maxQueries`. The ceiling is the repository's page size. |
 
+On D1, which allows 100 bound parameters in one statement, a batched lookup of more than 10 keys binds them as one JSON parameter, so `keysPerQuery` leaves room for the tenant, policy and paging values.
+
 Exceeding any limit is a `ValidationError` (400) and no partial body is sent. The budget is counted while the lookups run, so the limit holds before the data is held in memory beyond one page.
 
 ## No N+1

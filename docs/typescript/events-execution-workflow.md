@@ -227,3 +227,12 @@ registry.register(retention.definition)
 - **Selection.** A schedule payload `{"only":["audit"]}` runs just those prunes, so one runner can back several schedules (daily audit, hourly jobs). An unknown or repeated name fails the job instead of running something else.
 - **Fails closed.** No prunes, a duplicate or malformed name, an invalid limit or window, or a non-positive budget throws `ConfigurationError` when the runner is created. The outbox table prune examines at most `limit` old rows and keeps undelivered ones, so a run ends for it as soon as a batch deletes less than `limit`; deletable rows behind a stuck undelivered one wait until it is delivered.
 - The job needs the usual stored authority for its schedule (a system-scope schedule created by your trusted setup code), like any scheduled job.
+
+## Pruning from a Worker
+
+On Cloudflare Workers, run the prunes from your `scheduled` handler with `createRetentionRunner`; the stores' own prunes
+work on D1. Add one for each feature you use: idempotency, outbox, inbox, jobs, job progress, audit, assertion rows,
+workflow signals and instances, temporal and sequence. Never prune a sequence that must not restart.
+
+Do not rely on the CLI for this. On D1 it refuses `workflows prune-instances`, `temporal prune` and `sequence prune`, and
+also `jobs prune-progress`, `workflows prune-signals` and `outbox prune-table` (see the [CLI reference](../reference/cli.md)).
