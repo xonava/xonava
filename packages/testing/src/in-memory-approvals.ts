@@ -85,9 +85,9 @@ export function createInMemoryApprovalProvider(options: { transactions?: boolean
   const capabilities = { interactiveTransactions: interactive, atomicBatch: false, semanticAtomicBatch: true, returningInsert: true, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false }
   const writers = new WeakMap<object, (record: AuditRecord) => void>()
   const provider = (current: () => State): PersistenceProvider => {
-    const view = {
+    const view: PersistenceProvider = {
       dialect: "memory", capabilities,
-      repository: (entity: { name: string }) => repositoryOver(current, entity),
+      repository: ((entity: { name: string }) => repositoryOver(current, entity)) as PersistenceProvider["repository"],
       executeSemanticAtomicBatch: (items: readonly AtomicBatchCommand[]) => exclusive(async () => {
         const draft = structuredClone(state)
         const results = items.map((item) => normalizeAtomicBatchCommand(item)).map((command) => { applyCommand(draft, command); return { kind: command.kind, result: { affectedRows: 1 } } })
@@ -103,7 +103,7 @@ export function createInMemoryApprovalProvider(options: { transactions?: boolean
           return result
         }),
       } : {}),
-    } as unknown as PersistenceProvider
+    } as PersistenceProvider
     writers.set(persistenceRoot(view).key, (record) => { current().audit.push(record) })
     return view
   }

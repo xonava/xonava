@@ -7,11 +7,14 @@ import type { PreparationOperationContext } from "./operationContext"
 
 export const MAX_REQUIRED_APPROVALS = 10
 
+/** Opaque: a row version, or any other string that changes when the target does. Only compared for equality. */
+export type ApprovalTargetVersion = string | number
+
 /** The record a proposal is about, as read when proposing and compared again when applying. */
 export interface ApprovalTarget {
   readonly resourceType: string
   readonly resourceId: string
-  readonly version: string | number
+  readonly version: ApprovalTargetVersion
 }
 
 export interface SeparationOfDutiesArgs<TInput> {

@@ -1,4 +1,4 @@
-import { APPROVAL_ENTITY, approvalRetentionPrune, createApprovalService, type ApprovalView } from "@xonava/core/approval"
+import { APPROVAL_ENTITY, approvalRetentionPrune, createApprovalService, type ApprovalTarget, type ApprovalView } from "@xonava/core/approval"
 import { encodeExecutionScopeId, freezeRequestContext, Predicate, type Principal, type RequestContext } from "@xonava/core/domain"
 import { createOperation, createOperationContext, type OperationEnvironment } from "@xonava/core/operation"
 import { checkCommand, updateCommand, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
@@ -106,7 +106,7 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
             await holdDecision?.()
             return true
           },
-          batchGuard: ({ target }: { target: { resourceId: string; version: string | number } }) => [checkCommand({ entity: APPROVAL_CONTRACT_ORDER, id: target.resourceId, expectedVersion: target.version as number })],
+          batchGuard: ({ target }: { target: ApprovalTarget }) => [checkCommand({ entity: APPROVAL_CONTRACT_ORDER, id: target.resourceId, expectedVersion: target.version as number })],
         },
       }
       return createOperation<Input, number>((kind === "atomic-batch"
