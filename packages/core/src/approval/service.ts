@@ -2,6 +2,7 @@ import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, Valid
 import { freezeRequestContext } from "../domain/requestContext"
 import type { AbacWriteEnforcer } from "../security/abac"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
+import { principalRestriction } from "../domain/principalRestriction"
 import { toValidationSchema } from "../domain/schemaValidation"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { FieldEncryption } from "../encryption/fieldEncryption"
@@ -23,7 +24,7 @@ import { AuditSinkMissingError } from "../domain/errors"
 import { auditCommand, type AtomicBatchCheckCommand } from "../persistence/atomicBatchCommands"
 import type { PersistenceProvider, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import { createUnrestrictedMutationPlan } from "../security/authorizedExecutionPlan"
-import { decodeDurableExecutionAuthority, encodeDurableExecutionAuthority, resolveRunAuthority } from "../security/durableExecutionAuthority"
+import { createDurableExecutionAuthority, decodeDurableExecutionAuthority, encodeDurableExecutionAuthority, resolveRunAuthority, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
 import {
@@ -101,6 +102,11 @@ export interface ApprovalServiceOptions {
    * proposer and every counted approver again with these values only; nothing bound to the caller who applies reaches them.
    */
   readonly resolveIdentity: (args: ResolveApprovalIdentityArgs) => Promise<ResolvedApprovalIdentity | null> | ResolvedApprovalIdentity | null
+  /**
+   * Asked again about every API key that proposed or approved, when a proposal is applied
+   * (`createMachineIdentity(...).authorityRevalidator()`). Without its `verifyApiKey` such a proposal is never applied.
+   */
+  readonly authorityRevalidator?: ExecutionAuthorityRevalidator
   /** Seals stored inputs. Required to hold inputs with credential-like or encrypted-field values. */
   readonly fieldEncryption?: FieldEncryption
   /** Largest stored input, in bytes of canonical JSON (default 65536). */
@@ -496,6 +502,15 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     if (enforceAbac === null && environment.enforceAbac !== undefined) throw new ConfigurationError(`resolveIdentity answered enforceAbac: null for the ${purpose}, but the caller of apply is held to attribute policies. Fix: return the identity's AbacWriteEnforcer.`)
     const { request } = resolved
     if (request?.scope.kind !== "tenant" || request.scope.tenantId !== tenantId || !sameIdentity(request.identity, identity)) throw refused()
+    // A key acts under the restriction it had, never a wider one the host's answer would give the same account, and only while it is live.
+    const restriction = principalRestriction(identity.actor)
+    const answered = principalRestriction(request.identity.actor)
+    if (restriction === undefined && answered === undefined) return resolved
+    if (restriction === undefined || answered === undefined || canonicalJsonString(restriction) !== canonicalJsonString(answered)) throw refused()
+    const verify = options.authorityRevalidator
+    if (verify?.verifyApiKey === undefined) throw new ConfigurationError(`Applying refused: the ${purpose} of this proposal acted with an API key, and the approval service cannot check that the key is still live. Fix: pass authorityRevalidator: createMachineIdentity(...).authorityRevalidator().`)
+    const authority = createDurableExecutionAuthority({ from: { request }, causation: { kind: "operation", operationId: "xonava.approvals.apply" }, basis: { kind: "grant" }, definitionVersion: 1, now: environment.services.clock.now() })
+    if ((await verify.verifyApiKey({ authority, restriction, signal: request.signal })) !== true) throw refused()
     return resolved
   }
 

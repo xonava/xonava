@@ -477,7 +477,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, serviceAccounts, apiKeys, machineIdentityClaims, schemaVersion, approvals, approvalDecisions }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, approvals, approvalDecisions, schemaVersion }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -488,6 +488,9 @@ export const xonavaTemporalHeads: MySqlFrameworkSchema["temporalHeads"] = defaul
 export const xonavaTemporalRevisions: MySqlFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: MySqlFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: MySqlFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaServiceAccounts: MySqlFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
+export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
+export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaAudit: MySqlFrameworkSchema["audit"] = defaults.audit
 export const xonavaAuditChainMarkers: MySqlFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
 export const xonavaOutbox: MySqlFrameworkSchema["outbox"] = defaults.outbox
@@ -501,9 +504,6 @@ export const xonavaJobs: MySqlFrameworkSchema["jobs"] = defaults.jobs
 export const xonavaJobExecutions: MySqlFrameworkSchema["jobExecutions"] = defaults.jobExecutions
 export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
-export const xonavaServiceAccounts: MySqlFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
-export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
-export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaApprovals: MySqlFrameworkSchema["approvals"] = defaults.approvals
 export const xonavaApprovalDecisions: MySqlFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion

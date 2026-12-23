@@ -480,7 +480,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, schemaVersion, approvals, approvalDecisions }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, approvals, approvalDecisions, schemaVersion }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>

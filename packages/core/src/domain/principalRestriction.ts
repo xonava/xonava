@@ -37,7 +37,8 @@ function isRestriction(value: unknown): value is PrincipalRestriction {
  * restriction, and a restriction is only ever carried by that method. So a copy that drops the restriction is invalid.
  */
 export function assertPrincipalRestriction(principal: Principal): void {
-  const authentication = principal.authentication as { readonly method?: unknown; readonly restriction?: unknown }
+  // A principal with no authentication carries no restriction; assertPrincipal refuses it where identities are admitted.
+  const authentication = (principal.authentication ?? {}) as { readonly method?: unknown; readonly restriction?: unknown }
   const byKey = authentication.method === API_KEY_AUTHENTICATION_METHOD
   if (!byKey && authentication.restriction === undefined) return
   if (!byKey || principal.kind !== "service" || !isRestriction(authentication.restriction)) {
@@ -48,7 +49,7 @@ export function assertPrincipalRestriction(principal: Principal): void {
 /** The restriction of an API-key principal; `undefined` for every other principal. A malformed one throws. */
 export function principalRestriction(principal: Principal): PrincipalRestriction | undefined {
   assertPrincipalRestriction(principal)
-  return principal.authentication.kind === "authenticated" ? principal.authentication.restriction : undefined
+  return principal.authentication?.kind === "authenticated" ? principal.authentication.restriction : undefined
 }
 
 function restrictionsOf(identity: ExecutionIdentity): PrincipalRestriction[] {
