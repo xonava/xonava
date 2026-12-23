@@ -172,6 +172,26 @@ describe("caching secret provider", () => {
     expect(inner.calls[1]!.signal.aborted).toBe(true)
   })
 
+  it("leaves no unhandled rejection when the deadline passes between starting the read and waiting for it", async () => {
+    const unhandled: unknown[] = []
+    const listener = (reason: unknown): void => { unhandled.push(reason) }
+    process.on("unhandledRejection", listener)
+    try {
+      let clock = 0
+      const cache = createCachingSecretProvider({
+        resolve: (_reference, options) => {
+          clock = 200
+          return new Promise((_, reject) => options!.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
+        },
+      }, { now: () => clock })
+      await expect(cache.resolve(ref(), { deadline: 100 })).rejects.toBeInstanceOf(TimeoutError)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off("unhandledRejection", listener)
+    }
+  })
+
   it("checks the request and reference before answering from the cache", async () => {
     const t = setup()
     await load(t, "wf-1")

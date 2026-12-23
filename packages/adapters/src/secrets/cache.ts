@@ -117,6 +117,9 @@ export function createCachingSecretProvider(provider: SecretProvider, options: C
         },
       ),
     }
+    // A caller whose deadline passes before it starts to wait leaves nobody listening when the read is cancelled. Every
+    // caller that does wait still gets the rejection.
+    flight.result.catch(() => undefined)
     flights.set(id, flight)
     return flight
   }
