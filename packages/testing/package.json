@@ -27,7 +27,9 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs/guides/upgrading.md"
   ],
   "publishConfig": {
     "access": "public",
@@ -119,7 +121,7 @@
     "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts crash/gracefulShutdown.mysql.crash.test.ts",
     "soak": "vitest run --config vitest.soak.config.ts",
     "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs"
   },
   "peerDependencies": {
     "vitest": "^4.1.7 || ^5.0.0"

@@ -17,12 +17,12 @@ sections first, then the notes for every version between your current release an
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
   - [Upgrading to 0.10.0: from 0.9.x](#upgrading-to-0100-from-09x)
-  - [Upgrading to 0.10.0: tenant fairness](#upgrading-to-0100-tenant-fairness)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
   - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
+  - [Upgrading to 0.10.0: tenant fairness](#upgrading-to-0100-tenant-fairness)
   - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
-  - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
   - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
+  - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
   - [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning)
   - [Upgrading to 0.7.0: strict effect typing](#upgrading-to-070-strict-effect-typing)
   - [Upgrading to 0.6.1: D1 guard row retention](#upgrading-to-061-d1-guard-row-retention)
@@ -287,12 +287,6 @@ Newest version first. Each note names what fails after the upgrade and the steps
 3. **ABAC lists that name `fields` read only the columns they need.** `list: { abacProjection: "full" }` restores 0.9. See [ABAC list projection](#upgrading-to-0100-abac-list-projection).
 4. Everything else (row-level security, field encryption, the audit chain, tenant fairness, overload protection, graceful shutdown, secrets providers and the new CLI commands) is opt-in; see the [changelog](../../CHANGELOG.md).
 
-### Upgrading to 0.10.0: tenant fairness
-
-Nothing changes by default: `fairness` is unset, claims keep their `(priority, run_at, id)` order, and a claim takes only the jobs of its requester's scope. Apply the fairness migration with the others (PostgreSQL 0016, MySQL 0018, D1 0017).
-
-To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-tenants" }` with `requester: { scope: "system" }`. `reach` is required there, because a fair claim takes **every tenant's** jobs, which a plain `system` claim never does. A tenant or platform requester must not set it. See [tenant fairness](../spec/execution.md#tenant-fairness-normative-opt-in).
-
 ### Upgrading to 0.10.0: ABAC list projection
 
 Projection pushdown on ABAC list routes is now the default. Responses are byte-identical to 0.9; what changes is the select a database sees and the cache keys.
@@ -321,6 +315,12 @@ Write handlers now read the request body after authentication, scope admission, 
   adapter's 413 for chunked bodies now gets it from reading the body. A Fastify app that registers its own parser can keep
   `parseAs: 'buffer'`, but refusals then come after Fastify has read the body.
 
+### Upgrading to 0.10.0: tenant fairness
+
+Nothing changes by default: `fairness` is unset, claims keep their `(priority, run_at, id)` order, and a claim takes only the jobs of its requester's scope. Apply the fairness migration with the others (PostgreSQL 0016, MySQL 0018, D1 0017).
+
+To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-tenants" }` with `requester: { scope: "system" }`. `reach` is required there, because a fair claim takes **every tenant's** jobs, which a plain `system` claim never does. A tenant or platform requester must not set it. See [tenant fairness](../spec/execution.md#tenant-fairness-normative-opt-in).
+
 ### Upgrading to 0.9.0: from 0.8.x
 
 0.9.0 is a minor release: five defaults change and six migrations are new. Do the steps in this order.
@@ -333,10 +333,6 @@ Write handlers now read the request body after authentication, scope admission, 
 6. **The authority-gap warning is periodic.** It runs every `authorityGapCheckIntervalMs` (5 minutes); `0` checks on every tick, as in 0.8.
 7. Everything else (settings, projection pushdown, the dispatcher `concurrency`, new retention prunes, `appendMany`, `listDue`) is opt-in or keeps today's value; see [settings](#upgrading-to-090-settings) and the [changelog](../../CHANGELOG.md).
 
-### Upgrading to 0.9.0: settings
-
-Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
-
 ### Upgrading to 0.9.0: cache keys and invalidation
 
 - **Caches start cold.** Cache tags and generation-qualified keys change (a list tag and a per-row tag are new), so every cached page misses once after the upgrade. Old generation rows are never read again.
@@ -344,6 +340,10 @@ Nothing to change. Every limit the performance audit named as hard-coded is now 
 - **Anything that advances the entity's own cache tag** (`cache.tag`, tenant-encoded) still retires every cached read of that entity.
 - **`InMemoryCacheAdapter` namespaces.** Rate-limit buckets and nonces no longer count against `maxEntries`; they have `maxRateLimitEntries` and `maxNonceEntries` (default 10 000 each). Size `maxEntries` for pages alone.
 - A custom `CacheAdapter` may add `getTagGenerations(tags)` to answer all generations in one call; without it the cache reads one tag per call.
+
+### Upgrading to 0.9.0: settings
+
+Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
 
 ### Upgrading to 0.8.0: workflow definition pinning
 
