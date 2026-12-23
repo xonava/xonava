@@ -1,0 +1,53 @@
+import type { Pool } from "mysql2/promise"
+import { drizzle } from "drizzle-orm/mysql2"
+import { getTableColumns } from "drizzle-orm"
+import { afterAll, beforeAll, describe } from "vitest"
+import {
+  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlOutboxTableRetention,
+  DrizzleMySqlJobProgressStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
+} from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
+import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
+import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
+
+const DATABASE = uniqueMySqlDatabase("governance")
+const tables = createMySqlFrameworkSchema()
+
+describe("MySQL legal holds", () => {
+  let pool: Pool
+  let harness: GovernancePruneHarness
+  beforeAll(async () => {
+    const admin = mysqlPoolFor(new URL(mysqlCertificationUrl()).pathname.slice(1))
+    await admin.query(`CREATE DATABASE \`${DATABASE}\``)
+    await admin.end()
+    pool = mysqlPoolFor(DATABASE)
+    await applyShippedMySqlMigrations(pool)
+    const db = drizzle(pool)
+    const jobs = new DrizzleMySqlJobStore(pool, { executionHistory: "required" })
+    const progress = new DrizzleMySqlJobProgressStore(pool)
+    const workflows = new DrizzleMySqlWorkflowStore(pool)
+    const idempotency = createDrizzleMySqlIdempotencyStore(db as never, tables.idempotency) as unknown as { prune(request: object): Promise<{ deleted: number }> }
+    const audit = createDrizzleMySqlAuditRetention(db as never, tables.audit)
+    const outbox = createDrizzleMySqlOutboxTableRetention(db as never, tables.outbox, { delivery: { get: async () => ({ state: "published" }) as never } })
+    const inbox = new MySqlAtomicRecordBackend<string, never>(pool, "atomic_records", (key) => key)
+    harness = {
+      dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
+      reset: async () => { for (const name of ["jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds"]) await pool.query(`DELETE FROM \`${name}\``) },
+      prunes: {
+        jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,
+        jobProgress: async () => (await progress.prune()).deleted,
+        idempotency: async () => (await idempotency.prune({ retention: { completedTtlMs: DAY, abandonedTtlMs: DAY } })).deleted,
+        audit: async () => (await audit.prune({ olderThanMs: DAY })).deleted,
+        outboxTable: async () => (await outbox.prune({ olderThanMs: DAY })).deleted,
+        workflowSignals: async () => (await workflows.prune({ olderThanMs: DAY })).deleted,
+        workflowInstances: async () => (await workflows.pruneInstances({ olderThanMs: DAY })).deleted,
+        temporal: async () => (await new DrizzleMySqlTemporalHistoryStore(pool).prune({ olderThanMs: DAY })).deleted,
+        sequence: async () => (await new DrizzleMySqlSequenceStore(pool).prune({ name: "invoice", beforePeriod: "2100" })).deleted,
+        inbox: async () => inbox.prune({ state: "processed", timeField: "processedAt", ttlMs: DAY, limit: 100 }),
+      },
+    }
+  }, 120_000)
+  afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
+  registerGovernancePruneTests(() => harness)
+})

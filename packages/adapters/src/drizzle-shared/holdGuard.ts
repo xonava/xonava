@@ -27,6 +27,8 @@ const TENANT_SCOPE_PREFIX = encodeExecutionScopeId({ kind: "tenant", tenantId: "
 
 function match(row: HeldBy): string {
   if (row === "any") return "1=1"
+  // A bare column name would bind to the holds table inside the subquery, not to the row under deletion.
+  if (/^(tenant_id|scope_id)$/.test("tenant" in row ? row.tenant : row.scope)) throw new LegalHoldError("unqualified hold column")
   if ("tenant" in row) return `(${row.tenant} IS NULL OR h.tenant_id = ${row.tenant})`
   return `(h.scope_id = ${row.scope} OR ${row.scope} NOT LIKE '${TENANT_SCOPE_PREFIX}%')`
 }
