@@ -32,7 +32,7 @@ import { entityFieldClassifications, queryableFieldFilter } from "./queryableFie
 export function defaultEntityNamespace(moduleKey: string, entity: { readonly name: string; readonly namespace?: string }): string {
   return entity.namespace ? `${moduleKey}:${entity.namespace}:${entity.name}` : `${moduleKey}:${entity.name}`
 }
-import type { AuditFieldClassification, AuditFieldClassifications } from "../events/durability/audit"
+import { assertRevealableAuditFields, type AuditFieldClassification, type AuditFieldClassifications } from "../events/durability/audit"
 import type { SearchPort } from "../query/search"
 
 export const COMPILED_ENTITY_DEFINITION_BRAND: unique symbol = Symbol("core.compiledEntityDefinition")
@@ -141,14 +141,15 @@ function assertDependencies(name: string, requirements: EntityRuntimeRequirement
   if (missing.length > 0) throw new ConfigurationError(`Entity "${name}" is missing runtime dependencies: ${missing.join(", ")}. Fix: bind them when composing the runtime.`)
 }
 
-const AUDIT_CLASSIFICATION_RANK: Readonly<Record<AuditFieldClassification, number>> = Object.freeze({ include: 0, mask: 1, omit: 2 })
+const AUDIT_CLASSIFICATION_RANK: Readonly<Record<AuditFieldClassification, number>> = Object.freeze({ reveal: 0, include: 1, mask: 2, omit: 3 })
 
 function mergeAuditClassifications(derived: AuditFieldClassifications, explicit: AuditFieldClassifications | undefined): AuditFieldClassifications {
   const merged: AuditFieldClassifications = { ...derived }
   for (const [field, classification] of Object.entries(explicit ?? {})) {
     const current = merged[field]
-    // Unknown values are kept so validateEntity rejects them instead of hiding them.
-    if (current === undefined || !Object.hasOwn(AUDIT_CLASSIFICATION_RANK, classification) || AUDIT_CLASSIFICATION_RANK[classification] > AUDIT_CLASSIFICATION_RANK[current]) merged[field] = classification
+    // Unknown values are kept so validateEntity rejects them instead of hiding them. A derived "include" only says that
+    // nothing tightens the field, so a declared "reveal" replaces it; "mask" and "omit" win over "reveal".
+    if (current === undefined || (current === "include" && classification === "reveal") || !Object.hasOwn(AUDIT_CLASSIFICATION_RANK, classification) || AUDIT_CLASSIFICATION_RANK[classification] > AUDIT_CLASSIFICATION_RANK[current]) merged[field] = classification
   }
   return merged
 }
@@ -186,7 +187,15 @@ export function compileEntity<
     ...[...encryptedFieldsOf(definition.entity).keys()].map((field) => [field, "mask"] as const),
     ...[...blindIndexFields(definition.entity)].map((field) => [field, "omit"] as const),
   ])
-  const auditFieldClassification = mergeAuditClassifications(mergeAuditClassifications(derivedAuditClassification, protectedByEncryption), definition.audit === false ? undefined : definition.audit.fieldClassification)
+  // Checked on the declared map: the merge below would silently replace a refused "reveal" with "mask" or "omit".
+  const declaredAudit = definition.audit === false ? undefined : definition.audit.fieldClassification
+  assertRevealableAuditFields(declaredAudit, `Entity "${definition.entity.name}"`)
+  for (const [field, treatment] of Object.entries(declaredAudit ?? {})) {
+    if (treatment === "reveal" && (Object.hasOwn(protectedByEncryption, field) || dataClassification[field] === "confidential" || dataClassification[field] === "restricted")) {
+      throw new ConfigurationError(`Entity "${definition.entity.name}" audit configuration reveals "${field}", which is encrypted or classified as confidential or restricted. Fix: keep it masked or omitted.`)
+    }
+  }
+  const auditFieldClassification = mergeAuditClassifications(mergeAuditClassifications(derivedAuditClassification, protectedByEncryption), declaredAudit)
   const queryable = queryableFieldFilter(dataClassification)
   const compiledScope = compileEntityScope<TRow>(
     definition.entityScope.kind === "tenant"

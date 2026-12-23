@@ -473,3 +473,15 @@ describe("atomic-batch effect typing", () => {
     expect(run).not.toHaveBeenCalled()
   })
 })
+
+describe("atomic-batch audit reveal", () => {
+  it("keeps a revealed field and redacts the others", async () => {
+    const { provider, plans } = batchProvider()
+    await runOperation({
+      operation: environment({}, provider),
+      definition: batch({ audit: { action: "records.reveal", resourceType: "record", resolveResourceId: () => "r", fieldClassification: { legalName: "reveal" }, extractNewValue: () => ({ legalName: "Acme 2026-04-01", email: "a@example.test" }) } }),
+      input: {},
+    })
+    expect(plans[0]!.items.find((item) => item.kind === "audit")).toMatchObject({ record: { newValue: { legalName: "Acme 2026-04-01", email: "[redacted]" } } })
+  })
+})

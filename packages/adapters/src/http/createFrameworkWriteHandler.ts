@@ -7,6 +7,7 @@ import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
 import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { redactPhiDeep } from "./redact"
+import { revealingAuditSanitizer } from "@xonava/core/events"
 import { requestIo, systemIoClock } from "./requestIo"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
@@ -26,6 +27,9 @@ import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
+
+/** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
+const auditSanitizer = revealingAuditSanitizer(redactPhiDeep)
 
 const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
 
@@ -659,7 +663,7 @@ export function createFrameworkWriteHandler<
            ...(auditSinkFactory ? { auditSinkFactory } : {}),
            ...(outboxSinkFactory ? { outboxSinkFactory } : {}),
           ...(deps.telemetry ? { telemetry: deps.telemetry } : {}),
-         auditSanitizer: redactPhiDeep,
+         auditSanitizer: auditSanitizer,
          ...(enforceAbac ? { enforceAbac } : {}),
       })
 
