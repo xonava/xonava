@@ -1,4 +1,4 @@
-export { createApprovalService, DEFAULT_APPROVAL_PAYLOAD_BYTES } from "./service"
+export { createApprovalService, type ApprovalMethod, DEFAULT_APPROVAL_PAYLOAD_BYTES } from "./service"
 export type { ApplyInput, ApplyOutcome, ApprovalAction, ApprovalAuthorizationArgs, ApprovalDecisionView, ApprovalDetail, ApprovalIdInput, ApprovalService, ApprovalServiceOptions, ApprovalView, DecideInput, ListApprovalsInput, ProposeInput, ResolveApprovalRequestArgs } from "./service"
 export { APPROVAL_DECISION_ENTITY, APPROVAL_ENTITY, APPROVAL_NAMESPACE, APPROVAL_STATUSES, APPROVAL_WRITABLE_FIELDS } from "./records"
 export type { ApprovalDecisionRecord, ApprovalRecord, ApprovalStatus } from "./records"

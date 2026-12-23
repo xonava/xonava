@@ -9,6 +9,7 @@ import { resolveAuditReason } from "../events/durability/auditReason"
 import { issueApplyGrant, markApprovalServiceDefinition } from "../operation/applyGrant"
 import { assertRequiredApprovals, type ApprovalTarget, type OperationApprovalConfig } from "../operation/approvalDefinition"
 import { authorizeOperation } from "../operation/authorizationPlanEnforcement"
+import type { AnyOperationRunner } from "../operation/invariantManifest"
 import { createOperation, type OperationRunner } from "../operation/createOperation"
 import type { AuthorizationOperationContext, PreparationOperationContext } from "../operation/operationContext"
 import type { MutationOperationContext } from "../operation/operationContext"
@@ -170,6 +171,9 @@ async function findDecisions(persistence: ReadOnlyPersistenceProvider, tenantId:
 const identityOf = (request: RequestContext): ExecutionIdentity => request.identity
 const sameIdentity = (a: ExecutionIdentity, b: ExecutionIdentity): boolean => a.actor.id === b.actor.id && a.subject.id === b.subject.id
 const overlaps = (a: ExecutionIdentity, b: ExecutionIdentity): boolean => [a.actor.id, a.subject.id].some((id) => id === b.actor.id || id === b.subject.id)
+
+/** The seven methods of the service. */
+export type ApprovalMethod = "propose" | "approve" | "reject" | "withdraw" | "apply" | "get" | "list"
 
 export function createApprovalService(options: ApprovalServiceOptions) {
   const maxBytes = options.maxPayloadBytes ?? DEFAULT_APPROVAL_PAYLOAD_BYTES
@@ -562,8 +566,8 @@ export function createApprovalService(options: ApprovalServiceOptions) {
   }
 
   /** How applying appears to an operation manifest. The work itself is `apply`: the held operation commits it. */
-  const applying = () => { throw new ConfigurationError("Applying runs the held operation, not this definition. Fix: call service.apply.") }
-  const applyDescriptor = createOperation<ApplyInput, never>({
+  const applying = (): never => { throw new ConfigurationError("Applying runs the held operation, not this definition. Fix: call service.apply.") }
+  const applyDescriptor = createOperation<ApplyInput, null>({
     key: "xonava.approvals.apply", kind: "mutation", idempotency: { mode: "required" },
     atomicity: { kind: "standard", mode: "required" },
     authorization: { authorize: ({ operation, input }) => authorizeOn("apply", operation, input.approvalId) },
@@ -583,7 +587,7 @@ export function createApprovalService(options: ApprovalServiceOptions) {
 
   return Object.freeze({
     /** One runner per method, for an operation manifest or a compiled plan. Call the methods below to run them. */
-    operations: Object.freeze({ propose, approve, reject, withdraw, apply: Object.freeze({ ...applyDescriptor, run: ({ operation, input }: { operation: OperationEnvironment; input: ApplyInput }) => apply(operation, input) }), get, list }),
+    operations: Object.freeze<Record<ApprovalMethod, AnyOperationRunner>>({ propose, approve, reject, withdraw, apply: Object.freeze({ ...applyDescriptor, run: ({ operation, input }: { operation: OperationEnvironment; input: ApplyInput }) => apply(operation, input) }), get, list }),
     propose: (environment: OperationEnvironment, input: ProposeInput): Promise<ApprovalView> => run(environment, propose.definition, { operationKey: input.operationKey, input: input.input }),
     approve: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, approve.definition, input),
     reject: (environment: OperationEnvironment, input: DecideInput): Promise<ApprovalView> => run(environment, reject.definition, input),
