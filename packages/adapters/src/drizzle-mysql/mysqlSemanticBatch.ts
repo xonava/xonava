@@ -55,6 +55,7 @@ export function createMySqlSemanticDialect(args: {
           await session.insert(plan.table).values(plan.values as never)
           return 1
         }
+        if (plan.kind === "check") return (await session.select({ key: plan.key as never }).from(plan.table as never).where(plan.where).for("share")).length
         if (plan.kind === "update") return getMySqlAffectedRows(await session.update(plan.table).set(plan.values as never).where(plan.where))
         return getMySqlAffectedRows(await session.delete(plan.table).where(plan.where))
       } catch (error) {

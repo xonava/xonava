@@ -1,6 +1,7 @@
 import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord } from "@xonava/core/events"
-import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
+import { checkCommand, supportsSemanticAtomicBatch, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
+import { Predicate } from "@xonava/core/domain"
 import type { SearchPort } from "@xonava/core/query"
 import { CRUD } from "../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../adapters/src/http/__tests__/canonicalRequest.js"
@@ -86,6 +87,11 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "list page, total none: one page read, no count", touches: itemsTable, rowsReadBudget: 300, run: () => get(items({ total: "none" }), `${group("g7")}&page=1&pageSize=25`) },
     { name: "list page, total bounded: a probe capped at totalCap and the page", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${group("g7")}&page=2&pageSize=25`) },
     { name: "list page, total exact: an index count of the filtered group and the page", touches: itemsTable, rowsReadBudget: 3000, allowIndexWalk: true, run: () => get(items({ total: "exact" }), `${group("g7")}&page=1&pageSize=25`) },
+    { name: "semantic batch check: one row by primary key, locked until commit", touches: itemsTable, rowsReadBudget: 50, run: async () => {
+      const provider = stores.provider()
+      if (!supportsSemanticAtomicBatch(provider)) throw new Error("expected a semantic batch provider")
+      await provider.executeSemanticAtomicBatch([checkCommand({ entity: scaleItemDescriptor, id: "it-000000042", condition: Predicate.eq("grp", "g42") })])
+    } },
     { name: "offset page", touches: itemsTable, rowsReadBudget: 1200, run: () => get(items({ total: "none", maxOffset: 1000 }), `page=3&pageSize=25`) },
     { name: "offset page beyond maxOffset: refused before any statement", touches: null, rowsReadBudget: 0, run: () => get(items({ total: "none", maxOffset: 1000 }), `page=102&pageSize=10`, 400) },
     { name: "cursor page on a text primary key, first and next", touches: itemsTable, rowsReadBudget: 600, run: async () => {

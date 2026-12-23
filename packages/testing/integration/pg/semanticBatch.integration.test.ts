@@ -12,7 +12,7 @@ import { pgCertificationUrl } from "./database.js"
 const SCHEMA = "semantic_batch_it"
 const schema = pgSchema(SCHEMA)
 const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({ dataType: () => "bytea", toDriver: (value) => Buffer.from(value), fromDriver: (value) => new Uint8Array(value) })
-const contractRows = schema.table("contract_rows", { id: text("id").primaryKey(), status: text("status").notNull(), ownerId: text("owner_id").notNull(), version: integer("version").notNull() })
+const contractRows = schema.table("contract_rows", { id: text("id").primaryKey(), status: text("status"), ownerId: text("owner_id").notNull(), version: integer("version").notNull() })
 const typedRows = schema.table("typed_rows", {
   id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), label: text("label").notNull(), bornAt: timestamp("born_at", { withTimezone: true, precision: 3, mode: "date" }),
   big: bigint("big", { mode: "bigint" }), doc: jsonb("doc"), note: text("note"), blob: bytea("blob"), version: integer("version").notNull(),
@@ -31,7 +31,7 @@ let bare: ReturnType<typeof createDrizzlePersistenceProvider> & SemanticAtomicBa
 beforeAll(async () => {
   await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
   await pool.query(`CREATE SCHEMA ${SCHEMA}`)
-  await pool.query(`CREATE TABLE ${SCHEMA}.contract_rows (id text PRIMARY KEY, status text NOT NULL, owner_id text NOT NULL, version integer NOT NULL)`)
+  await pool.query(`CREATE TABLE ${SCHEMA}.contract_rows (id text PRIMARY KEY, status text, owner_id text NOT NULL, version integer NOT NULL)`)
   await pool.query(`CREATE TABLE ${SCHEMA}.typed_rows (id text PRIMARY KEY, tenant_id text NOT NULL, label text NOT NULL, born_at timestamptz(3), big bigint, doc jsonb, note text, blob bytea, version integer NOT NULL)`)
   await pool.query(`CREATE TABLE ${SCHEMA}.audit (id text PRIMARY KEY, created_at timestamptz NOT NULL, tenant_id text, action text NOT NULL, resource_type text NOT NULL, resource_id text NOT NULL, actor_id text NOT NULL, actor_type text NOT NULL, impersonated_by_admin_id text, old_value text, new_value text, metadata text)`)
   await pool.query(`CREATE TABLE ${SCHEMA}.tag_generations (tag text PRIMARY KEY, generation integer NOT NULL)`)

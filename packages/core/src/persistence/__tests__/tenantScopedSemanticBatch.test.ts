@@ -3,7 +3,7 @@ import { Predicate, TenantScopeViolationError } from "../../domain"
 import { encodeExecutionScopeId } from "../../domain/executionScope"
 import { createSemanticTestProvider } from "../../operation/__tests__/semanticBatchTestProvider"
 import {
-  auditCommand, cacheGenerationCommand, deleteCommand, idempotencyCommitCommand, insertCommand, normalizeAtomicBatchEntity, outboxCommand, supportsSemanticAtomicBatch, updateCommand,
+  auditCommand, cacheGenerationCommand, checkCommand, deleteCommand, idempotencyCommitCommand, insertCommand, normalizeAtomicBatchEntity, outboxCommand, supportsSemanticAtomicBatch, updateCommand,
   type AtomicBatchCommand, type SemanticAtomicBatchProvider,
 } from "../atomicBatchCommands"
 import { createTenantScopedPersistenceProvider, encodeTenantCacheTag } from "../scoped"
@@ -53,6 +53,17 @@ describe("tenant-scoped semantic atomic batch", () => {
     const [del] = spy.mock.calls[1]![0] as [Extract<AtomicBatchCommand, { kind: "delete" }>]
     expect(del.condition).toEqual(Predicate.eq("tenantId", "tenant-a"))
     expect(base.tables.rows!.map((row) => row.id)).toEqual(["2"])
+  })
+
+  it("ANDs the tenant predicate into a check, so another tenant's row fails it, and refuses a global entity", async () => {
+    const { scoped, spy, base } = setup()
+    await scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "1", condition: Predicate.eq("status", "open") })])
+    const [check] = spy.mock.calls[0]![0] as [Extract<AtomicBatchCommand, { kind: "check" }>]
+    expect(check.condition).toEqual(Predicate.and(Predicate.eq("status", "open"), Predicate.eq("tenantId", "tenant-a")))
+    await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "2" })])).rejects.toThrow("batch condition did not match")
+    await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity: globalEntity, id: "1" })])).rejects.toThrow(/Check refused: global entity "globals" cannot be checked/)
+    await expect(scoped.executeSemanticAtomicBatch([deleteCommand({ entity: globalEntity, id: "1" })])).rejects.toThrow(/Write refused: global entity "globals" cannot be written/)
+    expect(base.tables.rows!.map((row) => row.version)).toEqual([1, 1])
   })
 
   it("never touches another tenant's row: its update or delete fails the batch", async () => {

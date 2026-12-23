@@ -3,7 +3,7 @@ import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
-import { and, eq, getTableName, sql, type AnyColumn } from "drizzle-orm"
+import { and, eq, getTableName, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { sqliteTable, text, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
@@ -214,7 +214,7 @@ function validateD1ConfiguredLimit(name: D1ConfiguredLimit, value: number | unde
   return value
 }
 
-type EncodedD1Command = { readonly kind: "statement"; readonly statement: RunnableQuery<unknown, "sqlite">; readonly expectedAffectedRows?: number }
+type EncodedD1Command = { readonly kind: "statement"; readonly statement: RunnableQuery<unknown, "sqlite">; readonly expectedAffectedRows?: number; readonly isAssertion?: true }
 export type DrizzleD1Command = RunnableQuery<unknown, "sqlite"> | TenantScopedWriteCommand | EncodedD1Command
 
 /**
@@ -623,6 +623,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
              itemIndex,
              statement: isEncodedD1Command(encoded) ? encoded.statement : encoded as RunnableQuery<unknown, "sqlite">,
            })
+           if (isEncodedD1Command(encoded) && encoded.isAssertion) hasMutationAssertion = true
            if (isEncodedD1Command(encoded) && encoded.expectedAffectedRows !== undefined) {
              const mutationAssertionTable = args.mutationAssertionTable
              if (!mutationAssertionTable) throw new ConfigurationError("D1 conditional atomic mutations require mutationAssertionTable")
@@ -804,7 +805,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
         findStored: (entity, id) => provider.repository<Record<string, unknown>>(storageViewOf(entity) as never).findById(id as string),
       })
       const plan: AtomicBatchPlan<DrizzleD1Command> = {
-        items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable !== undefined),
+        items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable === undefined ? undefined : (actual) => createMutationAssertion(adapter, args.mutationAssertionTable!, 1, actual)),
       }
       return toD1SemanticResults(commands, await provider.executeAtomicBatch!(plan, io))
     }
@@ -858,6 +859,8 @@ function createMutationAssertion(
   adapter: DrizzleD1Adapter,
   table: AnySQLiteTable,
   expectedAffectedRows: number,
+  /** The number compared with the expected one; by default the rows the previous statement changed. */
+  actual: SQL<unknown> = sql`changes()`,
 ): RunnableQuery<unknown, "sqlite"> {
   const columns = table as AnySQLiteTable & { expectedAffectedRows?: AnyColumn; actualAffectedRows?: AnyColumn }
   if (!columns.expectedAffectedRows || !columns.actualAffectedRows) {
@@ -869,7 +872,7 @@ function createMutationAssertion(
     fingerprint: "",
     token: "",
     expectedAffectedRows,
-    actualAffectedRows: sql`changes()`,
+    actualAffectedRows: actual,
     createdAtMs: d1CurrentEpochMilliseconds(),
   })
 }

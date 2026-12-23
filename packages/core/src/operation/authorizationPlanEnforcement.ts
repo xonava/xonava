@@ -168,7 +168,7 @@ export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | u
  * - insert: only `writableFields`, and the values must satisfy the required resource predicate.
  * - update: only `writableFields`; the condition becomes `own AND required AND post-image(mandatory)`, so the
  *   database applies the row constraint atomically with the write. The caller's condition cannot remove it.
- * - delete: the condition becomes `own AND required`.
+ * - delete and check: the condition becomes `own AND required`.
  * - audit, outbox, idempotencyCommit and cacheGeneration are not row writes and pass through.
  *
  * With no plan (only possible under `requireMutationPlan: false`) the list is returned unchanged.
@@ -188,11 +188,15 @@ export function constrainSemanticCommands(commands: readonly AtomicBatchCommand[
         const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilterOf(command.values, mandatory))
         return condition === undefined ? command : withAtomicBatchCondition(command, condition)
       }
-      case "delete": {
+      case "delete":
+      case "check": {
         const condition = addRequiredPredicate(command.condition, required)
         return condition === undefined ? command : withAtomicBatchCondition(command, condition)
       }
-      default:
+      case "audit":
+      case "outbox":
+      case "idempotencyCommit":
+      case "cacheGeneration":
         return command
     }
   }))

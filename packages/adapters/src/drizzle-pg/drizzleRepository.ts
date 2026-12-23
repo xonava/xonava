@@ -42,6 +42,8 @@ export interface DrizzleSessionLike {
     from: (table: AnyPgTable) => {
       where: (whereClause: SQL<unknown> | undefined) => {
         limit: (limit: number) => Promise<unknown[]>
+        /** A locking read. Semantic `check` commands need it; a session without it cannot run them. */
+        for?: (strength: "share") => Promise<unknown[]>
         orderBy: (orderBy: SQL<unknown> | AnyColumn) => {
           limit: (limit: number) => {
             offset: (offset: number) => Promise<unknown[]>

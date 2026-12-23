@@ -35,7 +35,7 @@ export interface ScaleScenario {
   readonly knownGap?: string
 }
 
-const checked = /^\s*\(?\s*(select|with|update|delete)\b/i
+const checked = /^\s*\(?\s*(select|with|update|delete|insert\b(?=[\s\S]*\(\s*select\b))\b/i
 
 /**
  * Every scenario runs its operation on a real store over a seeded table, then asks the database for the plan of each statement the
