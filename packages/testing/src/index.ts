@@ -10,6 +10,7 @@ export type { SemanticAtomicBatchContractOptions, SemanticAtomicBatchHarness } f
 export { runSemanticAtomicBatchTypedTests, SEMANTIC_BATCH_TYPED_ENTITY } from "./contracts/semantic-atomic-batch-typed"
 export type { SemanticAtomicBatchTypedHarness, SemanticAtomicBatchTypedOptions } from "./contracts/semantic-atomic-batch-typed"
 export { createInMemorySemanticBatchProvider } from "./in-memory-semantic-batch"
+export { createInMemoryMachineIdentityStore } from "./in-memory-machine-identity"
 export type { InMemorySemanticBatchProvider, InMemoryRow } from "./in-memory-semantic-batch"
 export { runCacheAdapterContractTests } from "./contracts/cache-adapter"
 export type { CacheAdapterContractOptions } from "./contracts/cache-adapter"
