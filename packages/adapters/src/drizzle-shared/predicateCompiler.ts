@@ -16,6 +16,8 @@ import {
   sql,
   type AnyColumn,
   type SQL,
+  Column,
+  is,
 } from "drizzle-orm"
 import { ConfigurationError, Predicate, parseRfc3339Timestamp } from "@xonava/core/domain"
 import { compileCursorPredicate, type CursorBoundary } from "./cursorPagination"
@@ -562,6 +564,31 @@ function stringValues(value: PredicateValue | undefined): string[] {
   return members.filter((member): member is string => typeof member === "string")
 }
 
+/** Above this many members a SQLite `in` list binds one JSON parameter: D1 allows 100 bound parameters in one statement. */
+const SQLITE_JSON_IN_THRESHOLD = 10
+const LONE_SURROGATE = /\p{Cs}/u
+
+/**
+ * `left in (select value from json_each(?))`, or undefined when the bound form must stay: a short list, or a member whose driver value
+ * would not come out of JSON with the same SQLite type and value (bytes, bigint, a fraction or unsafe number, -0, a string with NUL or a
+ * lone surrogate, raw SQL).
+ */
+function sqliteJsonIn(left: AnyColumn | SQL<unknown>, values: readonly unknown[]): SQL<unknown> | undefined {
+  if (values.length <= SQLITE_JSON_IN_THRESHOLD) return undefined
+  const encoded: Array<string | number> = []
+  for (const value of values) {
+    // What `inArray` would hand the driver: the member through the column's mapping.
+    const bound: unknown = is(value, Param) ? value.encoder.mapToDriverValue(value.value) : is(left, Column) ? left.mapToDriverValue(value) : value
+    if (typeof bound === "string") {
+      if (bound.includes("\u0000") || LONE_SURROGATE.test(bound)) return undefined
+      encoded.push(bound)
+    } else if (typeof bound === "boolean") encoded.push(Number(bound))
+    else if (Number.isSafeInteger(bound) && !Object.is(bound, -0)) encoded.push(bound as number)
+    else return undefined
+  }
+  return sql`${left} in (select value from json_each(${JSON.stringify(encoded)}))`
+}
+
 function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondition, options: PredicateCompilerOptions): SQL<unknown> {
   const column = requireColumn(columnMap, condition.field)
   const dialect = options.dialect ?? "generic"
@@ -682,7 +709,10 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
       const groups = new Map<AnyColumn | SQL<unknown>, unknown[]>()
       for (const operand of comparable) groups.set(operand.left, [...(groups.get(operand.left) ?? []), operand.right])
       const disjuncts: SQL<unknown>[] = []
-      for (const [left, values] of groups) disjuncts.push(nanAware(undefined, inArray(left as AnyColumn, values as never[])))
+      for (const [left, values] of groups) {
+        const json = dialect === "sqlite" ? sqliteJsonIn(left, values) : undefined
+        disjuncts.push(nanAware(undefined, json ?? inArray(left as AnyColumn, values as never[])))
+      }
       if (someIncomparable) disjuncts.push(unknown())
       if (disjuncts.length === 0) return equalsNothing()
       return disjuncts.length === 1 ? disjuncts[0]! : or(...disjuncts) ?? disjuncts[0]!

@@ -10,6 +10,7 @@ import type { InternalDynamicRepository } from "../repository/dynamicRepository"
 import { Predicate, type PredicateNode } from "@xonava/core/domain"
 import type { DrizzleColumnMap, DrizzleWhereCompiler } from "../drizzle-shared/predicateCompiler"
 import { DrizzlePredicateCompiler as DefaultDrizzlePredicateCompiler, compileCursorWhere, compileWhereClause, sortExpression } from "../drizzle-shared/predicateCompiler"
+import { assertD1ParameterLimit, d1SetParameterCount } from "./d1StatementParams"
 import { NotFoundError, ValidationError, ConfigurationError, OptimisticConcurrencyError } from "@xonava/core/domain"
 import { getAffectedRows } from "./d1Utils"
 import { DEFAULT_MAX_PAGE_SIZE, offsetFetchLimit, offsetWindow, resolvePagination } from "../drizzle-shared/pagination"
@@ -179,6 +180,7 @@ async function fetchFirstByWhere<T>(args: {
   table: AnySQLiteTable
   whereClause: SQL<unknown> | undefined
 }): Promise<T | null> {
+  assertD1ParameterLimit("Reading one row", args.whereClause, 1)
   const [row] = await args.db
     .select()
     .from(args.table)
@@ -194,6 +196,7 @@ async function fetchMatchingPrimaryKeys<T>(args: {
   whereClause: SQL<unknown>
   primaryKeyColumn: AnyColumn
 }): Promise<T[]> {
+  assertD1ParameterLimit("Matching rows", args.whereClause, 1)
   const rows = await args.db
     .select({ primaryKey: args.primaryKeyColumn })
     .from(args.table)
@@ -248,10 +251,12 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
     },
     async countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> {
       if (!Number.isSafeInteger(limit) || limit <= 0) throw new ValidationError("countUpTo limit must be a positive integer")
+      const where = filter ? compileWhereClause(predicateCompiler, filter) : undefined
+      assertD1ParameterLimit("Counting rows", where, 1)
       const probe = await args.db
         .select({ one: sql`1` })
         .from(args.table)
-        .where(filter ? compileWhereClause(predicateCompiler, filter) : undefined)
+        .where(where)
         .limit(limit)
       return probe.length
     },
@@ -277,10 +282,13 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
           }))
         : undefined
       const probeNextPage = !cursor && offsetPagination?.probeNextPage === true
+      // The limit is bound, and the offset when it is not zero.
+      assertD1ParameterLimit("Listing rows", whereClause, pagination.offset ? 2 : 1)
       // The total is opt-in and offset-only. It counts the caller's filter (tenant/ABAC scope included), never the cursor
       // predicate, and runs beside the page query: neither needs the other.
       const countTotal = async (): Promise<number> => {
         const totalWhere = options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
+        assertD1ParameterLimit("Counting rows", totalWhere, 1)
         const [countResult] = await args.db
           .select({ count: count() })
           .from(args.table)
@@ -391,6 +399,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         }
       }
 
+      assertD1ParameterLimit("Updating a row", compiledFilter, d1SetParameterCount(setData))
       try {
         const result = await args.db
           .update(args.table)
@@ -448,6 +457,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       }
       const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
       const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
+      assertD1ParameterLimit("Deleting rows", capped)
       const result = await args.db
         .delete(args.table)
         .where(capped)
@@ -507,6 +517,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         setData = { ...setData, [versionField]: sql`${versionColumn} + 1` }
       }
 
+      assertD1ParameterLimit("Updating a row", whereClause, d1SetParameterCount(setData))
       try {
         const [updated] = await updateReturning(args.table, setData, whereClause)
         if (!updated && options?.optimisticConcurrency) {
