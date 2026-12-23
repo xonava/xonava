@@ -78,7 +78,7 @@ async function readRaw(request: Request, limit: number): Promise<Uint8Array | nu
 
 export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOptions<TResult>): WebhookReceiver {
   if (typeof options.source !== "string" || !/^[\x21-\x7e]{1,100}$/.test(options.source)) throw new ConfigurationError("A webhook receiver needs a source name of 1 to 100 visible ASCII characters.")
-  if (options.operation.kind !== "mutation") throw new ConfigurationError("A webhook receiver dispatches to a mutation operation.")
+  if (options.operation.kind !== "mutation") throw new ConfigurationError("A webhook receiver dispatches to a mutation operation, not a read. Fix: declare the operation with kind mutation.")
   if (!isDurableIdempotencyPort(options.idempotency)) throw new ConfigurationError("The idempotency store cannot commit a receipt with the business write, so a duplicate could run twice. Fix: use a transactional or atomic-batch idempotency store.")
   // Each pipeline writes only its own kind of receipt: a transactional one in a required transaction, a batch item in an atomic batch.
   const definition = options.operation as { readonly atomicity?: { readonly mode?: string }; readonly atomicBatch?: unknown }

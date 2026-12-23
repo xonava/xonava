@@ -53,7 +53,7 @@ describe("the Node webhook transport", () => {
       expect(server.hits[0]!.headers.host).toBe(`hooks.example.test:${server.port}`)
       expect((server.hits[0]!.socket as TLSSocket & { servername: string }).servername).toBe("hooks.example.test")
       expect(await failure(createNodeWebhookTransport(options).send(request(`https://other.example.test:${server.port}/h`)))).toBe("tls")
-      expect(await failure(createNodeWebhookTransport({ ...options, ca: undefined }).send(request(`https://hooks.example.test:${server.port}/h`)))).toBe("tls")
+      expect(await failure(createNodeWebhookTransport({ ports: options.ports, isAllowedAddress: only127002, resolve: options.resolve }).send(request(`https://hooks.example.test:${server.port}/h`)))).toBe("tls")
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

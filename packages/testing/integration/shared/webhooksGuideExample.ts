@@ -13,7 +13,7 @@ export interface OutboundParts {
   readonly environment: OperationEnvironment
   readonly system: CreateWebhooksOptions["system"]
   readonly authorize: CreateWebhooksOptions["authorize"]
-  readonly policy?: CreateWebhooksOptions["policy"]
+  readonly policy?: NonNullable<CreateWebhooksOptions["policy"]>
 }
 
 /** Outbound: register `publisher` with the outbox relay and `jobDefinition` with the dispatcher. */

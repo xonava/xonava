@@ -143,8 +143,8 @@ export function defineWebhookScenarios(driver: WebhookDriver): void {
         identity: ({ operationKey }) => requestFor(tenant, operationKey),
         operation: {
           key: "billing.receive", kind: "mutation", idempotency: { mode: "forbidden" },
-          authorization: { authorize: async ({ operation }) => ({ allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: driver.writableFields ?? new Set<string>() }) }) },
-          execute: ({ input }) => run(input.messageId),
+          authorization: { authorize: async ({ operation }: { operation: { request?: RequestContext } }) => ({ allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: driver.writableFields ?? new Set<string>() }) }) },
+          execute: ({ input }: { input: { messageId: string } }) => run(input.messageId),
           ...(batch
             ? { atomicity: { kind: "standard", mode: "required" }, atomicBatch: { commands: "semantic", prepare: async ({ input }: { input: { messageId: string } }) => ({ commands: [], result: run(input.messageId) }) } }
             : { atomicity: { kind: "standard", mode: "required" } }),

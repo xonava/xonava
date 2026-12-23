@@ -29,7 +29,7 @@ export interface OutboundParts {
   readonly environment: OperationEnvironment
   readonly system: CreateWebhooksOptions["system"]
   readonly authorize: CreateWebhooksOptions["authorize"]
-  readonly policy?: CreateWebhooksOptions["policy"]
+  readonly policy?: NonNullable<CreateWebhooksOptions["policy"]>
 }
 
 /** Outbound: register `publisher` with the outbox relay and `jobDefinition` with the dispatcher. */
@@ -78,8 +78,8 @@ matching adapter. `createInMemoryWebhookStore()` is for tests.
 const handlers = createWebhookHttpHandlers({ webhooks, normalization, adapterDeps })
 // add to normalization.routeBindings:   webhookRouteBindings({ scopeResolution })
 // add to generateOpenApiDocument:       operations from webhookRouteContracts()
-// route e.g. POST /webhooks/endpoints:  handlers["endpoints.create"](request)
-// route e.g. GET /webhooks/endpoints/:id: handlers["endpoints.get"](request, { id })
+// POST /webhooks/endpoints    is served by handlers["endpoints.create"], called with the request
+// GET /webhooks/endpoints/:id is served by handlers["endpoints.get"], called with the request and { id }
 ```
 
 `authorize` receives each action (`endpoints.create`, `deliveries.replay`, ...). For a mutation it returns a decision with
