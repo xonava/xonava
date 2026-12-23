@@ -7,6 +7,28 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.10.2] — 2026-12-23
+
+A patch release. No default changes and no migration.
+
+### Fixed
+
+- **Cached reads with a long query no longer fail with a 500.** With list caching on, a long filter made the cache key exceed
+  2048 bytes on every database. The query part of such a key is now a SHA-256 digest; the prefix, tenant and policy parts
+  stay literal. A query that cannot be keyed is served uncached. Keys that already fitted are unchanged.
+- **D1: claiming many due schedules or jobs at once.** A schedule claim failed from about 30 rows, and a job claim through a
+  session without `UPDATE ... RETURNING` from about 50, because D1 allows 100 bound parameters in one statement. A claim now
+  binds its ids and tokens as one JSON parameter.
+- **Secrets cache:** when a caller's deadline passed just as a read started, the cancelled read was left as an unhandled
+  promise rejection, which can stop a Node.js process.
+
+### Added
+
+- **Audit field classification `reveal`** (opt-in): keeps a named field readable, such as a legal name or an effective date,
+  where the audit sanitizer would redact it. Declared in code only. Refused for credential-like names, encrypted fields and
+  fields classified confidential or restricted; nested credential-like keys stay redacted. See
+  [declare an entity once](docs/guides/declare-an-entity-once.md#keeping-audit-values-readable).
+
 ## [0.10.1] — 2026-12-23
 
 A patch release. No default changes, no migration and no API change.

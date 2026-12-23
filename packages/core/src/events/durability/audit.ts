@@ -5,10 +5,16 @@ import { redactSensitiveText } from "./auditRedaction"
 import { ConfigurationError } from "../../domain/errors"
 
 export type AuditSanitizer = (value: unknown) => unknown
-export type AuditFieldClassification = "include" | "mask" | "omit"
+/**
+ * How one audited field is kept: `omit` drops it, `mask` replaces its value, `include` leaves it to the sanitizer, and
+ * `reveal` keeps the value of that top-level field readable (business configuration such as a legal name or an effective
+ * date). Under `reveal` nested keys that look like credentials are still redacted and the size limits still apply.
+ */
+export type AuditFieldClassification = "include" | "mask" | "omit" | "reveal"
 export type AuditFieldClassifications = Record<string, AuditFieldClassification>
 
 const SENSITIVE_AUDIT_KEYS = /(?:address|api.?key|auth|birth|card|clinical|diagnos|email|name|note|password|patient|phone|secret|ssn|symptom|token|medical|\bmrn\b)/i
+const CREDENTIAL_AUDIT_KEYS = /(?:api.?key|auth|card|credential|pass(?:word|wd|phrase)|private.?key|secret|ssn|token)/i
 export const MAX_AUDIT_VALUE_DEPTH = 64
 export const MAX_AUDIT_VALUE_NODES = 10_000
 /** Safety ceilings for `valueLimits`: past these the transform's own cost is no longer bounded in practice. */
@@ -44,6 +50,28 @@ export function resolveAuditValueLimits(limits: AuditValueLimits | undefined, ow
   return Object.freeze(resolved)
 }
 
+/** Refuses, at definition time, `reveal` on a field whose name looks like a credential. */
+export function assertRevealableAuditFields(classifications: AuditFieldClassifications | undefined, owner: string): void {
+  for (const [field, classification] of Object.entries(classifications ?? {})) {
+    if (classification === "reveal" && CREDENTIAL_AUDIT_KEYS.test(field)) throw new ConfigurationError(`${owner} declares audit classification "reveal" for "${field}", whose name looks like a credential. Fix: leave the field redacted.`)
+  }
+}
+
+const revealedFields = (classifications: AuditFieldClassifications | undefined): string[] =>
+  Object.keys(classifications ?? {}).filter((field) => classifications![field] === "reveal" && !CREDENTIAL_AUDIT_KEYS.test(field))
+
+const restoringSanitizers = new WeakSet<AuditSanitizer>()
+
+/**
+ * Marks a framework sanitizer (one the framework installs itself) as honouring `reveal`: after it runs, the revealed fields
+ * are restored. A sanitizer an application supplies is not marked, so it runs over everything, last.
+ */
+export function revealingAuditSanitizer(sanitizer: AuditSanitizer): AuditSanitizer {
+  const marked: AuditSanitizer = (value) => sanitizer(value)
+  restoringSanitizers.add(marked)
+  return marked
+}
+
 type AuditTransformMode = "sanitize" | "classify"
 
 function boundedAuditTransform(
@@ -54,12 +82,15 @@ function boundedAuditTransform(
 ): unknown {
   const { maxNodes, maxDepth } = limits
   let nodes = 0
+  const reveals = new Set(revealedFields(classifications))
   const ancestors = new WeakSet<object>()
 
-  const transform = (current: unknown, depth: number): unknown => {
+  const transform = (current: unknown, depth: number, revealed: boolean): unknown => {
     if (depth > maxDepth || ++nodes > maxNodes) return "[truncated]"
-    if (typeof current === "string") return mode === "sanitize" ? redactSensitiveText(current) : current
+    if (typeof current === "string") return mode === "sanitize" && !revealed ? redactSensitiveText(current) : current
     if (current === null || typeof current !== "object") return current
+    // A date has no own properties: without this a revealed effective date would be recorded as {}.
+    if (revealed && current instanceof Date) return Number.isNaN(Date.prototype.getTime.call(current)) ? "[unavailable]" : Date.prototype.toISOString.call(current)
     if (ancestors.has(current)) return "[circular]"
 
     ancestors.add(current)
@@ -72,7 +103,7 @@ function boundedAuditTransform(
             break
           }
           const descriptor = Object.getOwnPropertyDescriptor(current, String(index))
-          result.push(!descriptor || !("value" in descriptor) ? "[unavailable]" : transform(descriptor.value, depth + 1))
+          result.push(!descriptor || !("value" in descriptor) ? "[unavailable]" : transform(descriptor.value, depth + 1, revealed))
         }
         return result
       }
@@ -86,7 +117,8 @@ function boundedAuditTransform(
         }
         const classification = classifications?.[key]
         if (mode === "classify" && classification === "omit") continue
-        if (mode === "sanitize" && SENSITIVE_AUDIT_KEYS.test(key)) {
+        const reveal = depth === 0 && reveals.has(key)
+        if (mode === "sanitize" && !reveal && (revealed ? CREDENTIAL_AUDIT_KEYS : SENSITIVE_AUDIT_KEYS).test(key)) {
           result[key] = "[redacted]"
           continue
         }
@@ -95,7 +127,7 @@ function boundedAuditTransform(
           continue
         }
         const descriptor = Object.getOwnPropertyDescriptor(current, key)
-        result[key] = !descriptor || !("value" in descriptor) ? "[unavailable]" : transform(descriptor.value, depth + 1)
+        result[key] = !descriptor || !("value" in descriptor) ? "[unavailable]" : transform(descriptor.value, depth + 1, revealed || reveal)
       }
       return result
     } finally {
@@ -103,7 +135,7 @@ function boundedAuditTransform(
     }
   }
 
-  return transform(value, 0)
+  return transform(value, 0, false)
 }
 
 /** Conservative fallback used when an operation has not supplied an app policy. */
@@ -123,7 +155,15 @@ export function classifyAuditValue(value: unknown, classifications?: AuditFieldC
  */
 export function sanitizeAuditValue(value: unknown, args: { sanitizer?: AuditSanitizer | undefined; classifications?: AuditFieldClassifications | undefined; limits?: ResolvedAuditValueLimits | undefined }): unknown {
   const classified = classifyAuditValue(value, args.classifications, args.limits)
-  return args.sanitizer === undefined || args.sanitizer === defaultAuditSanitizer ? defaultAuditSanitizer(classified, args.limits) : args.sanitizer(classified)
+  const { sanitizer } = args
+  if (sanitizer === undefined || sanitizer === defaultAuditSanitizer) return boundedAuditTransform(classified, "sanitize", args.classifications, args.limits)
+  const sanitized = sanitizer(classified)
+  const reveals = revealedFields(args.classifications)
+  if (!restoringSanitizers.has(sanitizer) || reveals.length === 0 || !classified || typeof classified !== "object" || Array.isArray(classified)) return sanitized
+  const kept = boundedAuditTransform(classified, "sanitize", args.classifications, args.limits) as Record<string, unknown>
+  const restored = { ...sanitized as Record<string, unknown> }
+  for (const field of reveals) if (Object.hasOwn(kept, field)) restored[field] = kept[field]
+  return restored
 }
 
 export interface AuditRecord {

@@ -10,6 +10,8 @@ A key is a bounded encoded sequence of prefix, trusted scope, and suffix. Key-pa
 
 The canonical profile limits nesting to 100, object members to 10,000, collection items to 10,000, visited nodes to 10,000, and each encoded key/key-part to 2,048 UTF-8 bytes. Language profiles MUST apply equivalent limits and bytes.
 
+A built-in cached read whose query would push the literal key past the limit MUST replace only the query part with a tagged SHA-256 of its full canonical serialisation; prefix and scope stay literal, keys that fit are unchanged, and a digest cannot equal a literal part. A read that still cannot be keyed (a part outside the other limits, or a prefix and scope too long) MUST be served uncached, not fail.
+
 ## Requirements
 
 Lookup MUST return stored value, explicit absence, or failure. Store associates a value and OPTIONAL positive expiry. Delete reports whether removal occurred. Membership reports presence without conflating failure. Clear removes entries in the cache namespace. Expired entries MUST NOT be returned as present. A language profile MUST document its configured/default expiry behavior; the neutral specification does not impose a default.

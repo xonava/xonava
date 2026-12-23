@@ -305,7 +305,7 @@ describe("compiled audit", () => {
           audit: { resource: "p", fieldClassification: { name: "hide" } },
         }),
       ),
-    ).toBe('Entity "person" audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.')
+    ).toBe('Entity "person" audit configuration has an unknown classification for "name". Fix: use include, mask, omit or reveal.')
   })
 
   it("keeps the audit definition free of a classification map when nothing is classified", () => {

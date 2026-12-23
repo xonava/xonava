@@ -190,6 +190,31 @@ export function buildKey(prefix: string, scope: string, suffix: string): string 
   return encoded
 }
 
+/**
+ * The key of a cached read, or `undefined` when the read cannot be keyed and must be served uncached.
+ *
+ * `part` describes the query, which a caller can make arbitrarily long. A key that fits {@link MAX_CACHE_KEY_BYTES} is
+ * byte-identical to `buildKey(prefix, scope, serializeCacheKeyPart(part))`. Past the limit only the query part becomes
+ * the SHA-256 of its full canonical serialisation; prefix and scope stay literal. A serialisation is JSON and never
+ * starts with `sha256:`, so a digest cannot equal a literal part. `scope` is a function so that a scope the serialiser
+ * refuses also means "uncached".
+ */
+export function buildBoundedKey(prefix: string, scope: () => string, part: unknown): string | undefined {
+  try {
+    const scopePart = scope()
+    const serialized = JSON.stringify(sortForSerialization(part, { nodes: 0 }))
+    const encode = (suffix: string) => [prefix, scopePart, suffix].map((value) => encodeURIComponent(value)).join(":")
+    const literal = encode(serialized)
+    if (utf8Bytes(literal) <= MAX_CACHE_KEY_BYTES) return literal
+    const digest = encode(`sha256:${sha256Hex(textEncoder.encode(serialized))}`)
+    return utf8Bytes(digest) <= MAX_CACHE_KEY_BYTES ? digest : undefined
+  } catch (error) {
+    // URIError: a lone surrogate in the prefix or scope.
+    if (error instanceof CanonicalJsonError || error instanceof URIError) return undefined
+    throw error
+  }
+}
+
 export class CacheAdapterError extends Error {
   readonly operation: string
 

@@ -1,4 +1,4 @@
-import { buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildBoundedKey } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -185,14 +185,18 @@ export function createDetailHandler<
       // A read that declares a class is never served from the cache: a cached row cannot prove its freshness or say what served it.
       const useCache =
         options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+      // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
+      const cacheKey = useCache
+        ? buildBoundedKey(
+            options.cache.keyPrefix,
+            () => listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
+            { type: "detail", id }
+          )
+        : undefined
       const result =
-        useCache
+        cacheKey !== undefined
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
-              buildKey(
-                options.cache.keyPrefix,
-                listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
-                serializeCacheKeyPart({ type: "detail", id })
-              ),
+              cacheKey,
               resolveDetail,
               shared.buildReadTags(requestContext, id, abacBundle)
             )

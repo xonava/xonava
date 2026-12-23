@@ -331,8 +331,8 @@ export function validateEntity<
 
   for (const [field, classification] of Object.entries(input.audit === false ? {} : input.audit?.fieldClassification ?? {})) {
     requireField(field, "audit classification field")
-    if (classification !== "include" && classification !== "mask" && classification !== "omit") {
-      throw new ConfigurationError(`Entity "${entityName}" audit configuration has an unknown classification for "${field}". Fix: use public, internal, confidential or restricted.`)
+    if (classification !== "include" && classification !== "mask" && classification !== "omit" && classification !== "reveal") {
+      throw new ConfigurationError(`Entity "${entityName}" audit configuration has an unknown classification for "${field}". Fix: use include, mask, omit or reveal.`)
     }
   }
   assertEntityQueryLimits(entityName, input.queryLimits)

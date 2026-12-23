@@ -64,6 +64,16 @@ types) has no field type: `defineDrizzleEntity` throws a `ConfigurationError` na
 column type, and you declare the field in `entity.fields`. An id stored as `text` but validated as a UUID is declared
 the same way: `entity: { name: "announcement", fields: { id: { type: "uuid" } } }`.
 
+## Keeping audit values readable
+
+The audit sanitizer redacts keys such as `name`, `address` or `email` and ISO dates in any text, which hides what changed in business configuration. Declare the fields that must stay readable:
+
+```ts
+audit: { resource: "business-profile", includeValues: true, fieldClassification: { legalName: "reveal", effectiveFrom: "reveal" } }
+```
+
+`reveal` keeps that top-level field, including nested objects and arrays. Nested keys that look like credentials are still redacted, and the size limits still apply. It is refused at definition time for credential-like names, encrypted fields and fields classified `confidential` or `restricted`. Reveal only what an auditor needs: audit records are retained. If you pass your own `auditSanitizer` to an operation context, it runs last over the whole value and may redact a revealed field.
+
 ## Errors
 
 `defineDrizzleEntity` throws a `ConfigurationError` when a column has no field type and no override, when

@@ -4,7 +4,7 @@ import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOpera
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { defineOperationDataAccess } from "./operationResources"
-import { resolveAuditValueLimits } from "../events/durability/audit"
+import { assertRevealableAuditFields, resolveAuditValueLimits } from "../events/durability/audit"
 import { resolveOperationIdempotencyPolicy } from "./idempotencyPolicy"
 import { resolveTransactionRetry } from "./transactionRetry"
 
@@ -203,6 +203,7 @@ function validateAuditAndOutbox<TInput, TResult, TCommand>(
     }
     resolveAuditValueLimits(audit.valueLimits, `Operation ${definition.key}`)
     assertAuditReasonConfig(audit, `Operation ${definition.key}`)
+    assertRevealableAuditFields(audit.fieldClassification, `Operation ${definition.key}`)
     if (audit.auditGuarantee !== undefined && !AUDIT_GUARANTEES.has(audit.auditGuarantee)) {
       throw new ValidationError(`Invalid audit guarantee for operation ${definition.key}.`)
     }

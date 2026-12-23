@@ -16,6 +16,8 @@ Claims contain owner/token/expiry; only the current unexpired token may acknowle
 
 Audit records MUST be append-only at the framework boundary and contain safe actor/action/resource/outcome context.
 
+A statically declared field classification decides how each audited field is kept: `omit`, `mask`, `include` (the sanitizer decides) or `reveal`. Classification MUST never come from request input. `reveal` keeps the named top-level field: no key-name redaction at that key and no text redaction inside it, while nested keys that look like credentials MUST still be redacted and the value limits still apply. A definition MUST be refused when it reveals a field whose name looks like a credential, an encrypted field, or a field classified confidential or restricted; where declarations are merged, `mask` and `omit` win over `reveal`. A sanitizer the application supplies runs over the whole value last and MAY redact a revealed field.
+
 Invalid envelopes are validation failures; idempotency fingerprint mismatch conflict; stale claims conflict; transient store faults retryable only when safe. Conformance covers atomic append, duplicate receipt/delivery, conflicting reuse, concurrent claims, stale fencing, expiry/reclaim, ack/retry/dead-letter, crash before/after commit, and replay.
 
 Traceability: `packages/core/src/events`; shared fenced state machines; backend integration/race/crash; EV1, C1, V1.

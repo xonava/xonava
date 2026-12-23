@@ -586,3 +586,25 @@ describe("audit reason", () => {
     await expect(run(mutation({ audit: audit({ resolveReason: undefined }) }), {})).rejects.toThrow(ConfigurationError)
   })
 })
+
+describe("standard pipeline audit reveal", () => {
+  it("keeps a revealed field and redacts the others", async () => {
+    const write = vi.fn(async (_record: unknown) => undefined)
+    await runOperation({
+      operation: environment({ auditSink: { write } }),
+      definition: mutation({ audit: { action: "records.reveal", resourceType: "record", resolveResourceId: () => "r", fieldClassification: { legalName: "reveal" }, extractNewValue: () => ({ legalName: "Acme 2026-04-01", email: "a@example.test" }) } }),
+      input: {},
+    })
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ newValue: { legalName: "Acme 2026-04-01", email: "[redacted]" } }))
+  })
+
+  it("refuses, before running, a revealed field whose name looks like a credential", async () => {
+    const execute = vi.fn()
+    await expect(runOperation({
+      operation: environment(),
+      definition: mutation({ execute, audit: { action: "a", resourceType: "record", resolveResourceId: () => "r", fieldClassification: { apiKey: "reveal" } } }),
+      input: {},
+    })).rejects.toThrow(/looks like a credential/)
+    expect(execute).not.toHaveBeenCalled()
+  })
+})
