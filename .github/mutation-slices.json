@@ -3,8 +3,7 @@
     { "name": "core-domain", "modules": ["domain"] },
     { "name": "core-operation-execution", "modules": ["operation", "execution"] },
     { "name": "core-query-serialization-security-entity-events-workflow", "modules": ["query", "serialization", "security", "entity", "events", "workflow"] },
-    { "name": "core-rest", "modules": ["admin", "aggregate", "bootstrap", "business-calendar", "cache", "certification", "encryption",
-    { "name": "core-rest", "modules": ["admin", "aggregate", "bootstrap", "business-calendar", "cache", "certification", "feature-flags", "health", "index.ts", "kernel", "object-store", "persistence", "quota", "rate-limit", "read-model", "resilience", "rules", "secrets", "sequence", "spec", "storage", "telemetry", "temporal"] }
+    { "name": "core-rest", "modules": ["admin", "aggregate", "approval", "bootstrap", "business-calendar", "cache", "certification", "encryption", "feature-flags", "health", "index.ts", "kernel", "object-store", "persistence", "quota", "rate-limit", "read-model", "resilience", "rules", "secrets", "sequence", "spec", "storage", "telemetry", "temporal"] }
   ],
   "adapters": [
     { "name": "adapters-http", "modules": ["http"] },

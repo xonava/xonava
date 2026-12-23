@@ -262,3 +262,9 @@ export function validateAuditPrune(request: AuditPruneRequest): ValidatedAuditPr
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_AUDIT_PRUNE_LIMIT) throw new ConfigurationError(`Audit prune limit must be an integer from 1 to ${MAX_AUDIT_PRUNE_LIMIT}`)
   return Object.freeze({ olderThanMs, limit })
 }
+
+/** Whether any key anywhere in the value looks like a credential (password, token, secret, card, ...). */
+export function hasCredentialKey(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false
+  return Object.entries(value).some(([key, nested]) => (!Array.isArray(value) && CREDENTIAL_AUDIT_KEYS.test(key)) || hasCredentialKey(nested))
+}

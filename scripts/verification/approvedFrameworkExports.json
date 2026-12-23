@@ -6,6 +6,7 @@
       ".",
       "./admin",
       "./aggregate",
+      "./approval",
       "./bootstrap",
       "./business-calendar",
       "./cache",

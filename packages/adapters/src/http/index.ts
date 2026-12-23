@@ -16,3 +16,5 @@ export { createApiDocsHandlers, API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH } from ".
 export type { ApiDocsAccess, ApiDocsOptions, ApiDocsHandlers } from "./apiDocs"
 export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtection"
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
+export { createApprovalHandlers } from "./approvalHandlers"
+export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"

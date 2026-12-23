@@ -1,0 +1,1362 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`approval HTTP handlers > pins every route contract, and follows a chosen base path and module 1`] = `
+{
+  "/a": {
+    "get": {
+      "operationId": "held.list",
+      "parameters": [
+        {
+          "in": "query",
+          "name": "page",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "type": "integer",
+          },
+        },
+        {
+          "in": "query",
+          "name": "pageSize",
+          "required": false,
+          "schema": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer",
+          },
+        },
+        {
+          "in": "query",
+          "name": "resourceId",
+          "required": false,
+          "schema": {
+            "maxLength": 255,
+            "type": "string",
+          },
+        },
+        {
+          "in": "query",
+          "name": "resourceType",
+          "required": false,
+          "schema": {
+            "maxLength": 128,
+            "type": "string",
+          },
+        },
+        {
+          "in": "query",
+          "name": "status",
+          "required": false,
+          "schema": {
+            "enum": [
+              "pending",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "applied",
+              "expired",
+            ],
+            "type": "string",
+          },
+        },
+      ],
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "page": {
+                    "type": "integer",
+                  },
+                  "pageSize": {
+                    "type": "integer",
+                  },
+                  "rows": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "createdAt": {
+                          "format": "date-time",
+                          "type": "string",
+                        },
+                        "definitionVersion": {
+                          "type": "integer",
+                        },
+                        "expiresAt": {
+                          "format": "date-time",
+                          "type": "string",
+                        },
+                        "id": {
+                          "maxLength": 100,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "inputDigest": {
+                          "maxLength": 100,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "operationKey": {
+                          "type": "string",
+                        },
+                        "proposerId": {
+                          "type": "string",
+                        },
+                        "requiredApprovals": {
+                          "maximum": 10,
+                          "minimum": 1,
+                          "type": "integer",
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected",
+                            "withdrawn",
+                            "applied",
+                            "expired",
+                          ],
+                          "type": "string",
+                        },
+                        "target": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "resourceId": {
+                              "type": "string",
+                            },
+                            "resourceType": {
+                              "type": "string",
+                            },
+                            "version": {},
+                          },
+                          "required": [
+                            "resourceId",
+                            "resourceType",
+                            "version",
+                          ],
+                          "type": "object",
+                        },
+                      },
+                      "required": [
+                        "createdAt",
+                        "definitionVersion",
+                        "expiresAt",
+                        "id",
+                        "inputDigest",
+                        "operationKey",
+                        "proposerId",
+                        "requiredApprovals",
+                        "status",
+                        "target",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                },
+                "required": [
+                  "page",
+                  "pageSize",
+                  "rows",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/ValidationFailed",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "List proposals, newest first",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.list",
+    },
+    "post": {
+      "description": "Requires a valid CSRF token, as the application's \`assertValidCsrf\` defines it.",
+      "operationId": "held.propose",
+      "parameters": [
+        {
+          "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+          "in": "header",
+          "name": "Idempotency-Key",
+          "required": true,
+          "schema": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string",
+          },
+          "x-xonava-missing-response": {
+            "code": "REQUIRED_HEADER_MISSING",
+            "status": 400,
+          },
+        },
+      ],
+      "requestBody": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {},
+                "operationKey": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "input",
+                "operationKey",
+              ],
+              "type": "object",
+            },
+          },
+        },
+        "required": true,
+      },
+      "responses": {
+        "201": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/InvalidRequestKeyRequired",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict",
+        },
+        "413": {
+          "$ref": "#/components/responses/PayloadTooLarge",
+        },
+        "415": {
+          "$ref": "#/components/responses/UnsupportedMediaType",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Propose a change that needs approval",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.propose",
+    },
+  },
+  "/a/{id}": {
+    "get": {
+      "operationId": "held.get",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+      ],
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "decisions": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "approverId": {
+                          "type": "string",
+                        },
+                        "decidedAt": {
+                          "format": "date-time",
+                          "type": "string",
+                        },
+                        "decision": {
+                          "enum": [
+                            "approve",
+                            "reject",
+                          ],
+                          "type": "string",
+                        },
+                        "reason": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "approverId",
+                        "decidedAt",
+                        "decision",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "input": {},
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "decisions",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "input",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/ValidationFailed",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Read a proposal, its input and its decisions",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.get",
+    },
+  },
+  "/a/{id}/apply": {
+    "post": {
+      "description": "Requires a valid CSRF token, as the application's \`assertValidCsrf\` defines it.",
+      "operationId": "held.apply",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        {
+          "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+          "in": "header",
+          "name": "Idempotency-Key",
+          "required": true,
+          "schema": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string",
+          },
+          "x-xonava-missing-response": {
+            "code": "REQUIRED_HEADER_MISSING",
+            "status": 400,
+          },
+        },
+      ],
+      "requestBody": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "inputDigest": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "inputDigest",
+              ],
+              "type": "object",
+            },
+          },
+        },
+        "required": true,
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/InvalidRequestKeyRequired",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound",
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict",
+        },
+        "413": {
+          "$ref": "#/components/responses/PayloadTooLarge",
+        },
+        "415": {
+          "$ref": "#/components/responses/UnsupportedMediaType",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Apply an approved proposal",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.apply",
+    },
+  },
+  "/a/{id}/approve": {
+    "post": {
+      "description": "Requires a valid CSRF token, as the application's \`assertValidCsrf\` defines it.",
+      "operationId": "held.approve",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        {
+          "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+          "in": "header",
+          "name": "Idempotency-Key",
+          "required": true,
+          "schema": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string",
+          },
+          "x-xonava-missing-response": {
+            "code": "REQUIRED_HEADER_MISSING",
+            "status": 400,
+          },
+        },
+      ],
+      "requestBody": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "inputDigest": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "reason": {
+                  "maxLength": 1000,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "inputDigest",
+              ],
+              "type": "object",
+            },
+          },
+        },
+        "required": true,
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/InvalidRequestKeyRequired",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound",
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict",
+        },
+        "413": {
+          "$ref": "#/components/responses/PayloadTooLarge",
+        },
+        "415": {
+          "$ref": "#/components/responses/UnsupportedMediaType",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Approve a proposal",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.approve",
+    },
+  },
+  "/a/{id}/reject": {
+    "post": {
+      "description": "Requires a valid CSRF token, as the application's \`assertValidCsrf\` defines it.",
+      "operationId": "held.reject",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        {
+          "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+          "in": "header",
+          "name": "Idempotency-Key",
+          "required": true,
+          "schema": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string",
+          },
+          "x-xonava-missing-response": {
+            "code": "REQUIRED_HEADER_MISSING",
+            "status": 400,
+          },
+        },
+      ],
+      "requestBody": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "inputDigest": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "reason": {
+                  "maxLength": 1000,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "inputDigest",
+              ],
+              "type": "object",
+            },
+          },
+        },
+        "required": true,
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/InvalidRequestKeyRequired",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound",
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict",
+        },
+        "413": {
+          "$ref": "#/components/responses/PayloadTooLarge",
+        },
+        "415": {
+          "$ref": "#/components/responses/UnsupportedMediaType",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Reject a proposal",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.reject",
+    },
+  },
+  "/a/{id}/withdraw": {
+    "post": {
+      "description": "Requires a valid CSRF token, as the application's \`assertValidCsrf\` defines it.",
+      "operationId": "held.withdraw",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        {
+          "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+          "in": "header",
+          "name": "Idempotency-Key",
+          "required": true,
+          "schema": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string",
+          },
+          "x-xonava-missing-response": {
+            "code": "REQUIRED_HEADER_MISSING",
+            "status": 400,
+          },
+        },
+      ],
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "definitionVersion": {
+                    "type": "integer",
+                  },
+                  "expiresAt": {
+                    "format": "date-time",
+                    "type": "string",
+                  },
+                  "id": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "inputDigest": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "operationKey": {
+                    "type": "string",
+                  },
+                  "proposerId": {
+                    "type": "string",
+                  },
+                  "requiredApprovals": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "applied",
+                      "expired",
+                    ],
+                    "type": "string",
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "resourceId": {
+                        "type": "string",
+                      },
+                      "resourceType": {
+                        "type": "string",
+                      },
+                      "version": {},
+                    },
+                    "required": [
+                      "resourceId",
+                      "resourceType",
+                      "version",
+                    ],
+                    "type": "object",
+                  },
+                },
+                "required": [
+                  "createdAt",
+                  "definitionVersion",
+                  "expiresAt",
+                  "id",
+                  "inputDigest",
+                  "operationKey",
+                  "proposerId",
+                  "requiredApprovals",
+                  "status",
+                  "target",
+                ],
+                "type": "object",
+              },
+            },
+          },
+          "description": "The operation succeeded.",
+          "headers": {
+            "x-correlation-id": {
+              "description": "The caller's x-correlation-id, or the request id.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+            "x-request-id": {
+              "description": "The request id assigned to this request.",
+              "required": true,
+              "schema": {
+                "type": "string",
+              },
+            },
+          },
+        },
+        "400": {
+          "$ref": "#/components/responses/Error400_REQUIRED_HEADER_MISSING_VALIDATION_ERROR",
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized",
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden",
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound",
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict",
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalServerError",
+        },
+        "503": {
+          "$ref": "#/components/responses/ServiceUnavailable",
+        },
+        "504": {
+          "$ref": "#/components/responses/GatewayTimeout",
+        },
+      },
+      "security": [
+        {
+          "session": [],
+        },
+      ],
+      "summary": "Withdraw your own proposal",
+      "tags": [
+        "held",
+      ],
+      "x-xonava-route": "held.withdraw",
+    },
+  },
+}
+`;

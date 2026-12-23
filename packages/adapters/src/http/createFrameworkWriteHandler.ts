@@ -21,6 +21,7 @@ import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
+import { writeRunners } from "./writeRunners"
 import { frameworkErrorResponse } from "./requestErrorReporter"
 import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
@@ -688,7 +689,8 @@ export function createFrameworkWriteHandler<
               }, Math.max(1_000, Math.floor((idempotency.request.leaseDurationMs ?? 30_000) / 3)))
             : undefined
           try {
-            result = await runOperation<TInput, TResult>({
+            const runner = writeRunners.get(args)
+            result = runner ? await runner(operationContext, resolvedInput) as TResult : await runOperation<TInput, TResult>({
               operation: operationContext,
               definition: args.definition,
               input: resolvedInput,
