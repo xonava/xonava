@@ -62,6 +62,7 @@ describe("tenant-scoped semantic atomic batch", () => {
     expect(check.condition).toEqual(Predicate.and(Predicate.eq("status", "open"), Predicate.eq("tenantId", "tenant-a")))
     await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity, id: "2" })])).rejects.toThrow("batch condition did not match")
     await expect(scoped.executeSemanticAtomicBatch([checkCommand({ entity: globalEntity, id: "1" })])).rejects.toThrow(/Check refused: global entity "globals" cannot be checked/)
+    await expect(scoped.executeSemanticAtomicBatch([deleteCommand({ entity: globalEntity, id: "1" })])).rejects.toThrow(/Write refused: global entity "globals" cannot be written/)
     expect(base.tables.rows!.map((row) => row.version)).toEqual([1, 1])
   })
 
