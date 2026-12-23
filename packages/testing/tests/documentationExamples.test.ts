@@ -732,3 +732,13 @@ describe("canonical documentation examples", () => {
     })
   })
 })
+
+describe("access through related rows guide (docs/guides/access-through-related-rows.md)", () => {
+  it("shows the compiled declaration and policy verbatim", async () => {
+    const source = readFileSync(new URL("./accessThroughRelatedRowsExample.ts", import.meta.url), "utf8")
+    const guide = readFileSync(new URL("../../../docs/guides/access-through-related-rows.md", import.meta.url), "utf8")
+    const { appointments } = await import("./accessThroughRelatedRowsExample.js")
+    expect(Object.keys(appointments.entity.memberships ?? {})).toEqual(["assignees"])
+    for (const block of source.matchAll(/\/\/ --8<-- \w+\n([\s\S]*?)\/\/ --8<-- end/g)) expect(guide).toContain(block[1]!.trim())
+  })
+})

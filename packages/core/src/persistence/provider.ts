@@ -36,7 +36,17 @@ export interface FieldDescriptor {
 
 export type FieldFormat = "text" | "email" | "phone" | "date" | "identifier" | "json"
 
+/** A membership field's link table: its key to the row and its column for the member. */
+export interface EntityMembership {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a link of any row type; only its names are read
+  link: EntityDescriptor<any>
+  rowField: string
+  memberField: string
+}
+
 export interface EntityDescriptor<T> {
+  /** Virtual string-array fields backed by link tables, usable only by name in a policy (`includes`). */
+  memberships?: Readonly<Record<string, EntityMembership>>
   name: string
   namespace?: string
   primaryKey?: keyof T & string

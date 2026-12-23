@@ -9,6 +9,7 @@ export type AbacFieldType =
   | "datetime"
   | "identifier"
   | "string-array"
+  | "membership"
 
 export class PolicyValidationError extends Error {
   constructor(message: string, public readonly details?: unknown) {
@@ -63,6 +64,10 @@ export function coercePolicyValue(args: {
       throw new PolicyValidationError(
         "string-array values must be provided through a list operator (in, includesAny, includesAll)"
       )
+
+    case "membership":
+      if (typeof args.value === "string") return args.value
+      throw new PolicyValidationError("Policy value refused: a membership takes one string member id. Fix: declare a userAttr or a string value.")
 
     case "identifier":
     case "string":

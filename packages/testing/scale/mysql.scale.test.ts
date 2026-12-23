@@ -3,7 +3,7 @@ import { afterAll, beforeAll } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import {
-  DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore, createDrizzleMySqlAuditRetention, createDrizzleMySqlOutboxTableRetention, createDrizzleMySqlPersistenceProvider,
+  DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore, createDrizzleMySqlAuditRetention, createDrizzleMySqlOutboxTableRetention, DrizzleMySqlEntityRegistry, createDrizzleMySqlPersistenceProvider,
   createMySqlFullTextSearchPort, createMySqlInboxStore, createMySqlOutboxStore, mySqlFullTextIndexSql, mySqlPrefixSearchIndexSql, mysqlCursorSortIndexSql,
 } from "@xonava/adapters/drizzle-mysql"
 import { DrizzleMySqlAuditSink, createDrizzleMySqlAuditChain } from "@xonava/adapters/drizzle-mysql"
@@ -15,6 +15,7 @@ import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql
 import { recordMySqlPool } from "./recorders.js"
 import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
 import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } from "./sealed.js"
+import { SCALE_ASSIGNED, SCALE_LINK, SEED_SCALE_LINKS, scaleAssignedDescriptor, scaleLinkDescriptor } from "./membership.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { fullScansOf, isBounded, readMySqlPlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
@@ -39,7 +40,9 @@ const schema = createMySqlFrameworkSchema()
 const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
 const chainHandle = createDrizzleMySqlAuditChain({ db: drizzle(pool), table: schema.audit, markers: schema.auditChainMarkers, keyring: chainKeyring })
 const fillers: Record<string, string> = { varchar: "'x'", text: "'x'", mediumtext: "'x'", longtext: "'x'", int: "0", bigint: "0", smallint: "0", tinyint: "0", double: "0", datetime: "UTC_TIMESTAMP(3)", json: "CAST('{}' AS JSON)" }
-const big = new Set(["jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "scale_items", "scale_docs", "scale_sealed"])
+const links = mysqlTable("scale_links", { id: varchar("id", { length: 100 }).notNull(), rowId: varchar("row_id", { length: 100 }).notNull(), memberId: varchar("member_id", { length: 100 }).notNull() })
+const assigned = new DrizzleMySqlEntityRegistry().register(scaleAssignedDescriptor, items, itemsEntity.columnMap).register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
+const big = new Set(["scale_links", "jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "scale_items", "scale_docs", "scale_sealed"])
 
 const dialect: SeedDialect = {
   run: async (sql) => {
@@ -84,13 +87,15 @@ beforeAll(async () => {
   await planner.query("DROP TABLE IF EXISTS scale_sealed")
   await planner.query("CREATE TABLE scale_sealed (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, secret VARCHAR(400) NOT NULL, secret_index VARCHAR(120), KEY scale_sealed_index_idx (tenant_id, secret_index), KEY scale_sealed_tenant_idx (tenant_id, id)) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
   await seedScaleTables(dialect, { jobs: "jobs", schedules: "schedules", workflows: "workflows", workflowUpdatedAt: "updated_at", audit: "audit", outboxEvents: "outbox", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "atomic_records", inboxRecords: null }, sizes)
+  await planner.query("CREATE TABLE scale_links (id VARCHAR(100) NOT NULL, row_id VARCHAR(100) NOT NULL, member_id VARCHAR(100) NOT NULL, PRIMARY KEY (row_id, member_id), KEY scale_links_member_idx (member_id, row_id)) ENGINE=InnoDB")
+  for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
   await seedSealedRows(createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === SCALE_SEALED ? sealedEntity : undefined } as never }))
   for (const table of big) await planner.query(`ANALYZE TABLE ${table}`)
 })
 afterAll(async () => { await pool.end(); await planner.end(); if (!process.env.SCALE_KEEP) await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await admin.end() })
 
 const scenarios = buildScenarios({
-  provider: () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never }),
+  provider: () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === SCALE_ASSIGNED || name === SCALE_LINK ? assigned.get(name) : name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never }),
   jobs: jobStore as never,
   schedules: new DrizzleMySqlScheduleStore(pool) as never,
   workflows: new DrizzleMySqlWorkflowStore(pool) as never,

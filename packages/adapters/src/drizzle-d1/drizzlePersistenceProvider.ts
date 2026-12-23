@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
@@ -108,6 +109,8 @@ export interface EntityMapping {
   table: AnySQLiteTable
   columnMap: DrizzleColumnMap
   entity: EntityDescriptor<Record<string, unknown>>
+  /** The membership fields, resolved against this registry when the mapping is used. */
+  memberships?: () => ResolvedMemberships | undefined
 }
 
 export type AuditRecordMapper = (record: AuditRecord) => Record<string, unknown>
@@ -130,7 +133,7 @@ export class DrizzleEntityRegistry {
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
-    this.mappings.set(key, { table, columnMap, entity })
+    this.mappings.set(key, { table, columnMap, entity, ...(entity.memberships === undefined ? {} : { memberships: () => resolveMemberships(entity, { table, columnMap }, (name, namespace) => this.get(name, namespace)) }) })
     return this
   }
 
@@ -238,7 +241,7 @@ function isTenantWriteCommand(command: DrizzleD1Command): command is TenantScope
 function compileCommandWhere(mapping: EntityMapping, filter: PredicateNode) {
   if (predicateNamesProtectedField(mapping.entity as never, filter)) throw new ConfigurationError(`Entity "${mapping.entity.name}": a prepared D1 statement cannot compare an encrypted field. Fix: use executeSemanticAtomicBatch.`)
   assertDurablePredicate(mapping.entity as DurableCodecEntity, filter)
-  return new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)
+  return new DrizzlePredicateCompiler(mapping.columnMap, { ...SQLITE_PREDICATES, memberships: mapping.memberships?.() }).compileWhere(filter)
 }
 
 function drizzleValues(command: TenantScopedWriteCommand, mapping: EntityMapping, values: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -474,6 +477,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       db: repositoryDb,
       table: mapping.table,
       entity,
+      memberships: mapping.memberships?.(),
       columnMap: mapping.columnMap,
       ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
       ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),

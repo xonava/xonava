@@ -1,3 +1,4 @@
+import { carryMemberships } from "@xonava/core/entity"
 /* eslint-disable @typescript-eslint/require-await */
 import type { OperationDefinition, MutationOperationContext, PreparationOperationContext, AuthorizationOperationContext } from "@xonava/core/operation"
 import {
@@ -78,8 +79,8 @@ function enforceUpdateImages(enforcer: AbacWriteEnforcer, existing: object, patc
   const changedFields = Object.keys(patch)
   // The pre-image is stored data, not written by this request: brand it so
   // written-value checks (date spelling) apply only to the post-image.
-  enforcer.enforce("update", markAbacPreImage({ ...toAuditObject(existing) }), changedFields)
-  enforcer.enforce("update", { ...toAuditObject(existing), ...toAuditObject(patch) }, changedFields)
+  enforcer.enforce("update", markAbacPreImage(carryMemberships(existing, { ...toAuditObject(existing) })), changedFields)
+  enforcer.enforce("update", carryMemberships(existing, { ...toAuditObject(existing), ...toAuditObject(patch) }), changedFields)
 }
 
 export function createUpdateHandler<
@@ -223,8 +224,8 @@ export function createUpdateHandler<
         // Pre-image and post-image must both permit the patch (see
         // enforceUpdateImages).
         for (const record of [
-          markAbacPreImage({ ...toAuditObject(input.existing) }),
-          { ...toAuditObject(input.existing), ...toAuditObject(input.patch as object) },
+          markAbacPreImage(carryMemberships(input.existing, { ...toAuditObject(input.existing) })),
+          carryMemberships(input.existing, { ...toAuditObject(input.existing), ...toAuditObject(input.patch as object) }),
         ]) {
           await enforceFinalWrite({
             options,

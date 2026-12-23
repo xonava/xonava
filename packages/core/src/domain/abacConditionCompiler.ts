@@ -165,6 +165,14 @@ export function policyClauseToPredicate(args: {
 
   const resolvedValue = resolveClauseValue(args.clause, args.context)
 
+  const isMembership = args.fieldCatalog[field]!.type === "membership"
+  if (operator === "includes" || isMembership) {
+    if (operator !== "includes" || !isMembership || args.clause.values !== undefined) return { success: false, error: `Field "${field}": a membership field takes only the operator "includes" with one userAttr or value` }
+    if (resolvedValue === UNRESOLVED) return { success: true, predicate: unresolvedPredicate(args.effect) }
+    if (typeof resolvedValue !== "string") return { success: false, error: `Field "${field}": a membership member must be a string` }
+    return { success: true, predicate: Predicate.memberIncludes(field, resolvedValue) }
+  }
+
   if (operator === "includesAny" || operator === "includesAll" || operator === "in") {
     const rawValues = Array.isArray(args.clause.values)
       ? args.clause.values

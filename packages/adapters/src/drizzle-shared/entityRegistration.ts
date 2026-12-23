@@ -1,4 +1,5 @@
-import { assertUniqueCacheKeyPrefixes } from "@xonava/core/entity"
+import { assertEntityMemberships, assertUniqueCacheKeyPrefixes } from "@xonava/core/entity"
+import { ConfigurationError } from "@xonava/core/domain"
 import type { EntityDescriptor } from "@xonava/core/persistence"
 
 /** The part of a compiled entity definition (`defineEntity()` result) the registries read. */
@@ -23,6 +24,15 @@ export interface ResolvedRegistration<T> {
  * entities sharing one would read and invalidate each other's cached rows.
  */
 export function resolveRegistration<T>(input: RegistrableEntity<T>): ResolvedRegistration<T> {
+  const resolved = readRegistration(input)
+  if (resolved.descriptor?.memberships !== undefined) {
+    assertEntityMemberships(resolved.descriptor)
+    if (resolved.cachePrefix) throw new ConfigurationError(`Entity "${resolved.descriptor.name}" declares memberships and a read cache. Fix: set cache to false.`)
+  }
+  return resolved
+}
+
+function readRegistration<T>(input: RegistrableEntity<T>): ResolvedRegistration<T> {
   const candidate = input as Partial<CompiledEntityRegistration<T>> & Partial<EntityDescriptor<T>>
   if (!candidate || typeof candidate !== "object" || candidate.fields !== undefined || !candidate.entity || typeof candidate.entity !== "object") {
     return { descriptor: input as EntityDescriptor<T> }

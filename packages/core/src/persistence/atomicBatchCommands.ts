@@ -222,7 +222,7 @@ function normalizeValues(value: unknown, entity: AtomicBatchEntityRef, what: str
 
 const PREDICATE_OPS: ReadonlySet<string> = new Set<PredicateOp>([
   "eq", "neq", "contains", "startsWith", "endsWith", "isEmpty", "isNotEmpty", "gt", "lt", "gte", "lte",
-  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between",
+  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between", "memberIncludes",
 ])
 
 function predicatePrimitive(value: unknown): PredicatePrimitive {

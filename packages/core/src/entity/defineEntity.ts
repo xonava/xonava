@@ -1,4 +1,5 @@
 import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
+import { assertEntityMemberships } from "./memberships"
 import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
@@ -524,6 +525,12 @@ export function defineEntity<
     ...(input.includes !== undefined ? { includes: cloneAndFreezeDefinition({ ...(input.includes.list !== undefined ? { list: [...input.includes.list] } : {}), ...(input.includes.detail !== undefined ? { detail: [...input.includes.detail] } : {}), ...unknownKeys(input.includes) }) } : {}),
     ...(input.includeLimits !== undefined ? { includeLimits: cloneAndFreezeDefinition({ ...input.includeLimits }) } : {}),
     ...(input.publicRead !== undefined ? { publicRead: cloneAndFreezeDefinition(input.publicRead) } : {}),
+  }
+
+  if (normalized.entity.memberships !== undefined) {
+    assertEntityMemberships(normalized.entity)
+    // A change to the link table cannot retire cached reads yet, so they are not cached.
+    if (normalized.cache !== false) throw new ConfigurationError(`Entity "${normalized.entity.name}" declares memberships and a read cache. Fix: set cache to false.`)
   }
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })

@@ -160,6 +160,7 @@ function assertCanonicalEncoded(binding: DurableFieldBinding, value: unknown, or
 type Requirement = "equality" | "order" | "null" | "never"
 
 const OP_REQUIREMENT: Readonly<Record<PredicateOp, Requirement>> = {
+  memberIncludes: "equality",
   eq: "equality", neq: "equality", in: "equality",
   gt: "order", lt: "order", gte: "order", lte: "order", between: "order",
   isNull: "null", isNotNull: "null",

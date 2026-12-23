@@ -215,6 +215,9 @@ export function evaluateOperator(actual: unknown, condition: Extract<PredicateNo
       return isNullish(actual) ? null : not(equals(actual, expected))
     case "contains":
       return stringMatch(actual, expected, (value, needle) => value.includes(needle))
+    case "memberIncludes":
+      // An absent or non-array value is UNKNOWN, never "no members".
+      return Array.isArray(actual) && typeof expected === "string" ? actual.includes(expected) : null
     case "startsWith":
       return stringMatch(actual, expected, (value, needle) => value.startsWith(needle))
     case "endsWith":

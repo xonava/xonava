@@ -171,6 +171,13 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 
 ## Authorization
 
+- **Memberships (access through related rows).** An entity with `memberships` cannot declare a read cache. Each returned
+  row costs a bounded lookup per membership whether or not a policy asks it; past 10,000 link rows per page the members
+  are left unknown (fail closed). The database, not the in-memory recheck, decides a membership in a list or
+  `findOneWhere` result, because a link may change between the two queries. Read models and row-level security
+  generation refuse such a policy. A repository built by hand without the registry refuses it. An insert cannot be
+  permitted by an allow that depends on a membership. D1 walks the rows the other conditions select and probes the link
+  table for each.
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
   (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Opaque atomic-batch commands
   cannot be constrained by a mutation plan, so from 0.6.0 an opaque atomic-batch mutation is always refused

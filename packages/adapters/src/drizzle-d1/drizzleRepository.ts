@@ -1,4 +1,5 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
+import { withMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { withFieldEncryption, type FieldEncryption } from "@xonava/core/encryption"
 import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -65,6 +66,8 @@ export interface CreateDrizzleRepositoryArgs<T> {
   columnMap: DrizzleColumnMap
   /** Any `{ compile }`; `compileWhere`, when present, is used for WHERE clauses. */
   predicateCompiler?: DrizzleWhereCompiler
+  /** Resolved membership fields of the entity; without them a membership condition is refused. */
+  memberships?: ResolvedMemberships | undefined
   maxPageSize?: number
   maxOffset?: number
   constraintMap?: Record<string, string>
@@ -213,11 +216,11 @@ export function createDrizzleRepository<T extends SelectableRow, TId = string>(
 ): UnversionedRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
-  return withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleRepository<T, TId>(args), args.entity, args.fieldEncryption), args.entity, "domain"), args.schemaGuard)
+  return withMemberships(withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleRepository<T, TId>(args), args.entity, args.fieldEncryption), args.entity, "domain"), args.schemaGuard), { entity: args.entity, db: args.db, table: args.table, columnMap: args.columnMap, dialect: "sqlite", memberships: args.memberships })
 }
 
 function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
-  const predicateCompiler = args.predicateCompiler ?? new DefaultDrizzlePredicateCompiler(args.columnMap, { dialect: "sqlite" })
+  const predicateCompiler = args.predicateCompiler ?? new DefaultDrizzlePredicateCompiler(args.columnMap, { dialect: "sqlite", ...(args.memberships ? { memberships: args.memberships } : {}) })
   const primaryKey = resolvePrimaryKey(args.entity, args.columnMap)
    const primaryKeyColumn = args.columnMap[primaryKey]!
   const versionField = resolveVersionField(args.entity)

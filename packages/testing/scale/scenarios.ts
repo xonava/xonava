@@ -7,6 +7,7 @@ import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization,
 import { cursorIntegrity } from "../../adapters/src/http/__tests__/publicReadFixture.js"
 import type { ScaleScenario } from "./scaleSuite.js"
 import { sealedScenarios } from "./sealed.js"
+import { membershipScenarios } from "./membership.js"
 
 /** A record for the audit chain scenarios: new, so a prune of old records never takes it. */
 export function scaleAuditRecord(index: number): AuditRecord {
@@ -111,6 +112,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
   scenarios.push(...sealedScenarios(() => stores.provider()))
+  scenarios.push(...membershipScenarios(() => stores.provider()))
   // Last, because their backlog stays. A system requester's claim walks the tenants: 10 slots, so 10 tenants of the 3001 with work are offered a share.
   const fairClaim = async (workerId: string, fairness: { maxRunningPerTenant?: number }, turns: number) => {
     await stores.seedFairness()

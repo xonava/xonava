@@ -15,6 +15,7 @@ import { openShippedD1Database, type D1Fixture } from "../integration/d1/databas
 import { recordD1 } from "./recorders.js"
 import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
 import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } from "./sealed.js"
+import { SCALE_ASSIGNED, SCALE_LINK, SEED_SCALE_LINKS, scaleAssignedDescriptor, scaleLinkDescriptor } from "./membership.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
 import { fullScansOf, isBounded, readSqlitePlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
@@ -23,7 +24,8 @@ import type { SeedDialect } from "./seed.js"
 const sizes = scaleSizes()
 const statements: ScaleStatement[] = []
 const reads = { rows: 0 }
-const big = new Set(["jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
+const links = sqliteTable("scale_links", { id: text("id").notNull(), rowId: text("row_id").notNull(), memberId: text("member_id").notNull() })
+const big = new Set(["scale_links", "jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
 const items = sqliteTable("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
 const docs = sqliteTable("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
 const sealed = sqliteTable("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
@@ -75,6 +77,9 @@ beforeAll(async () => {
   const itemsEntity = { definition: { name: "scaleItem" }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
   for (const statement of [...d1PrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...d1FullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await fixture.db.prepare(statement).run()
   await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await exec("CREATE TABLE scale_links (id TEXT NOT NULL, row_id TEXT NOT NULL, member_id TEXT NOT NULL, PRIMARY KEY (row_id, member_id))")
+  await exec("CREATE INDEX scale_links_member_idx ON scale_links (member_id, row_id)")
+  for (const statement of SEED_SCALE_LINKS) await exec(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
   await seedSealedRows(createDrizzlePersistenceProvider({ db: drizzle(fixture.db as never), registry: new DrizzleEntityRegistry().register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex }), fieldEncryption: scaleEncryption } as never))
   await exec("ANALYZE")
 
@@ -83,6 +88,8 @@ beforeAll(async () => {
   const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
   const chainHandle = createDrizzleD1AuditChain({ db: drizzle(db as never), table: schema.auditRecords, markers: schema.auditChainMarkers, keyring: chainKeyring })
   const registry = new DrizzleEntityRegistry().register(scaleItemDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
+    .register(scaleAssignedDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
+    .register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
     .register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex })
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {

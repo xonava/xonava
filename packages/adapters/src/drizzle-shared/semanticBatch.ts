@@ -1,4 +1,5 @@
 import { encryptedFieldsOf, FIELD_ENVELOPE_PREFIX } from "@xonava/core/encryption"
+import type { ResolvedMemberships } from "./membership"
 import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import {
@@ -21,6 +22,7 @@ import { DrizzlePredicateCompiler, type DrizzleColumnMap, type PredicateDialect 
 export interface SemanticEntityMapping<TTable> {
   readonly table: TTable
   readonly columnMap: DrizzleColumnMap
+  readonly memberships?: () => ResolvedMemberships | undefined
   readonly entity: {
     readonly name: string
     readonly primaryKey?: string | number | symbol
@@ -129,7 +131,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
     // A literal, as in the repositories: bound as a parameter it would be typed as the column (a 32-bit integer column cannot hold it).
     if (command.kind === "update") conditions.push(sql`${versionColumn} < ${sql.raw(String(MAX_VERSION))}`)
   }
-  if (command.condition !== undefined) conditions.push(new DrizzlePredicateCompiler(mapping.columnMap, { dialect: predicates }).compileWhere(command.condition))
+  if (command.condition !== undefined) conditions.push(new DrizzlePredicateCompiler(mapping.columnMap, { dialect: predicates, memberships: mapping.memberships?.() }).compileWhere(command.condition))
   const where = and(...conditions)!
   if (command.kind === "delete") return { kind: "delete", table: mapping.table, where }
   const values: Record<string, unknown> = { ...command.values }
