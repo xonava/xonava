@@ -1,8 +1,9 @@
 // prepack step of the three packages: copies the root CHANGELOG.md and the upgrade guide into the package being packed,
 // so both are readable from node_modules. The copies are generated (gitignored); the root files are the only source.
 // Relative links are rewritten to GitHub URLs, because their targets are not in the package.
-// Usage (cwd = the package directory): node ../../scripts/release/packDocs.mjs
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+// postpack removes them again (--clean): the release check refuses a run during which files under packages/ change.
+// Usage (cwd = the package directory): node ../../scripts/release/packDocs.mjs [--clean]
+import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises"
 import { dirname, join, posix, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -37,4 +38,22 @@ export async function copyPackedDocs(packageRoot, sourceRoot = root) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await copyPackedDocs(resolve("."))
+/** Removes the copies and the directories made for them, unless a directory holds something else. */
+export async function removePackedDocs(packageRoot) {
+  for (const path of PACKED_DOCS) {
+    await rm(join(packageRoot, path), { force: true })
+    for (let directory = dirname(path); directory !== "."; directory = dirname(directory)) {
+      try {
+        await rmdir(join(packageRoot, directory))
+      } catch (error) {
+        if (error.code === "ENOENT") continue
+        if (error.code === "ENOTEMPTY" || error.code === "EEXIST") break
+        throw error
+      }
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await (process.argv.includes("--clean") ? removePackedDocs : copyPackedDocs)(resolve("."))
+}

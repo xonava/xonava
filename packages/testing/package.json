@@ -121,7 +121,8 @@
     "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts crash/gracefulShutdown.mysql.crash.test.ts",
     "soak": "vitest run --config vitest.soak.config.ts",
     "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
-    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs"
+    "prepack": "npm run build && node ../../scripts/release/packDocs.mjs",
+    "postpack": "node ../../scripts/release/packDocs.mjs --clean"
   },
   "peerDependencies": {
     "vitest": "^4.1.7 || ^5.0.0"

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
 import { packedViolations } from "../verification/verifyPackedFiles.mjs"
-import { absoluteLinks, copyPackedDocs, PACKED_DOCS } from "./packDocs.mjs"
+import { absoluteLinks, copyPackedDocs, PACKED_DOCS, removePackedDocs } from "./packDocs.mjs"
 
-const manifest = { name: "@xonava/core", scripts: { prepack: "npm run build && node ../../scripts/release/packDocs.mjs" } }
+const manifest = { name: "@xonava/core", scripts: { prepack: "npm run build && node ../../scripts/release/packDocs.mjs", postpack: "node ../../scripts/release/packDocs.mjs --clean" } }
 const complete = [...PACKED_DOCS, "README.md", "LICENSE"]
 
 describe("packed documentation", () => {
@@ -16,7 +16,8 @@ describe("packed documentation", () => {
     for (const missing of complete) {
       assert.match(packedViolations(manifest, complete.filter(path => path !== missing)).join(), new RegExp(`without ${missing}`))
     }
-    assert.match(packedViolations({ ...manifest, scripts: { prepack: "npm run build" } }, complete).join(), /prepack does not run/)
+    assert.match(packedViolations({ ...manifest, scripts: { ...manifest.scripts, prepack: "npm run build" } }, complete).join(), /prepack does not run/)
+    assert.match(packedViolations({ ...manifest, scripts: { prepack: manifest.scripts.prepack } }, complete).join(), /postpack does not run/)
   })
 
   it("rewrites relative links only", () => {
@@ -36,6 +37,23 @@ describe("packed documentation", () => {
       await writeFile(join(source, "docs/guides/upgrading.md"), "text")
       await copyPackedDocs(join(work, "package"), source)
       assert.equal(await readFile(join(work, "package/CHANGELOG.md"), "utf8"), "[g](https://github.com/xonava/xonava/blob/main/docs/guides/upgrading.md)")
+    } finally {
+      await rm(work, { recursive: true, force: true })
+    }
+  })
+
+  it("removes the copies and leaves everything else", async () => {
+    const work = await mkdtemp(join(tmpdir(), "xonava-packdocs-"))
+    try {
+      await writeFile(join(work, "package.json"), "{}")
+      await copyPackedDocs(work)
+      await removePackedDocs(work)
+      await removePackedDocs(work)
+      assert.deepEqual(await readdir(work), ["package.json"])
+      await copyPackedDocs(work)
+      await writeFile(join(work, "docs/own.md"), "text")
+      await removePackedDocs(work)
+      assert.deepEqual(await readdir(join(work, "docs")), ["own.md"])
     } finally {
       await rm(work, { recursive: true, force: true })
     }
