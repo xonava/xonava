@@ -51,6 +51,8 @@ you upgrade through.
 
 These differences are intentional. The differential suites accept exactly these behaviours.
 
+- **D1 bound parameters.** D1 allows 100 in one statement. An `in` list of more than 10 values binds one; a repository statement that
+  would still need more (very many short lists or conditions) is refused with a validation error, where PostgreSQL and MySQL run it.
 - **D1 claim read-back.** D1 reads a claimed job back in a separate statement after the claim `UPDATE`.
   A `cancel` that lands between the two can leave the claim result without a job it reserved (no
   attempt was counted for it). The job ends `cancelled` either way. `start` has no such gap: it reads the

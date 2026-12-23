@@ -140,7 +140,7 @@ export function createDrizzleOutboxSinkFactory(
 }
 
 const D1_OUTBOX_RETENTION_DIALECT = {
-  label: "D1",
+  maxIdsPerDelete: 90, label: "D1",
   olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < ${d1ColumnCutoff(column, olderThanMs, "D1 outbox table retention requires a text, integer or timestamp createdAt column")}`,
   affectedRows: getAffectedRows,
 }

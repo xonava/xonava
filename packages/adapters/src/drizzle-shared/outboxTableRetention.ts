@@ -25,6 +25,8 @@ export interface OutboxTableRetentionDialect {
    * into a comparable value, so the resume point of a sweep is exact. Absent, the column's own value is the resume point.
    */
   readonly exactTime?: { read(column: AnyColumn): SQL; param(column: AnyColumn, text: string): SQL }
+  /** The most ids one DELETE may bind, where the database limits the parameters of a statement (D1). Absent, one DELETE takes the page. */
+  readonly maxIdsPerDelete?: number
 }
 
 interface RetentionSession {
@@ -82,7 +84,9 @@ export class OutboxTableRetention implements OutboxTableRetentionPort {
     const keys = rows.map((row) => this.deliveryKey(row))
     const records = await this.readDelivery(keys)
     rows.forEach((row, index) => { if (records[index]?.state === "published") delivered.push(String(row.id)) })
-    const deleted = delivered.length === 0 ? 0 : this.dialect.affectedRows(await this.db.delete(this.table).where(and(inArray(this.id, delivered), aged)))
+    let deleted = 0
+    const group = this.dialect.maxIdsPerDelete ?? delivered.length
+    for (let start = 0; start < delivered.length; start += group) deleted += this.dialect.affectedRows(await this.db.delete(this.table).where(and(inArray(this.id, delivered.slice(start, start + group)), aged)))
     return { deleted, undelivered: rows.length - delivered.length }
   }
 
