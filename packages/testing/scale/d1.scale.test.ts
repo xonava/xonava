@@ -18,6 +18,8 @@ import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } 
 import { SCALE_ASSIGNED, SCALE_LINK, SEED_SCALE_LINKS, scaleAssignedDescriptor, scaleLinkDescriptor } from "./membership.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
 import { fullScansOf, isBounded, readSqlitePlan } from "@xonava/adapters/cli"
+import { machineIdentityScenarios, seedApiKeys } from "./machineIdentity.js"
+import { registerMachineIdentityEntities } from "@xonava/adapters/drizzle-d1"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -25,7 +27,7 @@ const sizes = scaleSizes()
 const statements: ScaleStatement[] = []
 const reads = { rows: 0 }
 const links = sqliteTable("scale_links", { id: text("id").notNull(), rowId: text("row_id").notNull(), memberId: text("member_id").notNull() })
-const big = new Set(["scale_links", "jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
+const big = new Set(["scale_links", "jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
 const items = sqliteTable("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
 const docs = sqliteTable("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
 const sealed = sqliteTable("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
@@ -81,6 +83,7 @@ beforeAll(async () => {
   await exec("CREATE INDEX scale_links_member_idx ON scale_links (member_id, row_id)")
   for (const statement of SEED_SCALE_LINKS) await exec(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
   await seedSealedRows(createDrizzlePersistenceProvider({ db: drizzle(fixture.db as never), registry: new DrizzleEntityRegistry().register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex }), fieldEncryption: scaleEncryption } as never))
+  await seedApiKeys(dialect(), "api_keys", sizes.jobs)
   await exec("ANALYZE")
 
   const adapter = createDrizzleD1Adapter(drizzle(db as never) as never)
@@ -91,6 +94,7 @@ beforeAll(async () => {
     .register(scaleAssignedDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
     .register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
     .register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex })
+  registerMachineIdentityEntities(registry, schema)
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {
     provider: () => createDrizzlePersistenceProvider({ db: drizzle(db as never), registry, fieldEncryption: scaleEncryption, mutationAssertionTable: xonavaIdempotencyAssertions } as never),
@@ -113,4 +117,4 @@ beforeAll(async () => {
 })
 afterAll(async () => { await fixture?.close() })
 
-defineScaleSuite({ label: "d1", recorded: () => statements, clear: () => { statements.length = 0; reads.rows = 0 }, explain, rowsRead: () => reads.rows }, buildScenarios(stores), sizes.jobs)
+defineScaleSuite({ label: "d1", recorded: () => statements, clear: () => { statements.length = 0; reads.rows = 0 }, explain, rowsRead: () => reads.rows }, [...machineIdentityScenarios((() => stores.provider()) as never), ...buildScenarios(stores)], sizes.jobs)
