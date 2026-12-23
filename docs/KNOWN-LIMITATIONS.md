@@ -393,6 +393,8 @@ None at present.
 
 ## Jobs and schedules
 
+- Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).
+
 - **Tenant fairness (0.10, opt-in).** [Fair claims](spec/execution.md#tenant-fairness-normative-opt-in) share slots between tenants and do not compare `priority` or `run_at` across them. The ring position is kept in memory per store instance: a dispatcher restarted more often than it completes a turn of the ring can keep missing the tenants at its end. A claim that cannot fill its slots, an idle poll included, walks every tenant that has open jobs (about six D1 rows read per such tenant); use `idleBackoffMultiplier` where that matters. Jobs in retry backoff are read and passed over until they are due, so a tenant with very many of them costs each fair claim that reaches it. A plain (not fair) claim still reads scheduled jobs that sort before the due ones. A fair claim costs several statements per tenant served (at most four rounds), and on D1 each counts as a subrequest; keep `claimLimit` small where that matters. With `maxRunningPerTenant`, a claim on PostgreSQL or MySQL can skip a tenant another dispatcher is serving. Workflow claims have no fairness setting.
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
   (see [reservation and start](spec/execution.md#reservation-and-start-normative)). A claimed job that waits behind a slow

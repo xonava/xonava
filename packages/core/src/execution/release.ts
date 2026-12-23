@@ -4,6 +4,15 @@ import { ConfigurationError } from "../domain/errors"
 export const DEFAULT_RELEASE_GRACE_MS = 1_000
 export const MAX_RELEASE_GRACE_MS = 60_000
 
+/**
+ * Thrown by a job handler that could not start its work for lack of capacity, such as a full worker pool. The dispatcher
+ * releases the claim without consuming an attempt; the job is due again after one lease duration. Throw it only before
+ * anything has taken effect.
+ */
+export class JobCapacityError extends Error {
+  override readonly name = "JobCapacityError"
+}
+
 /** Rejects a release setting that could not work, before anything is claimed. */
 export function validateReleaseOptions(options: { readonly releaseSignal?: AbortSignal; readonly releaseGraceMs?: number; readonly releaseUnsettled?: boolean }): void {
   if (options.releaseSignal !== undefined && !(options.releaseSignal instanceof AbortSignal)) throw new ConfigurationError("releaseSignal must be an AbortSignal. Fix: pass the releaseSignal of your shutdown coordinator, or remove it.")
