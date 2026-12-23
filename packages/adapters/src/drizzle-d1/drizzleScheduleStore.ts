@@ -1,6 +1,6 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { perRowClaimToken } from "../drizzle-shared/claimTokens"
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
+import { d1ClaimTokens } from "./d1ClaimTokens"
+import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
 import { uuidv7 } from "uuidv7"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, createFencingToken, fencingResource } from "@xonava/core/domain"
@@ -103,12 +103,13 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     // One conditional UPDATE claims every candidate still eligible (D1 serializes it per database): each row gets its own
     // token, and the re-read keeps exactly the rows won here.
     const tokens = new Map(candidateIds.map((id) => [id, uuidv7()]))
-    const updated = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: perRowClaimToken(schedules.id!, tokens) }).where(and(
-      inArray(schedules.id!, candidateIds), eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), notBackingOff, isNull(schedules.quarantinedAt), leaseFree,
+    const batch = d1ClaimTokens(tokens)
+    const updated = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: batch.tokenOf(schedules.id!) }).where(and(
+      batch.claimed(schedules.id!), eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), notBackingOff, isNull(schedules.quarantinedAt), leaseFree,
     ))
     if (getAffectedRows(updated) === 0) return []
     const rows = await this.db.select().from(this.config.schedulesTable).where(and(
-      or(...candidateIds.map((id) => and(eq(schedules.id!, id), eq(schedules.claimToken!, tokens.get(id)!)))),
+      batch.claimed(schedules.id!), eq(schedules.claimToken!, batch.tokenOf(schedules.id!)),
       eq(schedules.leaseOwner!, args.workerId), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
     )).limit(candidateIds.length)
     const won = new Set((rows as Record<string, unknown>[]).map((row) => row.id as string))

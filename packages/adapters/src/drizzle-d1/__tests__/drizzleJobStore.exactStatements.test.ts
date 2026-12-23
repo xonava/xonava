@@ -397,7 +397,8 @@ describe("d1 job store claiming", () => {
     })
     const token = (f.ops[2]!.set as { claimToken: string }).claimToken
     expect(whereOf(f.ops[2])).toEqual({ sql: `(${J}"id" = ? and ${due} and ${J}"scope" = ? and ${sibling})`, params: ["j1", "pending", "retrying", RUN_AT.getTime(), "running", "system"] })
-    expect(whereOf(f.ops[3])).toEqual({ sql: `((${J}"id" = ? and ${J}"claim_token" = ?) and ${J}"lease_owner" = ?)`, params: ["j1", token, "w"] })
+    const claimed = JSON.stringify({ j1: token })
+    expect(whereOf(f.ops[3])).toEqual({ sql: `(${J}"id" IN (SELECT key FROM json_each(?)) and ${J}"claim_token" = (SELECT value FROM json_each(?) WHERE key = ${J}"id") and ${J}"lease_owner" = ?)`, params: [claimed, claimed, "w"] })
     expect(f.ops[3]).toMatchObject({ kind: "select", limit: 1 })
   })
 
@@ -426,7 +427,7 @@ describe("d1 job store claiming", () => {
     const claimed = await some.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 2, requester: system })
     expect(claimed.map((job) => job.id)).toEqual(["j2"])
     expect(some.ops[some.ops.length - 1]!.limit).toBe(1)
-    expect(whereOf(some.ops[some.ops.length - 1]).params![0]).toBe("j2")
+    expect(Object.keys(JSON.parse(whereOf(some.ops[some.ops.length - 1]).params![0] as string))).toEqual(["j2"])
   })
 
   it("validates the worker id before touching the database", async () => {
