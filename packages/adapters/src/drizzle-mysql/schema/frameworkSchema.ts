@@ -33,9 +33,9 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   schedules: "schedules",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "governance_holds",
+  governanceGate: "governance_gate",
   governanceRequests: "governance_requests",
   governanceSubjectKeys: "governance_subject_keys",
-  governanceGate: "governance_gate",
 })
 
 export type MySqlFrameworkTableKey = keyof typeof MYSQL_FRAMEWORK_TABLES
