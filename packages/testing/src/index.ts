@@ -44,3 +44,6 @@ export type {
 } from "./contracts/shared-conformance"
 export { runSecretProviderConformanceTests } from "./contracts/secret-provider"
 export type { SecretProviderHarness } from "./contracts/secret-provider"
+export { runWebhookStoreContractTests } from "./contracts/webhook-store"
+export type { WebhookStoreContractOptions } from "./contracts/webhook-store"
+export { createInMemoryWebhookStore } from "@xonava/core/webhooks"

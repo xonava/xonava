@@ -16,6 +16,7 @@
       "./execution",
       "./operation",
       "./health",
+      "./webhooks",
       "./feature-flags",
       "./kernel",
       "./object-store",
