@@ -303,6 +303,8 @@ The second creates the two tables of [approvals](approvals.md), which stay empty
 
 Approvals are opt-in: nothing changes for an operation or entity that does not declare `approval`.
 
+[Bulk import and export](bulk-import-export.md) is opt-in and needs no migration.
+
 ### Upgrading to 0.10.2: from 0.10.1
 
 Nothing to change: no default or migration differs. Audit records written before a field was declared `reveal` stay redacted.

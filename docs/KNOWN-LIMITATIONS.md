@@ -584,6 +584,19 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
 - Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
 
+## Bulk import and export (0.11)
+
+- Rows are written one at a time, each in its own transaction or atomic batch; there is no multi-row checkpoint transaction.
+  A stopped or cancelled import keeps the rows already written.
+- Exactly-once across a retry relies on the row's idempotency receipt. Do not prune receipts younger than the longest import.
+  If the requester's policy or roles change between an interrupted row and its retry, the job stops with
+  `BULK_ROW_STATE_UNKNOWN` instead of guessing.
+- An import of a CSV file cannot set a field to null or to an empty string.
+- An export is not a snapshot across pages.
+- Expired export files are deleted when someone next asks to download one; nothing sweeps the bucket. Uploaded source files
+  are not deleted. Use a bucket lifecycle rule.
+- Parsing runs in the job process, not in the worker-thread pool.
+
 ## Secrets providers (0.10)
 
 - **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public

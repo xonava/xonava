@@ -103,6 +103,11 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
       const first = await (await get(handlers, "limit=25")).json() as { pageInfo: { endCursor?: string } }
       await get(handlers, `limit=25&cursor=${encodeURIComponent(first.pageInfo.endCursor ?? "")}`)
     } },
+    { name: "bulk export: cursor pages of 100 rows through the list route, first and next", touches: itemsTable, rowsReadBudget: 1200, run: async () => {
+      const handlers = items({}, "id", true)
+      const first = await (await get(handlers, "limit=100")).json() as { pageInfo: { endCursor?: string } }
+      await get(handlers, `limit=100&cursor=${encodeURIComponent(first.pageInfo.endCursor ?? "")}`)
+    } },
     { name: "prefix search on the list", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${search("nm0004200")}&pageSize=25`) },
     { name: "full-text search", touches: /scale_docs/i, rowsReadBudget: 2000, run: () => stores.fullText.search({ scope: { kind: "tenant", tenantId: "t1" }, text: "word0042", fields: ["title", "body"], limit: 20, consistency: "strong" }) },
     { name: "job claim", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.claimDue({ limit: 10, workerId: "scale-worker", leaseDurationMs: 60_000, requester: { scope: "system" }, now: now() }) },
