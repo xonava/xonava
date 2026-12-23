@@ -29,3 +29,12 @@ The rule applies to errors a developer or operator fixes by changing code, confi
 ### How it is enforced
 
 `npm run verify` runs `verify:refusals`, which parses every `new <Error>(...)` in `packages/core/src`, `packages/adapters/src` and `packages/testing/src` and fails when a refusal has no `Fix:` clause (or a one-sentence requirement), names too little before it, interpolates a sensitive-looking value, or belongs to an error class that is classified neither as a refusal nor as an outcome. `scripts/verification/refusalMessageBaseline.json` lists legacy messages the check tolerates; it is empty, so every refusal must comply, and `node scripts/verification/verifyRefusalMessages.mjs --update-baseline` can only remove entries. A same-file helper that throws its parameter (`fail(message)`) is checked at its call sites, and a message that forwards another error's `.message` is not re-checked. To add an error class, add it to `REFUSAL_CLASSES` or `OUTCOME_CLASSES` in `scripts/verification/refusalMessages.mjs`.
+
+## Seeing the original error
+
+`reportError` belongs to a framework adapter (Hono, Fetch, Next.js, Express, Fastify). A handler you call directly has no
+reporter: wrap it with an adapter, for example the Fetch one.
+
+```ts
+const reported = createFetchHandler(handler, { ...options, reportError: (error) => console.error(error) })
+```

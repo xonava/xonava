@@ -17,3 +17,22 @@ Scope ids, tenant ids, keys, names, tokens, record keys, resource keys and tags 
 - **D1/SQLite:** the default `BINARY` collation is byte-exact; do not add `COLLATE NOCASE` to identifier columns.
 
 Store, repository and cache limits (page size, dead-letter sweep, delivery checks, cache sweeps) are listed with their defaults in the [performance settings reference](../reference/performance-settings.md).
+
+## Tenant-aware uniqueness and cache keys
+
+Make uniqueness a database index that starts with the tenant column; include the branch when values are unique per branch.
+The framework has no helper that checks uniqueness for you.
+
+```sql
+CREATE UNIQUE INDEX orders_tenant_number ON orders (tenant_id, order_number);
+-- unique per branch: (tenant_id, branch_id, order_number)
+```
+
+List cache keys already carry the tenant and a digest of the caller's policies. A list under an ABAC bundle is cached only
+when the bundle also sets `cacheScopeKey`.
+
+## D1 limits
+
+D1 allows 100 bound values per statement. From 0.10.1, long `in` lists are sent as one JSON value.
+
+`markTrustedPredicate` is internal to the framework. Do not use it: it removes the work limit on a predicate.

@@ -44,3 +44,10 @@ if (first.ok && first.data.pageInfo?.hasNextPage) {
 ```
 
 A cursor is valid only for the route that issued it, with the same filters, `fields` and `sorting`; one from an authenticated route, another entity or tenant, or one that was altered or has expired is refused with 400 ("restart from the first page"). `page` and `pageSize` are refused with 400 on a cursor list: use `limit`. Every page is a request against the route's rate limit. See [public reads](../spec/public-reads.md#cursors).
+
+## Anonymous writes
+
+Public access is read-only: anonymous writes are refused by design. For a public form, write your own handler outside the
+framework routes and treat every request as hostile: rate-limit it, validate strictly, limit the body size, add a bot
+check, fix the tenant on the server (never take it from the request), and write only to a table made for submissions that
+your staff review before anything is copied elsewhere.
