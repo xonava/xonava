@@ -396,5 +396,18 @@ export function defineBulkSuite(label: string, driver: BulkDriver): void {
         expect(response.status).toBe(400)
       }
     })
+
+    it("cannot write an entity that requires approval, even through a definition made before it was protected", async () => {
+      const app = bulkApp(driver)
+      const jobId = await app.start(await app.upload(sample(3)))
+      // The same table is now declared approval-only. The registry is for the life of the process, so this test is last.
+      defineEntity({ moduleKey: "bulk.approved", entity: bulkItemDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, approval: "required", routes: { create: false, update: false, delete: false } } as never)
+      expect(() => bulkApp(driver)).toThrow("requires approval")
+      await app.drain(jobId)
+      expect(await app.items()).toEqual([])
+      expect(await app.status(jobId)).toMatchObject({ created: 0, failed: 3 })
+      const report = await (await app.handlers.report(app.get(`/imports/report?jobId=${jobId}`))).text()
+      expect(report).toContain("FORBIDDEN")
+    })
   })
 }

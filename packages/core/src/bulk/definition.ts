@@ -1,5 +1,6 @@
 import { ConfigurationError, toValidationSchemas } from "../domain"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel"
+import { isApprovalProtectedEntity } from "../operation/approvalEntities"
 import type { EntityDescriptor } from "../persistence"
 
 export type BulkImportMode = "create" | "update" | "upsert"
@@ -74,13 +75,13 @@ export const MAX_BULK_PARTS = 200
 const DEFAULT_EXPORT_LIFETIME_MS = 24 * 60 * 60 * 1000
 
 /**
- * The one place where an entity's rules about bulk import are checked. An entity that needs approval for a write cannot be
- * imported, because a row written by a job would not have been approved.
+ * The one place where an entity's rules about bulk import are checked. An entity declared `approval: "required"` cannot be
+ * imported: a row written by a job would not have been approved. The same registry guards every operation write, so an import
+ * that reaches such an entity by another name is refused when it writes.
  */
-export function assertEntityAllowsBulkImport(source: BulkEntitySource): void {
-  const approval = (source as { approval?: unknown }).approval ?? (source.entity as { approval?: unknown }).approval
-  if (approval === "required" || (typeof approval === "object" && approval !== null)) {
-    throw new ConfigurationError(`Bulk import refused for "${source.moduleKey}": the entity requires approval for writes. Fix: remove the import section, and propose the changes through approvals.`)
+function assertEntityAllowsBulkImport(moduleKey: string, entity: EntityDescriptor<Record<string, unknown>>): void {
+  if (isApprovalProtectedEntity(entity)) {
+    throw new ConfigurationError(`Bulk import refused for "${moduleKey}": the entity requires approval for writes. Fix: remove the import section, and propose the changes through approvals.`)
   }
 }
 
@@ -111,7 +112,7 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
   let importDefinition: BulkImportDefinition | undefined
   if (input.import !== undefined) {
     const options = input.import
-    assertEntityAllowsBulkImport(source)
+    assertEntityAllowsBulkImport(source.moduleKey, entity)
     known("import", options, ["mode", "key", "fields", "optional", "schema", "maxRows", "batchSize", "onError", "maxBytes", "maxRowBytes", "maxErrors"])
     if (!["create", "update", "upsert"].includes(options.mode)) fail("needs import.mode. Fix: use create, update or upsert.")
     if (options.onError !== "stop" && options.onError !== "continue") fail("needs import.onError. Fix: use stop or continue.")
