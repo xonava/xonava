@@ -52,6 +52,11 @@ The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0120-from-011x) has th
   write instead of two, and a filled read with three tags is 2 writes instead of 7 with a best-effort service. 0.11 and 0.12
   processes can share a KV namespace.
 
+### Fixed
+
+- **`xonava explain` on PostgreSQL** can plan a declared query whose table is outside the `search_path`, and a suggested index
+  names the schema (`ON "public"."orders"`).
+
 ## [0.11.1] — 2026-12-24
 
 A patch release. No default changes and no migration.
