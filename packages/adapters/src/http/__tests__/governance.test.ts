@@ -88,7 +88,7 @@ describe("governance handlers", () => {
 
   it("requires both hooks and documents typed routes", () => {
     expect(() => createGovernanceHandlers({ management: {} as never } as never)).toThrow(ConfigurationError)
-    const document = generateOpenApiDocument({ resources: [], operations: Object.values(createGovernanceRouteContracts()).map((contract) => ({ contract })) } as never, { title: "t", version: "1" }) as { paths: Record<string, unknown> }
+    const document = generateOpenApiDocument({ resources: [], operations: Object.values(createGovernanceRouteContracts()).map((contract) => ({ contract })) } as never, { title: "t", version: "1", securitySchemes: { session: { type: "apiKey", in: "cookie", name: "s" } } }) as { paths: Record<string, unknown> }
     expect(Object.keys(document.paths).sort()).toEqual(["/governance/erasures", "/governance/exports", "/governance/holds", "/governance/holds/{id}/release", "/governance/requests/{id}"])
     expect(JSON.stringify(document)).toContain("manifestKey")
   })
