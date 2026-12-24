@@ -266,9 +266,12 @@ None at present.
   (`defineRouteContract`) is documented and typed from its declaration; nothing infers it from handler code. The
   behaviour check (`operations` in `assertOpenApiMatchesHandlers`) holds a handler to the contract only through the
   requests you supply, and reports declared statuses it did not provoke. Contract schemas are a small subset: scalar
-  path and query parameters (no arrays), one JSON object body, one JSON success body (200, 201 or 202; no 204, no
-  streaming or non-JSON media), no `oneOf`, per-status error bodies other than the standard envelope, response headers
-  beyond the request ids, or cookies. The client does not re-validate success bodies. A contract's 403 documents the
+  path parameters; scalar or scalar-array query parameters (repeated name only, no comma or bracket forms); one request and
+  one success body (JSON, `text()`, `binary()` or `empty()`; no multipart or form bodies, no server-sent events); `oneOf`
+  only with a string discriminator, not nullable; no `anyOf` or `allOf`; no per-status success bodies or error bodies other
+  than the standard envelope; no cookies. A `text()` or `binary()` response is one of its declared media types, chosen by the
+  handler. The behaviour check builds an oversized request only for a `maxBytes` of at most 4 MiB. The client reads a
+  `binary()` response as a stream and fails it past `maxBytes` while you read it. The client does not re-validate success bodies. A contract's 403 documents the
   framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
   custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
   against the schema at generation, not against a running handler.

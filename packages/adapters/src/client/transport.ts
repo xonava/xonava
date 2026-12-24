@@ -44,6 +44,10 @@ export function resolveIdempotencyKey(options: CrudClientOptions, mode: CrudIdem
 
 export interface HeaderPlan {
   readonly hasBody: boolean
+  /** The `Content-Type` of the body when it is not JSON. */
+  readonly contentType?: string | undefined
+  /** The `Accept` value when the success is not JSON. */
+  readonly accept?: string | undefined
   readonly key: string | undefined
   readonly versioned: boolean
   readonly version: unknown
@@ -56,8 +60,8 @@ export async function resolveHeaders(options: CrudClientOptions, plan: HeaderPla
   const headers = new Headers(configured)
   // The operation's policy decides this header: a default header must not send a key the operation refuses.
   headers.delete("Idempotency-Key")
-  headers.set("Accept", "application/json")
-  if (plan.hasBody) headers.set("Content-Type", "application/json")
+  headers.set("Accept", plan.accept ?? "application/json")
+  if (plan.hasBody) headers.set("Content-Type", plan.contentType ?? "application/json")
   if (plan.key !== undefined) headers.set("Idempotency-Key", plan.key)
   if (plan.versioned) headers.set("If-Match", strongEtag(plan.version))
   return headers
@@ -99,13 +103,20 @@ export interface Exchange {
 }
 
 /** Sends one request. A network failure or an abort is a {@link CrudClientTransportError} that carries the key of the attempt. */
-export async function exchange(options: CrudClientOptions, args: { readonly url: string; readonly init: RequestInit; readonly label: string; readonly key: string | undefined }): Promise<Exchange> {
+export async function exchange(options: CrudClientOptions, args: {
+  readonly url: string
+  readonly init: RequestInit
+  readonly label: string
+  readonly key: string | undefined
+  /** Reads the body as text; `""` leaves it unread. Defaults to the whole body. */
+  readonly consume?: (response: Response) => Promise<string>
+}): Promise<Exchange> {
   let response: Response
   let text: string
   try {
     const send = options.fetch ?? ((input: string, requestInit: RequestInit) => globalThis.fetch(input, requestInit))
     response = await send(args.url, args.init)
-    text = await response.text()
+    text = await (args.consume === undefined ? response.text() : args.consume(response))
   } catch (cause) {
     throw new CrudClientTransportError(`${args.label} did not complete: ${cause instanceof Error ? cause.message : String(cause)}`, { cause, idempotencyKey: args.key })
   }
@@ -127,6 +138,6 @@ export function decodeFailure(received: Exchange): CrudFailure {
   }
 }
 
-export function malformedResponse(label: string, status: number, key: string | undefined): never {
-  throw new CrudClientTransportError(`${label} answered ${String(status)} with a body that is not the expected JSON object`, { idempotencyKey: key })
+export function malformedResponse(label: string, status: number, key: string | undefined, problem = "with a body that is not the expected JSON object"): never {
+  throw new CrudClientTransportError(`${label} answered ${String(status)} ${problem}`, { idempotencyKey: key })
 }

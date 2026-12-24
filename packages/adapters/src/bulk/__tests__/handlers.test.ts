@@ -252,24 +252,34 @@ describe("export", () => {
 })
 
 describe("the typed client over the handlers", () => {
-  it("validates, imports, exports and cancels through the route contracts, with the declared response shapes", async () => {
+  it("uploads, validates, imports, reports, exports, downloads and cancels through the route contracts, with the declared response shapes", async () => {
     await sqliteDriver.reset()
     const app = bulkApp(sqliteDriver)
     const contracts = createBulkRouteContracts({ basePath: "/bulk" })
-    const routes = { validate: app.handlers.validate, start: app.handlers.start, status: app.handlers.status, cancel: app.handlers.cancel, exportStart: app.handlers.exportStart, exportStatus: app.handlers.exportStatus, exportCancel: app.handlers.exportCancel }
-    const names = Object.keys(contracts) as (keyof typeof routes)[]
+    const names = Object.keys(contracts) as (keyof typeof contracts)[]
     const client = createOperationClient(contracts, {
       baseUrl: "https://bulk.test",
       fetch: async (input, init) => {
-        const request = new Request(input as string, init)
+        // A real fetch declares the length of bytes and a Blob; a bare Request does not.
+        const headers = new Headers(init.headers)
+        if (init.body instanceof Uint8Array) headers.set("content-length", String(init.body.byteLength))
+        if (init.body instanceof Blob) headers.set("content-length", String(init.body.size))
+        const request = new Request(input as string, { ...init, headers })
         const name = names.find((key) => contracts[key].method === request.method && contracts[key].path === new URL(request.url).pathname)!
-        const response = await routes[name](request)
-        const schema = compileContractSchema(contracts[name].output, name) as never
-        expect(validateJsonSchema(schema, await response.clone().json(), { resolve: () => undefined }), name).toEqual([])
+        const response = await app.handlers[name](request)
+        const { node } = contracts[name].output
+        if (node.kind === "object") {
+          const schema = compileContractSchema(contracts[name].output, name) as never
+          expect(validateJsonSchema(schema, await response.clone().json(), { resolve: () => undefined }), name).toEqual([])
+        }
         return response
       },
     })
-    const uploadId = await app.upload("sku,name,qty,owner\na,Ann,1,amy\nb,,2,amy\n")
+    const file = "sku,name,qty,owner\na,Ann,1,amy\nb,,2,amy\n"
+    const uploaded = await client.upload({ query: { format: "csv" }, body: new Blob([file], { type: "text/csv" }) })
+    if (!uploaded.ok) throw new Error(uploaded.error.code)
+    expect(uploaded.data.size).toBe(file.length)
+    const { uploadId } = uploaded.data
     const dry = await client.validate({ body: { uploadId } })
     if (!dry.ok) throw new Error(dry.error.code)
     expect(dry.data.errors).toHaveLength(1)
@@ -280,6 +290,10 @@ describe("the typed client over the handlers", () => {
     const state = await client.status({ query })
     if (!state.ok) throw new Error(state.error.code)
     expect(state.data).toMatchObject({ created: 1, failed: 1 })
+    const report = await client.report({ query })
+    if (!report.ok) throw new Error(report.error.code)
+    expect(JSON.parse(report.data.trim())).toMatchObject({ row: 2 })
+    expect(report.responseHeaders["content-disposition"]).toContain("errors.ndjson")
     expect((await client.cancel({ body: query })).ok).toBe(true)
     const exported = await client.exportStart({ body: { format: "csv" } })
     if (!exported.ok) throw new Error(exported.error.code)
@@ -287,11 +301,27 @@ describe("the typed client over the handlers", () => {
     const parts = await client.exportStatus({ query: { jobId: exported.data.jobId } })
     if (!parts.ok) throw new Error(parts.error.code)
     expect(parts.data.parts).toHaveLength(1)
+    const download = await client.exportDownload({ query: { jobId: exported.data.jobId, part: 1 } })
+    if (!download.ok) throw new Error(download.error.code)
+    const text = await new Response(download.data).text()
+    expect(text).toContain("a,Ann,1")
+    expect(download.responseHeaders["x-content-sha256"]).toBe(parts.data.parts![0]!.sha256)
     expect((await client.exportCancel({ body: { jobId: exported.data.jobId } })).ok).toBe(true)
     expectTypeOf<Parameters<typeof client.exportStart>[0]>().not.toBeAny()
     expectTypeOf<Parameters<typeof client.exportStart>[0]["body"]["format"]>().toEqualTypeOf<"csv" | "ndjson">()
     expectTypeOf(state.data).not.toBeAny()
     expectTypeOf(state.data).not.toBeUnknown()
     expectTypeOf(state.data.created).toEqualTypeOf<number>()
+    expectTypeOf(report.data).toEqualTypeOf<string>()
+    expectTypeOf(download.data).toEqualTypeOf<ReadableStream<Uint8Array>>()
+    expectTypeOf(download.responseHeaders).toEqualTypeOf<{ "content-disposition": string; "x-content-sha256": string }>()
+    expectTypeOf<Parameters<typeof client.upload>[0]["body"]>().toEqualTypeOf<Blob | ArrayBuffer | Uint8Array>()
+  })
+
+  it("answers a download without a part with 400 and every success with both request ids", async () => {
+    const target = app()
+    expect(await body(target.handlers.exportDownload(target.get(`/exports/download?jobId=${id}`)))).toMatchObject({ status: 400, code: "VALIDATION_ERROR" })
+    const response = await put(target, "format=csv")
+    expect(response.headers.get("x-correlation-id")).toBe(response.headers.get("x-request-id"))
   })
 })

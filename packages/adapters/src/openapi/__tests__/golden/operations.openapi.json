@@ -658,7 +658,7 @@
             }
           }
         },
-        "description": "The request body is not UTF-8 JSON.",
+        "description": "The content type of the request body is not accepted (JSON and text must be UTF-8).",
         "headers": {
           "x-correlation-id": {
             "description": "The caller's x-correlation-id, or the request id.",

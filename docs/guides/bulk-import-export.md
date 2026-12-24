@@ -76,14 +76,22 @@ The job runs under the key's scopes. The key needs `import` with `create` or `up
 restriction, stops the job. A key revoked or expired before an attempt starts stops the job; an attempt that is already
 running finishes unless `resolveSession` returns `null`. Cancel the job to stop it. The files are still removed.
 
-Typed calls for the JSON routes: `createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl })`
-(`createBulkRouteContracts` is from `@xonava/adapters/openapi`). Upload and download carry raw bytes, so use `fetch`:
+## Typed calls
 
-```js
-// `file` is a Blob, so the browser sends Content-Length. Add your CSRF header.
-const { uploadId } = await (await fetch("/items/bulk/uploads?format=csv", { method: "POST", body: file })).json()
-const part = await (await fetch(`/items/bulk/exports/download?jobId=${jobId}&part=1`)).blob()
+`createBulkRouteContracts` (`@xonava/adapters/openapi`) declares every route above, so `createOperationClient` calls them all and
+`generateOpenApiDocument` documents them (`operations`). Set `maxUploadBytes` to your `import.maxBytes` when it is not the
+default, and add your CSRF header through the client's `headers`.
+
+```ts
+const client = createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl: "https://api.example.com" })
+// A Blob or bytes, not a stream: the upload needs a Content-Length.
+const uploaded = await client.upload({ query: { format: "csv" }, body: file, contentType: "text/csv" })
+const part = await client.exportDownload({ query: { jobId, part: 1 } })
+if (part.ok) await new Response(part.data).blob() // part.responseHeaders["x-content-sha256"]
 ```
+
+A browser on another origin reads `content-disposition` and `x-content-sha256` only when your CORS setup lists them in
+`Access-Control-Expose-Headers`; without them the typed client refuses the report and the download.
 
 ## Export
 

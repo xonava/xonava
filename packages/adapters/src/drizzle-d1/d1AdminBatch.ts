@@ -170,7 +170,8 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
       const cutoff = new Date(now.getTime() - completedTtlMs)
       const selected = (await config.db.select({ id } as never).from(config.jobsTable)
         .where(expired(cutoff))
-        .orderBy(asc(id)).limit(wanted).offset(0) as Array<{ id: string }>).map((row) => row.id)
+        // In the order of the `(status, completed_at)` index, as `DrizzleD1JobStore.prune`: the read stops after `limit` rows.
+        .orderBy(sql`${status}, ${completedAt}, ${id}`).limit(wanted).offset(0) as Array<{ id: string }>).map((row) => row.id)
       if (selected.length === 0) return { commands: [], result: { deleted: 0, drained: true } }
       const execJobId = config.columnMap.executions.jobId!, execId = config.columnMap.executions.id!
       const history = new Map<string, string[]>()
@@ -297,7 +298,7 @@ export function createD1OutboxAdminBatch(config: D1OutboxAdminBatchConfig): Admi
     /** Deletes published delivery records older than the window, each pinned to the revision it was read at. */
     async prune({ publishedTtlMs, limit, now }) {
       const wanted = Math.min(limit, pruneRowBudget(config.maxBatchItems))
-      const statement = config.database.prepare(`SELECT record_key, revision FROM ${table} WHERE ${PUBLISHED_EXPIRED} ORDER BY record_key LIMIT ?`)
+      const statement = config.database.prepare(`SELECT record_key, revision FROM ${table} WHERE ${PUBLISHED_EXPIRED} ORDER BY json_extract(record, '$.publishedAt'), record_key LIMIT ?`)
         .bind("published", deliveryPruneCutoff(now, publishedTtlMs), wanted)
       if (typeof statement.all !== "function") throw new ConfigurationError("This D1 statement cannot list rows, so the operator prune cannot select the delivery records to delete. Fix: pass a D1 database binding whose prepared statements support all() (the Cloudflare D1 binding or an equivalent).")
       const rows = (await statement.all<{ record_key: string; revision: number }>()).results ?? []
