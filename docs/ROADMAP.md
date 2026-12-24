@@ -250,9 +250,10 @@ Status: 0.10 released (2026-12-22); 0.11 released (2026-12-24). Each release is 
 - **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export,
   an optional worker-thread job adapter.
 
-## 0.12 and 0.13 — Complete the base, then live updates
+## 0.12 to 0.14 — Complete the base, then live updates
 
-Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 is an agreed direction, not planned in detail.
+Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 is in
+progress; 0.14 is an agreed direction, not planned in detail.
 
 - **0.12, no gaps in the base.**
   - **Observability.** One trace from the HTTP request through the outbox, jobs, workflows and schedules; metrics
@@ -267,17 +268,20 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
     behaviour to the Vault and AWS providers.
   - **OpenAPI generator.** Array query parameters, empty responses, non-JSON bodies, `oneOf` and response headers.
   - **Cache.** Fewer writes per cached value on every adapter, not only KV.
-- **0.13, live updates.**
-  - **Connections.** An authorized WebSocket layer with fan-out between processes, and a Cloudflare variant. A
-    connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
-  - **Calendar.** Date and working-time logic behind the `business-calendar` contract: UTC by default, an IANA time zone
-    where the caller gives one, working hours and holidays supplied by the application. No country data.
+- **0.13, a stronger base** ([plan](plans/0.13-a-stronger-base.md)).
+  - **Failure testing.** A tool that breaks every call the framework makes to a port, one at a time, and checks the same rules
+    after each: an extra (cache, metrics) never fails a request, a safety step always stops it, nothing is half-saved.
   - **Choosing what is cached.** Per entity: switch the list or the detail read off, so the route always reads fresh data
     without the caller asking; an expiry time per route; and a size limit above which an answer is returned but not
     stored. The rules live in the core cache service, so they work the same over every cache adapter (memory, Workers KV,
     a shared store, or one an application writes); no adapter gets an option of its own. Existing entities keep their
     behaviour.
-  - **libSQL adapter,** last.
+  - **Calendar.** Date and working-time logic behind the `business-calendar` contract: UTC by default, an IANA time zone
+    where the caller gives one, working hours and holidays supplied by the application. No country data.
+- **0.14, live updates.**
+  - **Connections.** An authorized WebSocket layer with fan-out between processes, and a Cloudflare variant. A
+    connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
+- **Later:** a libSQL adapter.
 
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
 hierarchy, tenant setup, future-dated changes, and a store for `rules`. The documentation site waits until `1.0` is near.
