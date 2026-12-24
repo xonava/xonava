@@ -72,7 +72,7 @@ const KNOWN_SHAPES: readonly ErrorShape[] = [
   shape("VersionConflict", 409, "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.", ["CONFLICT", "OPTIMISTIC_CONCURRENCY_FAILED"]),
   shape("PayloadTooLarge", 413, "The request body is too large.", ["REQUEST_BODY_TOO_LARGE"]),
   shape("BodyNotAccepted", 415, "The request has a body, which a delete does not accept.", ["BODY_NOT_ACCEPTED"]),
-  shape("UnsupportedMediaType", 415, "The request body is not UTF-8 JSON.", ["UNSUPPORTED_MEDIA_TYPE"]),
+  shape("UnsupportedMediaType", 415, "The content type of the request body is not accepted (JSON and text must be UTF-8).", ["UNSUPPORTED_MEDIA_TYPE"]),
   shape("PreconditionRequired", 428, "The If-Match header is required.", ["PRECONDITION_REQUIRED"]),
   shape("TooManyRequests", 429, "The rate limit is exceeded.", ["RATE_LIMIT_EXCEEDED"], "sometimes"),
   shape("InternalServerError", 500, "The server failed.", ["INTERNAL_SERVER_ERROR"]),
