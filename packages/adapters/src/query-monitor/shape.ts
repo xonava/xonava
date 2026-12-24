@@ -60,7 +60,6 @@ function itemsOf(tokens: readonly SqlToken[], dialect: SqlDialect): Item[] {
 const LIST_WORDS = new Set([",", "(", ")", "null", "true", "false", "default"])
 const listPart = (item: Item): boolean => item.value || LIST_WORDS.has(item.text.toLowerCase())
 
-/** The index of the bracket that closes the one at `open`, or -1. */
 /** Each opening bracket's closing one, found in one pass so that a text of unclosed brackets costs no more than any other. */
 function closings(items: readonly Item[]): Map<number, number> {
   const open: number[] = []
