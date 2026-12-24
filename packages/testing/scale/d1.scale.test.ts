@@ -9,6 +9,7 @@ import { createDrizzleD1WebhookStore,
 } from "@xonava/adapters/drizzle-d1"
 import { DrizzleAuditSink, createDrizzleD1AuditChain } from "@xonava/adapters/drizzle-d1"
 import { createAuditSealer } from "@xonava/core/events"
+import { auditCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createD1FrameworkSchema, xonavaIdempotencyAssertions } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
@@ -108,6 +109,10 @@ beforeAll(async () => {
     auditChain: {
       seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleAuditSink(session, schema.auditRecords, undefined, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
       link: () => chainHandle.link(),
+      inline: async (count) => {
+        const provider = createDrizzlePersistenceProvider({ db: drizzle(db as never), registry: new DrizzleEntityRegistry(), auditTable: schema.auditRecords, auditSealer: createAuditSealer(chainKeyring), auditInline: { keyring: chainKeyring, markers: schema.auditChainMarkers } } as never) as unknown as SemanticAtomicBatchProvider
+        await provider.executeSemanticAtomicBatch(Array.from({ length: count }, (_, i) => ({ ...scaleAuditRecord(1000 + i), link: "transaction" as const })).map(auditCommand))
+      },
       prune: (request) => createDrizzleD1AuditRetention(drizzle(db as never) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
     },
     outboxTableRetention: createDrizzleD1OutboxTableRetention(drizzle(db as never) as never, schema.outboxEvents, { delivery: outbox as never }),

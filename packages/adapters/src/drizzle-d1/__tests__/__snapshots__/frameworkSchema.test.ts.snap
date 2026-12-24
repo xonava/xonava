@@ -283,6 +283,8 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column aggregate_id text [SQLiteText] not null",
     "column payload text [SQLiteTextJson] not null",
     "column provenance text [SQLiteTextJson]",
+    "column seal text [SQLiteText]",
+    "column seal_kid text [SQLiteText]",
     "column occurred_at integer [SQLiteTimestamp] not null",
     "column created_at integer [SQLiteTimestamp] not null default CAST(unixepoch('subsec')*1000 AS INTEGER)",
     "unique index outbox_events_scope_key_uq (idempotency_scope, idempotency_key)",

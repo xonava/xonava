@@ -10,6 +10,8 @@ import { createDrizzlePgWebhookStore,
 } from "@xonava/adapters/drizzle-pg"
 import { DrizzleAuditSink, createDrizzlePgAuditChain } from "@xonava/adapters/drizzle-pg"
 import { createAuditSealer } from "@xonava/core/events"
+import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
+import { createDrizzleAuditSinkFactory } from "@xonava/adapters/drizzle-pg"
 import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { fullScansOf, isBounded, readPgPlan } from "@xonava/adapters/cli"
@@ -110,6 +112,12 @@ const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildSce
   auditChain: {
     seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleAuditSink(drizzle(pool) as never, schema.auditRecords, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
     link: () => chainHandle.link(),
+    inline: async (count) => {
+      const inline = { keyring: chainKeyring, markers: schema.auditChainMarkers, heads: schema.auditChainHeads }
+      const provider = createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: { get: () => undefined } as never, auditTable: schema.auditRecords, auditSealer: createAuditSealer(chainKeyring), auditInline: inline } as never) as unknown as InteractiveTransactionProvider
+      const factory = createDrizzleAuditSinkFactory(schema.auditRecords, createAuditSealer(chainKeyring), inline)
+      await provider.runInTransaction(async (scoped) => { for (const record of Array.from({ length: count }, (_, i) => ({ ...scaleAuditRecord(1000 + i), link: "transaction" as const }))) await factory.create(scoped).write(record) })
+    },
     prune: (request) => createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
   },
   outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),

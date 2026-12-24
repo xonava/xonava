@@ -212,6 +212,12 @@ function validateAuditAndOutbox<TInput, TResult, TCommand>(
     if (audit.fallbackAuditGuarantee !== undefined && audit.fallbackAuditGuarantee !== "best-effort") {
       throw new ValidationError(`Invalid fallback audit guarantee for operation ${definition.key}.`)
     }
+    if (audit.link !== undefined && audit.link !== "deferred" && audit.link !== "transaction") {
+      throw new ValidationError(`Invalid audit link mode for operation ${definition.key}.`)
+    }
+    if (audit.link === "transaction" && (audit.auditGuarantee !== "atomic" || audit.fallbackAuditGuarantee !== undefined)) {
+      throw new ConfigurationError(`Operation ${definition.key} refused: audit.link "transaction" links the record with the business write, which only an atomic audit without a fallback does. Fix: declare auditGuarantee "atomic" and no fallbackAuditGuarantee, or remove audit.link.`)
+    }
     if (audit.required === true && (audit.auditGuarantee === undefined || audit.auditGuarantee === "best-effort" || audit.fallbackAuditGuarantee === "best-effort")) {
       throw new ConfigurationError(`Operation ${definition.key} refused: required audit cannot use best-effort delivery, which can drop entries. Fix: use an atomic or durable audit guarantee, or set audit.required to false.`)
     }
