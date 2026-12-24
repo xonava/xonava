@@ -1,3 +1,4 @@
+import type { TraceContext } from "../telemetry/tracing"
 import { JobIdempotencyConflictError, type JobDefinition, type JobExecutionScope, type JobRequester, type JobResult, type JobScope, type JobStore } from "../execution"
 import type { ObjectStore } from "../object-store"
 import { deriveDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
@@ -54,12 +55,14 @@ export async function enqueueBulkCleanup(args: {
   readonly authority: DurableExecutionAuthorityV1
   readonly payload: BulkCleanupPayload
   readonly runAt: Date
+  /** The trace of the request that made the files, continued by their removal. */
+  readonly traceContext?: TraceContext
 }): Promise<void> {
   const { payload } = args
   try {
     await args.jobs.enqueue({
       requester: bulkRequester(args.scope, args.actorId),
-      job: { executionScope: args.scope, jobType: bulkCleanupJobType(payload.moduleKey), jobVersion: 1, payload: { ...payload }, runAt: args.runAt, idempotencyKey: `${bulkFilesCorrelation(payload.prefix)}:cleanup:${payload.round}` },
+      job: { executionScope: args.scope, jobType: bulkCleanupJobType(payload.moduleKey), jobVersion: 1, payload: { ...payload }, runAt: args.runAt, idempotencyKey: `${bulkFilesCorrelation(payload.prefix)}:cleanup:${payload.round}`, ...(args.traceContext === undefined ? {} : { traceContext: args.traceContext }) },
       authority: args.authority,
     })
   } catch (error) {
