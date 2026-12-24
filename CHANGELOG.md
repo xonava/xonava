@@ -53,6 +53,8 @@ The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0110-from-010x) has th
   third slower.
 - Generated create, update and delete on an entity with a `durable` audit guarantee answered 500. They now work on PostgreSQL
   and MySQL. On D1, which cannot honour that guarantee, the refusal names the fix (use `atomic`).
+- D1: the job clean-up reads a fixed number of rows per batch, not the whole backlog of expired jobs (359 rows for a batch of 50,
+  whatever the backlog). The operator clean-up of jobs and outbox deliveries has the same fix. D1 bills by rows read.
 - Redacting email addresses in a very large text with many `@` signs is up to 11 times faster and uses less memory.
 
 ## [0.10.2] — 2026-12-23
