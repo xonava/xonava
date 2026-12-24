@@ -4,7 +4,10 @@
  */
 import { expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
-import { newLegalHold, releaseFields, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
+import { Predicate } from "@xonava/core/domain"
+import { deleteCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { WEBHOOK_ENDPOINT_ENTITY, type WebhookStore } from "@xonava/core/webhooks"
+import { LegalHoldError, newLegalHold, releaseFields, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
 
 export type Tables = Record<string, object>
 export interface PruneStores {
@@ -19,6 +22,8 @@ export interface PruneStores {
   sequence(): Promise<number>
   inbox(): Promise<number>
   approvals(): Promise<number>
+  apiKeys(): Promise<number>
+  webhookDeliveries(): Promise<number>
 }
 export interface GovernancePruneHarness {
   readonly dialect: "pg" | "mysql" | "d1"
@@ -28,6 +33,9 @@ export interface GovernancePruneHarness {
   readonly holds: LegalHoldStore
   readonly prunes: PruneStores
   reset(): Promise<void>
+  webhooks: WebhookStore
+  /** Has the webhook tables registered, so a delete goes through the guard of a semantic batch. */
+  persistence: SemanticAtomicBatchProvider
   scrubber: FrameworkDataScrubber
 }
 
@@ -43,6 +51,11 @@ const proposal = (id: string, status: string) => ({
   id, tenantId: "t1", operationKey: "order.cancel", definitionVersion: 1, status, revision: 1, payload: "{\"note\":\"marker\"}", inputDigest: "d1", proposerId: "c1", proposerAuthority: "{}",
   resourceType: "order", resourceId: "o1", resourceVersion: "1", requiredApprovals: 1, createdAtMs: 1, expiresAtMs: 2, closedAtMs: status === "rejected" || status === "applied" ? 2 : null,
 })
+
+const delivery = (id: string, customerId: string, status: string) => ({
+  id, tenantId: "t1", endpointId: "whe_1", eventId: `event-${id}`, eventType: "made", body: JSON.stringify({ customerId, note: `note of ${customerId}` }), status, attempts: 0, generation: 1, history: "[]", createdAt: OLD.toISOString(), updatedAt: OLD.toISOString(),
+})
+const endpoint = { id: "whe_1", tenantId: "t1", url: "https://example.test/hook", description: "", eventTypes: "[\"made\"]", status: "active", statusReason: null, secrets: "[]", consecutiveFailures: 0, version: 1, createdAt: OLD.toISOString(), updatedAt: OLD.toISOString() }
 
 export function registerGovernancePruneTests(harness: () => GovernancePruneHarness): void {
   const scopeId = (tenantId: string) => encodeExecutionScopeId({ kind: "tenant", tenantId })
@@ -72,13 +85,15 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
       { name: "temporal", table: "temporalRevisions", tied: true, seed: [["temporalRevisions", { ...history, kind: "created", state: json({ total: 1 }) }], ["temporalSnapshots", { ...history, state: json({ total: 1 }) }]] },
       { name: "sequence", table: "sequences", tied: true, seed: [["sequences", { scopeId: scopeId("t1"), name: "invoice", period: "2000", value: 1 }]] },
       { name: "approvals", table: "approvals", tied: true, seed: [["approvals", proposal("a1", "rejected")]] },
+      { name: "apiKeys", table: "apiKeys", tied: true, seed: [["apiKeys", { id: "key1", scopeId: scopeId("t1"), accountId: "sa1", secretHash: "h", lastFour: "abcd", scopes: [], createdBy: "c1", createdAt: OLD, expiresAt: OLD, revision: 1 }]] },
+      { name: "webhookDeliveries", table: "webhookDeliveries", tied: true, seed: [["webhookDeliveries", delivery("whd_1", "c1", "succeeded")]] },
       { name: "inbox", table: mysql ? "atomicRecords" : "inboxRecords", tied: false, seed: [[mysql ? "atomicRecords" : "inboxRecords", { recordKey: "r1", record: json({ state: "processed", processedAt: OLD.toISOString() }) }]] },
     ]
   }
 
   const count = async (table: string): Promise<number> => (await (harness().db as Db).select().from(harness().tables[table]!)).length
 
-  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals"] as const)("a hold stops the %s prune until it is released", async (name) => {
+  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals", "apiKeys", "webhookDeliveries"] as const)("a hold stops the %s prune until it is released", async (name) => {
     const { db, tables, holds: store, prunes } = harness()
     const found = cases().find((entry) => entry.name === name)!
     await harness().reset()
@@ -104,6 +119,41 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     await holds.release({ tenantId: "t2", id: other.id, reason: "closed", actorId: "u1" })
     if (!found.tied) expect(await prunes[name]()).toBe(1)
     expect(await count(found.table)).toBe(0)
+  })
+
+  it("a hold keeps a tenant's webhook endpoints and deliveries from every delete", async () => {
+    const { db, tables, holds: store, webhooks, persistence } = harness()
+    await harness().reset()
+    await (db as Db).insert(tables.webhookEndpoints!).values(endpoint)
+    await (db as Db).insert(tables.webhookDeliveries!).values(delivery("whd_1", "c1", "pending"))
+    const hold = newLegalHold({ tenantId: "t1", target: { kind: "tenant" }, reason: "case 1", actorId: "u1" }, 0, { id: "hold-webhooks", at: new Date() })
+    await store.place(hold)
+
+    await expect(webhooks.assertDeletable("t1")).rejects.toThrow(LegalHoldError)
+    await expect(webhooks.deleteEndpoint("t1", "whe_1")).rejects.toThrow(LegalHoldError)
+    await expect(webhooks.deleteDeliveries("t1", "whe_1")).rejects.toThrow(LegalHoldError)
+    await expect(persistence.executeSemanticAtomicBatch([deleteCommand({ entity: WEBHOOK_ENDPOINT_ENTITY, id: "whe_1", condition: Predicate.eq("tenantId", "t1") })])).rejects.toThrow()
+    expect([await count("webhookEndpoints"), await count("webhookDeliveries")]).toEqual([1, 1])
+
+    await store.release({ tenantId: "t1", id: hold.id, ...releaseFields({ tenantId: "t1", id: hold.id, reason: "closed", actorId: "u1" }, new Date()) })
+    await expect(webhooks.deleteEndpoint("t1", "whe_1")).resolves.toBe(true)
+    expect([await count("webhookEndpoints"), await count("webhookDeliveries")]).toEqual([0, 0])
+  })
+
+  it("erasure redacts deliveries that name the subject, skips pending ones and removes them from account and key actors", async () => {
+    const { db, tables, scrubber, webhooks } = harness()
+    await harness().reset()
+    for (const row of [delivery("whd_1", "c1", "pending"), delivery("whd_2", "c1", "succeeded"), delivery("whd_3", "c2", "pending")]) await (db as Db).insert(tables.webhookDeliveries!).values(row)
+    await (db as Db).insert(tables.serviceAccounts!).values({ id: "sa1", scopeId: scopeId("t1"), name: "robot", status: "active", owner: "c1", attributes: {}, createdBy: "c1", createdAt: OLD, updatedAt: OLD, revision: 1 })
+
+    expect(await scrubber.scrub({ tenantId: "t2", resources: [], terms: ["c1"] })).toEqual({})
+    expect(await scrubber.scrub({ tenantId: "t1", resources: [], terms: ["c1"] })).toEqual({ webhookDeliveries: 2, serviceAccounts: 2 })
+    expect(await webhooks.getDelivery("t1", "whd_1")).toMatchObject({ status: "skipped", generation: 2 })
+    expect(await webhooks.getDelivery("t1", "whd_2")).toMatchObject({ status: "succeeded" })
+    expect(await webhooks.getDelivery("t1", "whd_3")).toMatchObject({ status: "pending", generation: 1 })
+    const rows = [...await (db as Db).select().from(tables.webhookDeliveries!), ...await (db as Db).select().from(tables.serviceAccounts!)]
+    expect(JSON.stringify(rows.filter((row) => (row as { id: string }).id !== "whd_3"))).not.toContain("c1")
+    expect(await scrubber.scrub({ tenantId: "t1", resources: [], terms: ["c1"] })).toEqual({})
   })
 
   it("erasure closes an open proposal of the subject and removes its input and reasons, so it is never applied", async () => {

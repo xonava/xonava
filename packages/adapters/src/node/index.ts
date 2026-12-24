@@ -98,4 +98,5 @@ export function installShutdownSignals(shutdown: ShutdownCoordinator, options: S
   return () => { for (const signal of signals) target.off(signal, onSignal) }
 }
 
+export * from "./webhookTransport"
 export * from "./workerThreads"

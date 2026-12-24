@@ -285,12 +285,16 @@ export const MAX_PREDICATE_EVALUATION_DEPTH = 256
 const COMPILED_SCOPE_LOOKUP_DEPTH = 4
 
 function evaluateTruth(record: Readonly<Record<string, unknown>>, predicate: PredicateNode, depth: number): Truth {
-  if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
-  // A verified bundle's action scope sits a few levels below the recheck's wrapper groups; only there is it looked up.
+  // A verified bundle's action scope sits a few levels below the recheck's `and` wrappers; only there is it looked up.
   if (depth < COMPILED_SCOPE_LOOKUP_DEPTH && predicate.kind !== "condition") {
     const compiled = compiledScopes.get(predicate)?.(depth)
     if (compiled !== undefined) return compiled(record)
   }
+  return interpretTruth(record, predicate, depth)
+}
+
+function interpretTruth(record: Readonly<Record<string, unknown>>, predicate: PredicateNode, depth: number): Truth {
+  if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
   switch (predicate.kind) {
     case "literal":
       return predicate.value === true
@@ -309,7 +313,8 @@ function evaluateTruth(record: Readonly<Record<string, unknown>>, predicate: Pre
       let truth: Truth = false
       const filters = predicate.filters
       for (let index = 0; index < filters.length; index++) {
-        truth = or(truth, evaluateTruth(record, filters[index]!, depth + 1))
+        // No wrapper is an `or`, so a wide one costs no lookup per branch.
+        truth = or(truth, interpretTruth(record, filters[index]!, depth + 1))
         if (truth === true) return assertSkippedDepth(filters, index + 1, depth + 1, true)
       }
       return truth
@@ -323,8 +328,8 @@ function evaluateTruth(record: Readonly<Record<string, unknown>>, predicate: Pre
 
 /**
  * The depth limit is a property of the predicate, not of the record: when
- * `and`/`or` short-circuit, the siblings they skip are still depth-checked
- * (iteratively), so a too-deep tree is rejected for every record.
+ * `and`/`or` short-circuit, the siblings they skip are still depth-checked,
+ * so a too-deep tree is rejected for every record.
  */
 function assertSkippedDepth(filters: readonly PredicateNode[], from: number, depth: number, result: boolean): boolean {
   for (let index = from; index < filters.length; index++) assertEvaluationDepth(filters[index]!, depth)
@@ -335,27 +340,40 @@ function assertSkippedDepth(filters: readonly PredicateNode[], from: number, dep
 const frozenHeights = new WeakMap<object, number>()
 
 function assertEvaluationDepth(predicate: PredicateNode, startDepth: number): void {
-  const tooDeep = () => new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
-  const known = frozenHeights.get(predicate)
+  // Only a frozen tree is remembered, so a mutable one pays for no lookup.
+  const known = Object.isFrozen(predicate) ? frozenHeights.get(predicate) : undefined
   if (known !== undefined) {
     if (startDepth + known > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
     return
   }
-  const stack: Array<readonly [PredicateNode, number]> = [[predicate, startDepth]]
-  let height = 0
-  let allFrozen = true
-  while (stack.length > 0) {
-    const [node, depth] = stack.pop()!
-    if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
-    height = Math.max(height, depth - startDepth)
-    if (!Object.isFrozen(node)) allFrozen = false
-    if (node.kind === "not") stack.push([node.filter, depth + 1])
-    else if ((node.kind === "and" || node.kind === "or") && Array.isArray(node.filters)) {
-      if (!Object.isFrozen(node.filters)) allFrozen = false
-      for (const child of node.filters) stack.push([child, depth + 1])
-    }
+  const height = frozenHeight(predicate, startDepth)
+  if (height > 0) frozenHeights.set(predicate, height)
+}
+
+const tooDeep = (): ValidationError => new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+
+/** The height of a wholly frozen tree, or -1 when any node can still change. Refuses past the limit, which also bounds the recursion. */
+function frozenHeight(node: PredicateNode, depth: number): number {
+  if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
+  if (node.kind === "not") {
+    const below = frozenHeight(node.filter, depth + 1)
+    return below >= 0 && Object.isFrozen(node) ? below + 1 : -1
   }
-  if (allFrozen) frozenHeights.set(predicate, height)
+  if ((node.kind !== "and" && node.kind !== "or") || !Array.isArray(node.filters)) return Object.isFrozen(node) ? 0 : -1
+  const filters: readonly PredicateNode[] = node.filters
+  let height = 0
+  let frozen = Object.isFrozen(node) && Object.isFrozen(filters)
+  for (let index = 0; index < filters.length; index++) {
+    const child = filters[index]!
+    if (!frozen && child.kind === "condition") {
+      if (depth === MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
+      continue
+    }
+    const below = frozenHeight(child, depth + 1)
+    if (below < 0) frozen = false
+    else if (below >= height) height = below + 1
+  }
+  return frozen ? height : -1
 }
 
 /** Evaluates a predicate in three-valued logic; `null` is UNKNOWN. */

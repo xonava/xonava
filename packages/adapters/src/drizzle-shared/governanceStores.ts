@@ -90,6 +90,9 @@ export interface GovernanceScrubTables {
   readonly temporalSnapshots?: object
   readonly approvals?: object
   readonly approvalDecisions?: object
+  readonly webhookDeliveries?: object
+  readonly serviceAccounts?: object
+  readonly apiKeys?: object
 }
 
 /** Ids per statement, so one statement stays below D1's 100 bound values. */
@@ -135,6 +138,23 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       const holding = [t.payload!, t.resultPayload, t.metadata].filter((column): column is AnyColumn => column !== undefined)
       const set: Row = { payload: emptied(t.payload!), ...(t.resultPayload ? { resultPayload: null } : {}), ...(t.metadata ? { metadata: null } : {}) }
       count("jobs", dialect.affectedRows(await session.update(tables.jobs).set(set).where(and(eq(t.tenantId!, request.tenantId), or(...holding.flatMap((column) => contains(column, terms)))))))
+    }
+    if (tables.webhookDeliveries !== undefined && terms.length > 0) {
+      const t = tables.webhookDeliveries as Table
+      // A new generation as well as `skipped`: a job that already read the row can then record nothing over this.
+      count("webhookDeliveries", dialect.affectedRows(await session.update(tables.webhookDeliveries).set({
+        body: AUDIT_ERASED_TEXT,
+        status: sql`CASE WHEN ${t.status!} = 'pending' THEN 'skipped' ELSE ${t.status!} END`,
+        generation: sql`${t.generation!} + 1`,
+      }).where(and(eq(t.tenantId!, request.tenantId), sql`${t.body!} <> ${AUDIT_ERASED_TEXT}`, or(...contains(t.body!, terms))))))
+    }
+    for (const [name, table, columns] of [["serviceAccounts", tables.serviceAccounts, ["owner", "createdBy"]], ["apiKeys", tables.apiKeys, ["createdBy", "revokedBy"]]] as const) {
+      if (table === undefined || terms.length === 0) continue
+      const t = table as Table
+      const scopes = encodeExecutionScopeId({ kind: "tenant", tenantId: request.tenantId })
+      for (const column of columns) {
+        count(name, dialect.affectedRows(await session.update(table).set({ [column]: AUDIT_ERASED_TEXT }).where(and(eq(t.scopeId!, scopes), inArray(t[column]!, [...terms])))))
+      }
     }
     if (tables.approvals !== undefined) await scrubApprovals(request.tenantId, resources, terms, count)
     if (tables.audit !== undefined) count("audit", await scrubAudit(request.tenantId, resources, terms))

@@ -25,7 +25,9 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
+| `@xonava/core/webhooks` | Outbound and inbound webhooks: Standard Webhooks signatures, the destination guard, delivery, management operations and the receiver |
 | `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
+| `@xonava/core/machine-identity` | Service accounts and API keys: `createMachineIdentity`, `createMachineIdentityStore`, scope catalog ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract |
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities; durable codec application (`withDurableCodecs`, `encodeDurableFields`, `decodeDurableFields`, `assertEncodedDurableFields`, `assertDurablePredicate`, `assertDurableSort`, `durableFieldBindings`, `hasDurableFields`); read-source selection (`selectReadSource`, `isReadSourceSelection`, `SourceLagPort`, `primaryReadSource`, `replicaReadSource`, `assertRepositoryReadConsistency`, `reportReadSourceSelection`); savepoints (`SavepointProvider`, `SavepointOptions`, `supportsSavepoints`, `declaresSavepoints`, `savepointRollbackFailure`, `isSavepointRollbackFailure`) |
@@ -45,7 +47,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose |
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
-| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs) |
+| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |
 | `@xonava/adapters/hono` | Hono 4 and 5 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |

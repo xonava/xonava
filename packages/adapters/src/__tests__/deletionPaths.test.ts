@@ -47,6 +47,7 @@ const PATHS: Readonly<Record<string, readonly [number, string]>> = {
   "drizzle-d1/drizzleTemporalHistoryStore.ts": [1, "guarded"],
   "drizzle-d1/drizzleWorkflowStore.ts": [3, "guarded"],
   "drizzle-shared/auditChainStore.ts": [1, "guarded"],
+  "drizzle-shared/webhookStore.ts": [4, "guarded: every delete carries the tenant hold condition"],
   "drizzle-shared/governanceStores.ts": [1, "exempt: the erasure scrub, which createSubjectErasure runs inside LegalHoldStore.shield after checking every row it names"],
   "drizzle-shared/outboxTableRetention.ts": [1, "guarded"],
 }
@@ -70,7 +71,7 @@ describe("every delete path is accounted for by legal holds", () => {
   })
 
   it("guards the approval prune, which deletes through the repositories", () => {
-    expect(readFileSync(`${SRC}drizzle-shared/holdGuard.ts`, "utf8")).toContain("entity.namespace !== APPROVAL_NAMESPACE")
+    expect(readFileSync(`${SRC}drizzle-shared/holdGuard.ts`, "utf8")).toContain("entity.namespace === APPROVAL_NAMESPACE")
   })
 
   it("knows every retention prune the framework offers", () => {

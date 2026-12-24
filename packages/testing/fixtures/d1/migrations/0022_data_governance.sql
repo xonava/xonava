@@ -5,5 +5,5 @@ CREATE INDEX IF NOT EXISTS framework_governance_holds_scope_idx ON framework_gov
 CREATE TABLE IF NOT EXISTS framework_governance_requests (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL, requested_by TEXT NOT NULL, progress TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS framework_governance_requests_subject_idx ON framework_governance_requests (tenant_id, subject_type, subject_id);
 CREATE TABLE IF NOT EXISTS framework_governance_subject_keys (tenant_id TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, wrapped_by TEXT, wrapped TEXT, PRIMARY KEY (tenant_id, subject_type, subject_id));
--- Apply after 0018: the last statement records the migration in the schema version table.
+-- Apply after 0021: the last statement records the migration in the schema version table.
 INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0022_data_governance', CAST(unixepoch('subsec')*1000 AS INTEGER));

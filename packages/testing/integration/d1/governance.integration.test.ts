@@ -8,6 +8,9 @@ import {
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
 import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
+import { createDrizzleD1WebhookStore, registerMachineIdentityEntities } from "@xonava/adapters/drizzle-d1"
+import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
+import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
@@ -29,13 +32,18 @@ describe("D1 legal holds", () => {
     const inbox = new D1AtomicRecordBackend<string, never>({ database: d1, table: "framework_inbox_records", encodeKey: (key) => key })
     const registry = new DrizzleEntityRegistry()
     registerD1ApprovalEntities(registry as never, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions })
-    const persistence = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never })
+    registerMachineIdentityEntities(registry as never, tables as never)
+    for (const [entity, table] of [[WEBHOOK_DELIVERY_ENTITY, tables.webhookDeliveries], [WEBHOOK_ENDPOINT_ENTITY, tables.webhookEndpoints]] as const) (registry as { register(...args: unknown[]): unknown }).register(entity, table, getTableColumns(table))
+    const persistence = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never, mutationAssertionTable: tables.idempotencyAssertions })
     const holdStore = createDrizzleD1LegalHoldStore(db as never, tables.governanceHolds)
     harness = {
-      scrubber: createDrizzleD1GovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions }),
+      scrubber: createDrizzleD1GovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
       dialect: "d1", db, tables: tables as unknown as Tables, holds: createDrizzleD1LegalHoldStore(db as never, tables.governanceHolds),
-      reset: async () => { for (const table of [tables.approvalDecisions, tables.approvals, tables.jobs, tables.jobExecutions, tables.jobProgress, tables.idempotencyReceipts, tables.auditRecords, tables.outboxEvents, tables.workflowSignals, tables.workflows, tables.temporalRevisions, tables.temporalSnapshots, tables.sequences, tables.inboxRecords, tables.governanceHolds]) await db.delete(table) },
+      reset: async () => { for (const table of [tables.approvalDecisions, tables.approvals, tables.jobs, tables.jobExecutions, tables.jobProgress, tables.idempotencyReceipts, tables.auditRecords, tables.outboxEvents, tables.workflowSignals, tables.workflows, tables.temporalRevisions, tables.temporalSnapshots, tables.sequences, tables.inboxRecords, tables.governanceHolds, tables.webhookDeliveries, tables.webhookEndpoints, tables.serviceAccounts, tables.apiKeys, tables.machineIdentityClaims]) await db.delete(table) },
+      webhooks: createDrizzleD1WebhookStore(db as never, tables), persistence,
       prunes: {
+        apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
+        webhookDeliveries: async () => createDrizzleD1WebhookStore(db as never, tables).pruneDeliveries(new Date(Date.now() - DAY).toISOString(), 10),
         approvals: async () => (await approvalRetentionPrune(persistence, { olderThanMs: DAY, holds: holdStore }).run(10)).deleted,
         jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,
         jobProgress: async () => (await progress.prune()).deleted,

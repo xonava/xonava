@@ -24,6 +24,8 @@ Coverage:
 |---|---|
 | Governed entities (repository `delete`, `deleteWhere`, semantic batch, D1 atomic batch) | a hold covers the row |
 | Audit, outbox, idempotency, job, job progress, workflow, signal, temporal, sequence rows and approval proposals | their tenant has any active hold |
+| Webhook endpoints and deliveries (pruning, `deleteDeliveries`, `deleteEndpoint`) | their tenant has any active hold |
+| Service accounts and API keys (`pruneKeys` skips them) | their tenant has any active hold |
 | Inbox, outbox delivery and atomic records, and rows that name no tenant | any tenant has an active hold |
 
 `packages/adapters/src/__tests__/deletionPaths.test.ts` lists every delete statement of the adapters; a new one fails it until
@@ -39,6 +41,14 @@ actions, and every action is idempotent. The subject's key is destroyed last.
 
 `governance_subject_keys` holds one AES-256 key per subject, sealed by the tenant's field key, with the subject as additional
 data. Destruction clears the wrapped key and keeps the row, so no new key is made. Values read `ERASED` afterwards.
+
+## Webhooks and machine identity
+
+`assertDeletable` refuses an endpoint deletion with `LegalHoldError`, and every delete statement carries the hold condition.
+The scrub replaces the body of a delivery that names the subject with `[erased]` and raises its generation; a pending one
+becomes `skipped`, so it is never sent, and a replay of an erased delivery is refused. It also blanks `owner` and
+`createdBy` of service accounts and `createdBy` and `revokedBy` of API keys that name the subject. A send already in
+progress cannot be recalled.
 
 ## Audit erasure
 

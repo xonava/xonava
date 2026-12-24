@@ -222,6 +222,20 @@ function setup(data: Record<string, Row[]>, referenced?: ReadonlySet<string>) {
   return { ...store, ...governance(), persistence: () => store.provider }
 }
 
+describe("management with a restricted principal", () => {
+  const restricted = (operations: readonly string[]): typeof caller => {
+    const principal = { ...caller.identity.actor, kind: "service" as const, authentication: { ...caller.identity.actor.authentication!, method: "xonava-api-key", restriction: { keyId: "key-1", operations, actions: [] } } }
+    const identity = { actor: principal, subject: principal }
+    return { ...caller, identity, authority: { ...caller.authority, identity } } as typeof caller
+  }
+
+  it("refuses a key that was not granted the governance operation, whatever the application's authorizer says", async () => {
+    const t = governance()
+    await expect(t.management.requestErasure(restricted(["invoice.void"]), input)).rejects.toThrow("operation:xonava.governance.erase")
+    await expect(t.management.requestErasure(restricted(["xonava.governance.erase"]), input)).resolves.toMatchObject({ state: "requested" })
+  })
+})
+
 describe("erasure", () => {
   it("applies each declared action, scrubs before and after, retires caches, destroys the key and audits counts only", async () => {
     const t = setup({ orders: [order("o1"), order("o2", "c2")], carts: [cart("k1"), cart("k2")] }, new Set(["k2"]))

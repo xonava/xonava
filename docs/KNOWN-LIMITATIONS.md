@@ -391,6 +391,16 @@ None at present.
 - **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
 - **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
+## Webhooks
+
+- **Workers cannot resolve or pin a destination.** The `fetch` transport refuses IP literals and local names, but a public
+  name that resolves to an internal address is not detected. The Node transport has no such gap.
+- **At least once.** A crash between sending and recording repeats the request with the same `webhook-id`.
+- A replay or test send whose enqueue is lost after the commit stays `pending` until [replayed](spec/webhooks.md#management).
+- On D1, `endpoints.delete` removes the delivery rows after its batch.
+- Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
+- No event ordering: retries let a later event arrive first.
+
 ## Jobs and schedules
 
 - Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).
@@ -500,6 +510,14 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
 
+## Machine identity (0.11)
+
+- Key scopes are enforced where the framework authorizes: operations, framework CRUD and custom handlers, planned includes. Code that reads a repository directly, or runs without a request context, is the host's to check.
+- Replayed inbox events do not re-check the key that caused them; jobs and workflows do.
+- Work queued by a key stops when the key expires, including at the end of a rotation overlap.
+- There is no verification cache; every authentication reads the key and its account. Rate limiting failed attempts is the host's.
+- Changing the pepper invalidates every key; there is no pepper versioning.
+
 ## HTTP adapters
 
 - **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it before the caller is admitted, and this cannot be detected; it is bounded by the route's limit. The one way around that bound is `new Request(request)` (or passing the request to `fetch`) inside such a step when no `Content-Length` is declared: the platform copies the original body, past any replacement on the object. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.
@@ -592,11 +610,14 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - Framework payloads are found by the resource they name or by holding a row id or the subject id as a JSON string. A payload
   that holds only a name or an email, or sealed (encrypted) input, is not found. Workflow variables, inbox and delivery
   records, tag generations, files in the object store and caches beyond your `invalidate` hook are not scrubbed.
+- A webhook delivery being sent while it is erased still arrives. Endpoint URLs and descriptions, and service account
+  names and attributes, are not scrubbed. On D1 a hold placed during an endpoint deletion can leave the deliveries in place
+  after the endpoint is gone.
 - A subject is named by a column of the row; a subject reached through a relation is not supported.
 - Rows that only a soft delete removed are seen and hard-deleted. A row changed only by history (already deleted by the
   application) is not found.
 - Any active hold of a tenant pauses every framework-table prune of that tenant (audit, outbox, idempotency, jobs, workflows,
-  temporal history, sequences, approvals); rows with no tenant (inbox, delivery and atomic records) are kept while any tenant
+  temporal history, sequences, approvals, webhook endpoints and deliveries, API keys); rows with no tenant (inbox, delivery and atomic records) are kept while any tenant
   has a hold.
 - D1 has no interactive transaction: a hold placed while an erasure step is anonymizing or scrubbing does not wait for that
   step. Deletes are guarded in the statement on all three databases.

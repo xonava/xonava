@@ -3,6 +3,7 @@ import {
   encodeExecutionScopeId,
   executionScopesEqual,
   freezeVerifiedRequestContext,
+  assertIssuedApiKeyIdentity,
   isAuthorityNarrowing,
   type AuthorityOrigin,
   type DelegationRevocationVerifier,
@@ -92,6 +93,7 @@ function resolveIdentity(input: NormalizeFrameworkRequestInput): ExecutionIdenti
     return Object.freeze({ actor, subject: actor })
   }
   if (!input.session) throw missingSessionError(input.route)
+  assertIssuedApiKeyIdentity(input.session.identity)
   return input.session.identity
 }
 

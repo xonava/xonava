@@ -6,6 +6,7 @@ import { internalRepositoryForDescriptor } from "../../repository/dynamicReposit
 import { structuralScopeFor, type EntityRateLimitSetting } from "@xonava/core/entity"
 import {
   assertFrameworkAuthorization,
+  assertIdentityAllowsAction,
   ConfigurationError,
   assertVerifiedAbacBundle,
   createAbacAuthorizer,
@@ -187,6 +188,7 @@ export function authorizeFrameworkModule(args: {
   bundle?: import("../../server").AbacBundle | null
   evaluateAbacAction?: boolean
 }): { ownerBypass: boolean } {
+  assertIdentityAllowsAction(args.context.identity, args.moduleKey, args.action)
   const customFacts = args.deps.resolveModuleAuthorizationFacts?.({
     moduleKey: args.moduleKey,
     context: args.context,

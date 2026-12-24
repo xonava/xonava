@@ -283,7 +283,7 @@ Newest version first. Each note names what fails after the upgrade and the steps
 
 ### Upgrading to 0.11.0: from 0.10.x
 
-Apply two migrations on your database before deploying; the schema version check lists them. The first adds the nullable
+Apply five migrations on your database before deploying; the schema version check lists them. The first adds the nullable
 `audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
 `NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
 
@@ -292,19 +292,6 @@ Apply two migrations on your database before deploying; the schema version check
 | PostgreSQL | `0017_audit_reason.sql`   | Safe to re-run                       |
 | MySQL      | `0019_audit_reason.sql`   | Apply exactly once, after `0018`     |
 | D1         | `0018_audit_reason.sql`   | Apply exactly once, after `0017`     |
-
-Then the [data governance](data-governance.md) migration, which is **required**: every framework delete and prune reads the
-legal-holds table, so without it they fail and delete nothing.
-
-| Database   | Migration                    | Notes                         |
-|------------|------------------------------|-------------------------------|
-| PostgreSQL | `0021_data_governance.sql`   | Safe to re-run                |
-| MySQL      | `0023_data_governance.sql`   | Safe to re-run                |
-| D1         | `0022_data_governance.sql`   | Safe to re-run                |
-
-If you create only some framework tables with the `*SchemaSql` helpers in a custom schema (temporal history, sequences),
-create the holds table there too. On MySQL, a delete refused by a foreign key is now a `BusinessRuleError`, not a
-`PersistenceError`.
 
 The second creates the two tables of [approvals](approvals.md), which stay empty unless you use the approval service:
 
@@ -315,6 +302,21 @@ The second creates the two tables of [approvals](approvals.md), which stay empty
 | D1         | `0019_approvals.sql`  | Safe to re-run, after `0018`     |
 
 Approvals are opt-in: nothing changes for an operation or entity that does not declare `approval`.
+
+The third creates the tables of [machine identity](machine-identity.md), which stay empty unless you use it:
+`0019_machine_identity.sql` (PostgreSQL),
+`0021_machine_identity.sql` (MySQL, after `0020`) and `0020_machine_identity.sql` (D1, after `0019`).
+
+The fourth creates the two tables of [webhooks](webhooks.md), which also stay empty unless you use them:
+`0020_webhooks.sql` (PostgreSQL), `0022_webhooks.sql` (MySQL, after `0021`) and `0021_webhooks.sql` (D1, after `0020`).
+
+Both of these are safe to re-run. Apply all five migrations whether or not you use the features: the schema version check lists them.
+
+The fifth, [data governance](data-governance.md), is safe to re-run and **required** even if you declare nothing: every
+framework delete and prune reads the legal-holds table. `0021_data_governance.sql` (PostgreSQL, after `0020`),
+`0023_data_governance.sql` (MySQL, after `0022`) and `0022_data_governance.sql` (D1, after `0021`). If you create only some
+framework tables with the `*SchemaSql` helpers in a custom schema, create the holds tables there too. On MySQL, a delete
+refused by a foreign key is now a `BusinessRuleError`, not a `PersistenceError`.
 
 ### Upgrading to 0.10.2: from 0.10.1
 

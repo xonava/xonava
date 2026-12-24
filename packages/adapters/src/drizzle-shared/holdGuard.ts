@@ -3,6 +3,8 @@
  * deletes. See docs/spec/data-governance.md for how each database orders a hold against a delete already running.
  */
 import { APPROVAL_NAMESPACE } from "@xonava/core/approval"
+import { API_KEY_ENTITY, SERVICE_ACCOUNT_ENTITY } from "@xonava/core/machine-identity"
+import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { governanceEntityKey, LegalHoldError, type EntityGovernance } from "@xonava/core/governance"
@@ -92,10 +94,15 @@ export function governedDelete(args: {
     return found
   }
   if (entity.governance === undefined) {
-    // Approval proposals are framework rows: any hold of their tenant keeps them.
-    if (entity.namespace !== APPROVAL_NAMESPACE || entity.tenantField === undefined) return undefined
-    const tenant = column(entity.tenantField)
-    return Object.freeze({ allowed: tenantNotHeld(tables, tenant), held: sql`NOT ${tenantNotHeld(tables, tenant, false)}`, refusal: () => new LegalHoldError(name) })
+    // Framework rows: any hold of their tenant keeps them.
+    const tenantField = entity.namespace === APPROVAL_NAMESPACE ? entity.tenantField : WEBHOOK_ENTITIES.has(name) ? "tenantId" : undefined
+    if (tenantField !== undefined) {
+      const tenant = column(tenantField)
+      return Object.freeze({ allowed: tenantNotHeld(tables, tenant), held: sql`NOT ${tenantNotHeld(tables, tenant, false)}`, refusal: () => new LegalHoldError(name) })
+    }
+    if (!SCOPED_ENTITIES.has(name)) return undefined
+    const scope = column("scopeId")
+    return Object.freeze({ allowed: scopeColumnNotHeld(tables, scope), held: sql`NOT ${scopeColumnNotHeld(tables, scope, false)}`, refusal: () => new LegalHoldError(name) })
   }
   const key = args.asText(column(entity.primaryKey ?? "id"))
   const subject = entity.governance.subject
@@ -106,6 +113,16 @@ export function governedDelete(args: {
   const covered = sql`(h.kind = 'tenant' OR (h.kind = 'entity' AND h.target_type = ${sql.raw(literal(name))}) OR (h.kind = 'resource' AND h.target_type = ${sql.raw(literal(name))} AND h.target_id = ${key})${bySubject})`
   const exists = sql`EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL${tenant} AND ${covered}${share})`
   return Object.freeze({ allowed: sql`(${gate}NOT ${exists})`, held: sql`${exists}`, refusal: () => new LegalHoldError(name) })
+}
+
+const WEBHOOK_ENTITIES: ReadonlySet<string> = new Set([WEBHOOK_ENDPOINT_ENTITY.name, WEBHOOK_DELIVERY_ENTITY.name])
+/** Machine identity rows name their tenant in an execution scope id. */
+const SCOPED_ENTITIES: ReadonlySet<string> = new Set([SERVICE_ACCOUNT_ENTITY.name, API_KEY_ENTITY.name])
+
+function scopeColumnNotHeld(tables: HoldTables, scope: AnyColumn, lock = true): SQL<unknown> {
+  const share = lock && tables.gate !== undefined ? sql.raw(" FOR SHARE") : sql``
+  const gate = lock ? sql.raw(gatePrefix(tables)) : sql``
+  return sql`(${gate}NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL AND (h.scope_id = ${scope} OR ${scope} NOT LIKE ${sql.raw(`'${TENANT_SCOPE_PREFIX}%'`)})${share}))`
 }
 
 /** The guard of a drizzle statement over a table with an optional tenant column. */

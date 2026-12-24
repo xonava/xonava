@@ -78,8 +78,9 @@ A request made through `management.requestExport` or `requestErasure` only recor
   again after releasing the hold or fixing the cause. Its progress holds counts only.
 
 `createDrizzlePgGovernanceScrubber(db, tables, { auditKeyring })` removes the subject's values from audit records (the chain
-still verifies), outbox, idempotency and job payloads, temporal history and approval proposals. An open proposal of the
-subject is closed as rejected, so it can never be applied.
+still verifies), outbox, idempotency and job payloads, temporal history, approval proposals, webhook delivery bodies and the actor columns of service accounts and API keys. An
+open proposal of the subject is closed as rejected, so it can never be applied; a pending delivery that names the subject is
+skipped, so it is never sent. Pass the tables you use in `tables`; one you leave out is not scrubbed.
 
 ## Holds
 
