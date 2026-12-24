@@ -5,7 +5,7 @@ function setup(options: { failReads?: boolean; generations?: boolean } = {}) {
   const entries = new Map<string, unknown>()
   const generations = new Map<string, number>()
   const results: string[] = []
-  const adapter: CacheAdapter = {
+  const plain: CacheAdapter = {
     get: async <T>(key: string) => { if (options.failReads) throw new Error("down"); return entries.get(key) as T | undefined },
     set: async (key, value) => { entries.set(key, value) },
     delete: async (key) => entries.delete(key),
@@ -14,7 +14,11 @@ function setup(options: { failReads?: boolean; generations?: boolean } = {}) {
     addToTag: async () => undefined,
     getTagKeys: async () => [],
     deleteTag: async () => undefined,
-    ...(options.generations ? { getTagGeneration: async (tag: string) => String(generations.get(tag) ?? 0), advanceTagGeneration: async (tag: string) => { generations.set(tag, (generations.get(tag) ?? 0) + 1) } } : {}),
+  }
+  const adapter: CacheAdapter = !options.generations ? plain : {
+    ...plain,
+    getTagGeneration: async (tag) => String(generations.get(tag) ?? 0),
+    advanceTagGeneration: async (tag) => { generations.set(tag, (generations.get(tag) ?? 0) + 1); return String(generations.get(tag)) },
   }
   const metrics = { record: (metric: { name: string }, _value: number, labels: Record<string, string>) => { if (metric.name === "xonava.cache.lookups") results.push(labels["xonava.cache.result"]!) } }
   return { results, generations, cache: new CacheService({ adapter, metrics }) }
