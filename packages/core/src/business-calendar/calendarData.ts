@@ -36,7 +36,7 @@ const LOCAL_TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 const CLOSED: readonly CompiledHours[] = Object.freeze([])
 
 function refuse(calendarKey: string, problem: string, fix: string): ConfigurationError {
-  return new ConfigurationError(`Business calendar ${JSON.stringify(calendarKey)} is invalid: ${problem}. Fix: ${fix}.`)
+  return new ConfigurationError(`Business calendar ${JSON.stringify(calendarKey)} is invalid: ${problem}. Fix: correct the calendar data: ${fix}.`)
 }
 
 function requireRecord(value: unknown, calendarKey: string, label: string, keys?: readonly string[]): Readonly<Record<string, unknown>> {
