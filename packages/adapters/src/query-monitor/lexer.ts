@@ -124,6 +124,9 @@ export function lexSql(sql: string, rules: SqlLexRules): SqlLex {
     if (space !== undefined) { gap = true; i += space.length; continue }
     const skip = commentEnd(sql, i, dialect)
     if (skip !== undefined) { comment = true; gap = true; i = skip; continue }
+    // The framework's own `LIKE $1 ESCAPE '\'` on PostgreSQL. Only here is a lone backslash read as the whole literal: under the old
+    // backslash mode this statement is a syntax error, so no server that runs it reads it another way.
+    if (dialect === "postgres" && sql.startsWith("'\\'", i) && sql[i + 3] !== "'" && tokens[tokens.length - 1]?.text.toUpperCase() === "ESCAPE") { push("string", i + 3); continue }
     if (ch === "'") { push("string", quotedEnd(sql, i, "'", false, dialect !== "sqlite")); continue }
     if (ch === "\"") {
       if (dialect === "mysql") push("string", quotedEnd(sql, i, "\"", false, true))

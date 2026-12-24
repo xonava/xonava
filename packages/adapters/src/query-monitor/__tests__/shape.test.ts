@@ -94,3 +94,14 @@ describe("unplannableReason", () => {
     expect(unplannableReason(sql, "postgres")).toBeTypeOf("string")
   })
 })
+
+describe("the backslash escape character the framework writes on PostgreSQL", () => {
+  it("is read after ESCAPE, and nowhere else", () => {
+    const shaped = normaliseSql("select a from t where b like $1 escape '\\' and c = 'zqv1'", "postgres")
+    expect(shaped.shape).toBe("select a from t where b like ? escape ? and c = ?")
+    for (const sql of ["select a from t where b = '\\' and c = 'zqv1'", "select a from t where b like $1 escape '\\'' zqv1'", "select a from t where b like $1 escape 'x\\' and c = 'zqv1'"]) {
+      expect(normaliseSql(sql, "postgres").shape, sql).not.toContain("zqv1")
+    }
+    expect(normaliseSql("select a from t where b = '\\' and c = 1", "postgres").shape).toBe(UNPARSABLE_SHAPE)
+  })
+})
