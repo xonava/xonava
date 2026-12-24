@@ -1,4 +1,6 @@
 import { sql, type SQL } from "drizzle-orm"
+import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
+import { getTableConfig, type AnyMySqlTable } from "drizzle-orm/mysql-core"
 import type { WebhookStore } from "@xonava/core/webhooks"
 import { createSqlWebhookStore, type WebhookTables } from "../drizzle-shared/webhookStore"
 import { mySqlSessions } from "./mysqlSessions"
@@ -16,6 +18,7 @@ export function createDrizzleMySqlWebhookStore(database: MySqlDatabaseLike, tabl
   const store = createSqlWebhookStore({
     db,
     tables,
+    holds: mysqlHoldTables(getTableConfig(tables.webhookDeliveries as AnyMySqlTable).schema),
     // Only a duplicate key is ignored (unlike INSERT IGNORE, which also truncates over-long values).
     insertIgnore: (table, values) => db.insert(table).values(values).onDuplicateKeyUpdate({ set: { id: sql`id` } }),
     affected,

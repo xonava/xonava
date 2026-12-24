@@ -1,4 +1,5 @@
 import { sql, type AnyColumn } from "drizzle-orm"
+import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { AuditKeyring } from "@xonava/core/events"
 import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
@@ -13,7 +14,11 @@ export function d1AuditChainDialect(db: { batch: (queries: never) => Promise<unk
     affectedRows: getAffectedRows,
     isUniqueViolation: (error) => isChainConflict(error, "d1"),
     expired: (column: AnyColumn, olderThanMs) => sql`${column} < ${d1ColumnCutoff(column, olderThanMs, "D1 audit chain requires a text, integer or timestamp createdAt column")}`,
-    insertMarker: (tx, table, values) => (tx as { insert: (t: unknown) => { values: (v: unknown) => { onConflictDoNothing: () => unknown } } }).insert(table).values(values).onConflictDoNothing(),
+    insertMarker: (tx, table, values, where) => {
+      const insert = (tx as { insert: (t: unknown) => { values: (v: unknown) => { onConflictDoNothing: () => unknown }; select: (q: unknown) => { onConflictDoNothing: () => unknown } } }).insert(table)
+      return (where === undefined ? insert.values(values) : insert.select(sql`select ${values.scope}, ${values.throughSeq}, ${values.throughMac}, ${values.at}, ${values.kid}, ${values.mac} where ${where}`)).onConflictDoNothing()
+    },
+    holdTables: () => D1_HOLD_TABLES,
   }
 }
 

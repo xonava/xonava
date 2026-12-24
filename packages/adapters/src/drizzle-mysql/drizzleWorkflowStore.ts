@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
@@ -46,8 +47,9 @@ const PRUNE_DEADLOCK_RETRIES=5
 const COMMIT_SET="workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=UTC_TIMESTAMP(3)"
 export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildStore,WorkflowSignalRetentionPort,WorkflowInstanceRetentionPort,WorkflowAdminPort{
   readonly supportsChildWorkflows=true as const
+  private readonly database:string|undefined
   private readonly t:Readonly<Record<keyof typeof MYSQL_WORKFLOW_STORE_TABLES,string>>
-  constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlWorkflowStoreOptions={}){this.t=resolveMySqlTables(MYSQL_WORKFLOW_STORE_TABLES,options)}
+  constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlWorkflowStoreOptions={}){this.t=resolveMySqlTables(MYSQL_WORKFLOW_STORE_TABLES,options);this.database=options.database}
   async start(input:StartWorkflowInput){assertStartableWorkflowId(input.id);assertWorkflowDurableValue(input.variables);const authority=encodeStartAuthority(input);await this.pool.query(`INSERT INTO ${this.t.workflows}(id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack${authority===null?"":",authority"}) VALUES(?,?,?,?,'pending',?,?,JSON_ARRAY()${authority===null?"":",?"})`,[input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority===null?[]:[authority])]);return (await this.get(input.id))!}
   /** Ascending instance id inside the optional status, type and exact execution scope filters; see WorkflowAdminPort. */
   async list(args:ListWorkflowsArgs):Promise<WorkflowPage>{const page=validateWorkflowList(args);const where:string[]=[];const values:unknown[]=[];if(page.status!==undefined){where.push("status=?");values.push(page.status)}if(page.workflowType!==undefined){where.push("workflow_type=?");values.push(page.workflowType)}if(page.workflowVersion!==undefined){where.push("workflow_version=?");values.push(page.workflowVersion)}if(page.scope!==undefined){where.push(`JSON_UNQUOTE(JSON_EXTRACT(execution_scope,'$.kind'))=? AND JSON_UNQUOTE(JSON_EXTRACT(execution_scope,'$.${page.scope.field}'))=?`);values.push(page.scope.kind,page.scope.value)}if(page.cursor!==undefined){where.push("id>?");values.push(page.cursor)}values.push(page.limit+1);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.workflows}${where.length?` WHERE ${where.join(" AND ")}`:""} ORDER BY id LIMIT ?`,values);const {items,nextCursor}=pageFromRows(rows.map(decode),page.limit,(instance)=>instance.id);return {instances:items,nextCursor}}
@@ -156,14 +158,15 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   private signalSelection(){
     const unreferenced=(alias:string)=>` AND NOT EXISTS (SELECT 1 FROM ${this.t.workflows} w WHERE w.id=${alias}.instance_id AND w.resume_signal_id=${alias}.id)`
     const selected=(alias:string,column:string,extra:(alias:string)=>string)=>`${alias}.${column}<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3))${extra(alias)}`
-    return {unreferenced,selected}
+    const unheld=(alias:string,lock:boolean)=>notHeld(mysqlHoldTables(this.database),{tenant:`(SELECT JSON_UNQUOTE(JSON_EXTRACT(hw.execution_scope,'$.tenantId')) FROM ${this.t.workflows} hw WHERE hw.id=${alias}.instance_id)`},lock)
+    return {unreferenced,selected,unheld}
   }
   /** Dry run: how many receipts `prune` would select now (closed, plus consumed and unreferenced), at most `cap`; reads only, takes no lock. */
   async countPrunable(request:WorkflowSignalPruneRequest&PruneCountRequest):Promise<PruneCount>{
     const {olderThanMs}=validateWorkflowSignalPrune(request)
-    const {unreferenced,selected}=this.signalSelection()
+    const {unreferenced,selected,unheld}=this.signalSelection()
     const cap=Math.trunc(request.cap)
-    const [rows]=await this.pool.query<Row[]>(`SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","closed_at",()=>"")} LIMIT ${cap}) a)+(SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","consumed_at",unreferenced)} LIMIT ${cap}) b) n`,[olderThanMs,olderThanMs])
+    const [rows]=await this.pool.query<Row[]>(`SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","closed_at",()=>"")} AND ${unheld("q",false)} LIMIT ${cap}) a)+(SELECT COUNT(*) FROM (SELECT 1 FROM ${this.t.workflowSignals} q WHERE ${selected("q","consumed_at",unreferenced)} AND ${unheld("q",false)} LIMIT ${cap}) b) n`,[olderThanMs,olderThanMs])
     return pruneCountOf(Number(rows[0]?.n),request.cap)
   }
   /**
@@ -174,17 +177,17 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   async prune(request:WorkflowSignalPruneRequest):Promise<WorkflowSignalPruneResult>{
     const {olderThanMs,limit}=validateWorkflowSignalPrune(request)
     const signals=this.t.workflowSignals
-    const {unreferenced,selected}=this.signalSelection()
-    const statement=(column:string,extra:(alias:string)=>string)=>`DELETE s FROM ${signals} s JOIN (SELECT seq FROM (SELECT q.seq FROM ${signals} q WHERE ${selected("q",column,extra)} ORDER BY q.${column},q.seq LIMIT ?) picked) chosen ON chosen.seq=s.seq WHERE ${selected("s",column,extra)}`
+    const {unreferenced,selected,unheld}=this.signalSelection()
+    const statement=(column:string,extra:(alias:string)=>string)=>`DELETE s FROM ${signals} s JOIN (SELECT seq FROM (SELECT q.seq FROM ${signals} q WHERE ${selected("q",column,extra)} AND ${unheld("q",true)} ORDER BY q.${column},q.seq LIMIT ?) picked) chosen ON chosen.seq=s.seq WHERE ${selected("s",column,extra)} AND ${unheld("s",true)}`
     const run=async(sql:string,batch:number)=>{const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(sql,[olderThanMs,batch,olderThanMs]),PRUNE_DEADLOCK_RETRIES);return result.affectedRows}
     const closed=await run(statement("closed_at",()=>""),limit)
     const consumed=closed>=limit?0:await run(statement("consumed_at",unreferenced),limit-closed)
     return {deleted:closed+consumed}
   }
   /** What makes an instance prunable (`?` is the window): finished, old, no child left, and a parent that is finished or gone. The prune and its dry-run count both use it. */
-  private instanceCondition():string{
+  private instanceCondition(lock=false):string{
     const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
-    return `w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})))`
+    return `${notHeld(mysqlHoldTables(this.database),{tenant:`JSON_UNQUOTE(JSON_EXTRACT(w.execution_scope,'$.tenantId'))`},lock)} AND w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})))`
   }
   /**
    * Dry run: how many instances `pruneInstances` would select now, at most `cap`; reads only, takes no lock. A parent whose children are in the same selection is not
@@ -208,7 +211,7 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
       try{
         await connection.beginTransaction()
         // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE ${this.instanceCondition()} ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
+        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE ${this.instanceCondition(true)} ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
         const ids=rows.map(row=>String(row.id))
         let deleted=0
         if(ids.length>0){

@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, getTableColumns, gt, isNotNull, ne, isNull, lte, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
+import { scopeNotHeld, type HoldTables } from "./holdGuard"
 import { ConfigurationError } from "@xonava/core/domain"
 import { AUDIT_ACTIVATION_SCOPE, type AuditActivationStore, type AuditSeal, type AuditChainLink, type AuditChainPruneStore, type AuditChainReader, type AuditChainRow, type AuditChainWriter, type AuditPruneMarker } from "@xonava/core/events"
 
@@ -15,7 +16,9 @@ export interface DrizzleAuditChainDialect {
   /** `column` is older than `olderThanMs` by the database clock. */
   expired(column: AnyColumn, olderThanMs: number): SQL
   /** Inserts a marker row, ignoring one that is already there. */
-  insertMarker(db: AnyDb, table: Table, values: Record<string, unknown>): unknown
+  /** Inserts a marker unless it exists; with `where`, only when it holds (a chain prune a legal hold refused writes none). */
+  insertMarker(db: AnyDb, table: Table, values: Record<string, unknown>, where?: SQL): unknown
+  holdTables(table: Table): HoldTables
 }
 
 const AUDIT_COLUMNS = ["id", "createdAt", "tenantId", "action", "resourceType", "resourceId", "actorId", "actorType", "oldValue", "newValue", "metadata", "seal", "sealKid", "fieldDigests", "erased", "chainScope", "chainSeq", "chainPrev", "chainMac", "chainKid"] as const
@@ -131,9 +134,11 @@ export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOpti
       return rows.map((row) => ({ seq: Number(row.seq), mac: row.mac, expired: Number(row.expired) === 1 }))
     },
     async deleteThrough(scope, throughSeq, marker) {
+      // Any hold of the scope's tenant keeps the whole chain: a prune removes only a prefix, so it cannot skip one record.
+      const unheld = scopeNotHeld(dialect.holdTables(table), scope)
       const results = await dialect.atomic((tx) => [
-        tx.delete(table).where(and(eq(t.chainScope!, scope), isNotNull(t.chainSeq!), lte(t.chainSeq!, throughSeq))),
-        dialect.insertMarker(tx, markers, { scope: marker.scope, throughSeq: marker.throughSeq, throughMac: marker.throughMac, at: marker.at, kid: marker.kid, mac: marker.mac }),
+        tx.delete(table).where(and(eq(t.chainScope!, scope), isNotNull(t.chainSeq!), lte(t.chainSeq!, throughSeq), unheld)),
+        dialect.insertMarker(tx, markers, { scope: marker.scope, throughSeq: marker.throughSeq, throughMac: marker.throughMac, at: marker.at, kid: marker.kid, mac: marker.mac }, unheld),
       ])
       return dialect.affectedRows(results[0])
     },

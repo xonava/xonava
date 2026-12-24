@@ -1,3 +1,4 @@
+import { auditNotHeld, D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -41,7 +42,7 @@ export class DrizzleD1AuditRetention implements AuditRetentionPort {
   }
 
   private async deleteExpired(extra: SQL | undefined, olderThanMs: number, limit: number): Promise<number> {
-    const expired = sql`${this.createdAt} < ${d1ColumnCutoff(this.createdAt, olderThanMs, UNSUPPORTED_CREATED_AT)}`
+    const expired = sql`${this.createdAt} < ${d1ColumnCutoff(this.createdAt, olderThanMs, UNSUPPORTED_CREATED_AT)} AND ${auditNotHeld(this.table, D1_HOLD_TABLES)}`
     const result = await this.db.delete(this.table).where(sql`${this.id} IN (SELECT ${this.id} FROM ${this.table} WHERE ${expired}${extra === undefined ? sql`` : sql` AND ${extra}`} LIMIT ${limit}) AND ${expired}`)
     return getAffectedRows(result)
   }

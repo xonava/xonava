@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
 import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
@@ -15,14 +16,15 @@ export const MYSQL_TEMPORAL_STORE_TABLES = Object.freeze({ temporalHeads: "tempo
 export type MySqlTemporalTable = keyof typeof MYSQL_TEMPORAL_STORE_TABLES
 export type DrizzleMySqlTemporalHistoryStoreOptions = MySqlTableOptions<MySqlTemporalTable>
 export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T>, TemporalRetentionPort {
+  private readonly database: string | undefined
   private readonly t: Readonly<Record<MySqlTemporalTable, string>>
-  constructor(private readonly db: MySqlTemporalPool | MySqlTemporalConnection, options: DrizzleMySqlTemporalHistoryStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_TEMPORAL_STORE_TABLES, options) }
+  constructor(private readonly db: MySqlTemporalPool | MySqlTemporalConnection, options: DrizzleMySqlTemporalHistoryStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_TEMPORAL_STORE_TABLES, options); this.database = options.database }
   private async session<R>(work: (connection: MySqlTemporalConnection) => Promise<R>): Promise<R> { if ("getConnection" in this.db) { const connection = await this.db.getConnection(); try { await connection.beginTransaction!(); const result = await work(connection); await connection.commit!(); return result } catch (error) { await connection.rollback!(); throw error } finally { connection.release?.() } } return work(this.db) }
   /** The rows a prune selects (`?` window, `?` bound): per resource, revisions up to and snapshots below the newest snapshot older than the window. Shared with the dry-run count. */
   private pruneSelection() {
     const floors = `SELECT scope_hash, entity_type, entity_id, MAX(revision) AS revision FROM ${this.t.temporalSnapshots} WHERE occurred_at < TIMESTAMPADD(MICROSECOND, -? * 1000, UTC_TIMESTAMP(3)) GROUP BY scope_hash, entity_type, entity_id`
-    const doomed = (table: string, comparison: "<=" | "<") => `SELECT x.scope_hash, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_hash = f.scope_hash AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?`
-    const statement = (table: string, comparison: "<=" | "<") => `DELETE t FROM ${table} t JOIN (SELECT scope_hash, entity_type, entity_id, revision FROM (${doomed(table, comparison)}) picked) d ON t.scope_hash = d.scope_hash AND t.entity_type = d.entity_type AND t.entity_id = d.entity_id AND t.revision = d.revision`
+    const doomed = (table: string, comparison: "<=" | "<", lock = false) => `SELECT x.scope_hash, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_hash = f.scope_hash AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision WHERE ${notHeld(mysqlHoldTables(this.database), { scope: "x.scope_id" }, lock)} LIMIT ?`
+    const statement = (table: string, comparison: "<=" | "<") => `DELETE t FROM ${table} t JOIN (SELECT scope_hash, entity_type, entity_id, revision FROM (${doomed(table, comparison, true)}) picked) d ON t.scope_hash = d.scope_hash AND t.entity_type = d.entity_type AND t.entity_id = d.entity_id AND t.revision = d.revision`
     return { statement, doomed }
   }
   /** Dry run: how many history rows (revisions, then older snapshots) `prune` would select now, at most `cap`; reads only. */

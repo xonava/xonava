@@ -20,7 +20,8 @@ import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
 import type { EntityLifecyclePolicy } from "./lifecycle"
 import type { EntityReadConsistencyConfig } from "./readConsistencyPolicy"
-import type { FieldDataClassifications } from "../domain/dataClassification"
+import type { DataClassification, FieldDataClassifications } from "../domain/dataClassification"
+import { normalizeGovernance, type EntityGovernance } from "../governance/declaration"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
@@ -303,6 +304,8 @@ moduleKey: string
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle?: EntityLifecyclePolicy<TRow>
   dataClassification?: FieldDataClassifications<TRow>
+  /** Data subject, business retention and erasure actions. Optional; without it nothing changes. */
+  governance?: EntityGovernance
   durableCodecs?: DurableCodecRegistry
   persistenceSource?: string
   /**
@@ -487,6 +490,8 @@ export function defineEntity<
     ...(input.durableCodecs !== undefined && Object.keys(input.durableCodecs).length > 0 ? { durableCodecs: cloneAndFreezeDefinition(input.durableCodecs) } : {}),
     ...(input.entity.immutableFields !== undefined ? { immutableFields: [...input.entity.immutableFields] } : {}),
   }
+  const declaredGovernance = input.governance ?? input.entity.governance
+  if (declaredGovernance !== undefined) normalizedEntity.governance = normalizeGovernance(normalizedEntity, declaredGovernance, (input.dataClassification ?? {}) as Readonly<Record<string, DataClassification>>)
   const normalized: EntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> = {
     moduleKey: input.moduleKey,
     entity: normalizedEntity,

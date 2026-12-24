@@ -1,4 +1,6 @@
+import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql, type AnyColumn } from "drizzle-orm"
+import { pgHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import type { AuditKeyring } from "@xonava/core/events"
 import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
@@ -13,7 +15,11 @@ export function pgAuditChainDialect(db: { transaction: (fn: (tx: never) => Promi
     affectedRows: getAffectedRows,
     isUniqueViolation: (error) => isChainConflict(error, "postgresql"),
     expired: (column: AnyColumn, olderThanMs) => sql`${column} < now() - (${olderThanMs} * interval '1 millisecond')`,
-    insertMarker: (tx, table, values) => (tx as { insert: (t: unknown) => { values: (v: unknown) => { onConflictDoNothing: () => unknown } } }).insert(table).values(values).onConflictDoNothing(),
+    insertMarker: (tx, table, values, where) => {
+      const insert = (tx as { insert: (t: unknown) => { values: (v: unknown) => { onConflictDoNothing: () => unknown }; select: (q: unknown) => { onConflictDoNothing: () => unknown } } }).insert(table)
+      return (where === undefined ? insert.values(values) : insert.select(sql`select ${values.scope}, ${values.throughSeq}, ${values.throughMac}, ${values.at}, ${values.kid}, ${values.mac} where ${where}`)).onConflictDoNothing()
+    },
+    holdTables: (table) => pgHoldTables(getTableConfig(table as never).schema),
   }
 }
 

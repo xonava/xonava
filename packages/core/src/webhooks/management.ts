@@ -2,6 +2,8 @@
  * Endpoint management as operations: each action is validated, authorized by the application, audited and scoped to the
  * tenant of the request. A secret appears only in the result of `endpoints.create` and `endpoints.rotate-secret`.
  */
+import { AUDIT_ERASED_TEXT } from "../events/durability/auditChain"
+import { LegalHoldError } from "../governance/holds"
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
 import { createOperation } from "../operation/createOperation"
@@ -140,11 +142,15 @@ function storeWrites(store: WebhookStore, tenantId: string): Writes {
   }
 }
 
-function batchWrites(commands: AtomicBatchCommand[]): Writes {
+function batchWrites(store: WebhookStore, commands: AtomicBatchCommand[]): Writes {
   return {
     insertEndpoint: async (record) => { commands.push(insertWebhookEndpointCommand(record)) },
     updateEndpoint: async (record, expectedVersion, resetFailures) => { commands.push(updateWebhookEndpointCommand(record, expectedVersion, resetFailures)) },
-    deleteEndpoint: async (record) => { commands.push(deleteWebhookEndpointCommand(record)) },
+    deleteEndpoint: async (record) => {
+      // A batch refused by its own guard reads as a conflict, so the hold is named before it is built.
+      await store.assertDeletable(record.tenantId)
+      commands.push(deleteWebhookEndpointCommand(record))
+    },
     insertDelivery: async (record) => { commands.push(insertWebhookDeliveryCommand(record)); return record },
     updateDelivery: async (record, expected) => { commands.push(updateWebhookDeliveryCommand(record, expected)) },
     unchanged: (record) => { commands.push(checkWebhookEndpointCommand(record)) },
@@ -194,6 +200,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
 
   /** A new generation: the same webhook-id, a new round of attempts. An older job of the delivery then does nothing. */
   const replay = async (run: Run, record: WebhookDeliveryRecord): Promise<WebhookDeliveryRecord> => {
+    if (record.body === AUDIT_ERASED_TEXT) throw new ValidationError("Replay refused: this delivery's body was erased, so there is nothing to send. Fix: leave it out of the replay.")
     const next: WebhookDeliveryRecord = { ...record, status: "pending", attempts: 0, generation: record.generation + 1, updatedAt: now().toISOString() }
     await run.writes.updateDelivery(next, { attempts: record.attempts, generation: record.generation })
     run.enqueue.push(next)
@@ -300,8 +307,9 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
         endpointId: target.id, limit, from: instant(input, "from"), to: instant(input, "to"),
         ...(status === undefined ? {} : { status }), ...(input.after === undefined ? {} : { after: text(input, "after") }),
       })
-      for (const row of rows) await replay(run, row)
-      return { replayed: rows.length, nextCursor: rows.length === limit ? rows.at(-1)!.id : null }
+      const kept = rows.filter((row) => row.body !== AUDIT_ERASED_TEXT)
+      for (const row of kept) await replay(run, row)
+      return { replayed: kept.length, nextCursor: rows.length === limit ? rows.at(-1)!.id : null }
     },
   }
 
@@ -347,7 +355,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       authorization: { authorize: async (args: { operation: AuthorizationOperationContext; input: Input }) => ((await authorize(args)).allowed ? { allowed: true } : { allowed: false }) },
       prepare: async ({ input }: { input: Input }) => {
         const commands: AtomicBatchCommand[] = []
-        const result = await actions[action](input, run(runtime.store, batchWrites(commands)))
+        const result = await actions[action](input, run(runtime.store, batchWrites(runtime.store, commands)))
         return { commands, result }
       },
     } as unknown as OperationDefinition<Input, unknown>
@@ -365,7 +373,8 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
         ? await runComposedOperation({ operation: { ...operation, requireMutationPlan: false }, definition: definition(action, enqueue, scope.tenantId), input: (input ?? {}) as Input })
         : await createOperation(definition(action, enqueue, scope.tenantId)).run({ operation, input: (input ?? {}) as Input })
       // A batch cannot delete by condition. Rows left by a crash here are never sent: their endpoint is gone.
-      if (batched && action === "endpoints.delete") await runtime.store.deleteDeliveries(scope.tenantId, (result as { id: string }).id)
+      // A hold placed after the commit keeps them, which is what it is for: the endpoint is gone either way.
+      if (batched && action === "endpoints.delete") await runtime.store.deleteDeliveries(scope.tenantId, (result as { id: string }).id).catch((error: unknown) => { if (!(error instanceof LegalHoldError)) throw error })
       // After the commit, so a worker never reads a row that is not there yet. A replay repairs a lost enqueue.
       for (const record of enqueue) await enqueueWebhookAttempt(runtime, record)
       return result

@@ -29,6 +29,7 @@ export function createInMemoryWebhookStore(): WebhookStore {
       endpoints.set(record.id, { ...copy(record), consecutiveFailures: current.consecutiveFailures })
       return true
     },
+    async assertDeletable() {},
     async deleteDeliveries(tenantId, endpointId) {
       for (const [id, row] of deliveries) if (row.tenantId === tenantId && row.endpointId === endpointId) deliveries.delete(id)
     },

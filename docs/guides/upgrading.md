@@ -283,7 +283,7 @@ Newest version first. Each note names what fails after the upgrade and the steps
 
 ### Upgrading to 0.11.0: from 0.10.x
 
-Apply four migrations on your database before deploying; the schema version check lists them. The first adds the nullable
+Apply five migrations on your database before deploying; the schema version check lists them. The first adds the nullable
 `audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
 `NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
 
@@ -310,7 +310,14 @@ The third creates the tables of [machine identity](machine-identity.md), which s
 The fourth creates the two tables of [webhooks](webhooks.md), which also stay empty unless you use them:
 `0020_webhooks.sql` (PostgreSQL), `0022_webhooks.sql` (MySQL, after `0021`) and `0021_webhooks.sql` (D1, after `0020`).
 
-Both of these are safe to re-run. Apply all four migrations whether or not you use the features: the schema version check lists them.
+The fifth, [data governance](data-governance.md), is safe to re-run and **required** even if you declare nothing: every
+framework delete and prune reads the legal-holds table. `0021_data_governance.sql` (PostgreSQL, after `0020`),
+`0023_data_governance.sql` (MySQL, after `0022`) and `0022_data_governance.sql` (D1, after `0021`). If you create only some
+framework tables with the `*SchemaSql` helpers in a custom schema, create the holds tables there too. On MySQL, a delete
+refused by a foreign key is now a `BusinessRuleError`, not a `PersistenceError`.
+
+All but the MySQL and D1 audit reason migrations are safe to re-run. Apply all five whether or not you use the features: the
+schema version check lists them.
 
 [Bulk import and export](bulk-import-export.md) is opt-in and needs no migration.
 

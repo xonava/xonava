@@ -91,6 +91,8 @@ export interface WebhookStore {
   /** Removes the endpoint and its deliveries. */
   /** Removes the delivery rows of an endpoint that was deleted by a batch, which cannot delete by condition. */
   deleteDeliveries(tenantId: string, endpointId: string): Promise<void>
+  /** Rejects with `LegalHoldError` when a legal hold keeps the tenant's webhook rows. */
+  assertDeletable(tenantId: string): Promise<void>
   deleteEndpoint(tenantId: string, id: string, io?: IoContext): Promise<boolean>
   /** Atomically sets the failure counter to 0 (`success`) or adds one, and returns it. Null when the endpoint is gone. */
   recordEndpointOutcome(tenantId: string, id: string, success: boolean, io?: IoContext): Promise<number | null>

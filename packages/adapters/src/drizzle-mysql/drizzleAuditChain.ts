@@ -1,4 +1,6 @@
+import { getTableConfig } from "drizzle-orm/mysql-core"
 import { sql, type AnyColumn } from "drizzle-orm"
+import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import type { AuditKeyring } from "@xonava/core/events"
 import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
@@ -13,7 +15,11 @@ export function mySqlAuditChainDialect(db: { transaction: (fn: (tx: never) => Pr
     affectedRows: getMySqlAffectedRows,
     isUniqueViolation: (error) => isChainConflict(error, "mysql"),
     expired: (column: AnyColumn, olderThanMs) => sql`${column} < TIMESTAMPADD(MICROSECOND, ${-olderThanMs} * 1000, UTC_TIMESTAMP(3))`,
-    insertMarker: (tx, table, values) => (tx as { insert: (t: unknown) => { ignore: () => { values: (v: unknown) => unknown } } }).insert(table).ignore().values(values),
+    insertMarker: (tx, table, values, where) => {
+      const insert = (tx as { insert: (t: unknown) => { ignore: () => { values: (v: unknown) => unknown; select: (q: unknown) => unknown } } }).insert(table).ignore()
+      return where === undefined ? insert.values(values) : insert.select(sql`select ${values.scope}, ${values.throughSeq}, ${values.throughMac}, ${values.at}, ${values.kid}, ${values.mac} from dual where ${where}`)
+    },
+    holdTables: (table) => mysqlHoldTables(getTableConfig(table as never).schema),
   }
 }
 

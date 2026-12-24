@@ -77,6 +77,10 @@
       "types": "./dist/encryption/index.d.ts",
       "default": "./dist/encryption/index.js"
     },
+    "./governance": {
+      "types": "./dist/governance/index.d.ts",
+      "default": "./dist/governance/index.js"
+    },
     "./entity": {
       "types": "./dist/entity/index.d.ts",
       "default": "./dist/entity/index.js"

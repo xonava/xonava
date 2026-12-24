@@ -28,6 +28,7 @@ export default defineConfig({
       "@xonava/core/secrets": path.resolve(import.meta.dirname, "../core/src/secrets"),
       "@xonava/core/machine-identity": path.resolve(import.meta.dirname, "../core/src/machine-identity"),
       "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption"),
+      "@xonava/core/governance": path.resolve(import.meta.dirname, "../core/src/governance"),
       "@xonava/core/webhooks": path.resolve(import.meta.dirname, "../core/src/webhooks"),
     },
   },

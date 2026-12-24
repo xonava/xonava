@@ -583,7 +583,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Unprotected window.** A sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept.
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
-- **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+- **Erasure.** Erase audit records only through [data governance](guides/data-governance.md) or with the `sealAuditErasure` receipt; an UPDATE of your own breaks the chain. Details in [spec/audit-chain.md](spec/audit-chain.md).
 
 ## Approvals (0.11)
 
@@ -617,6 +617,30 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   is registered and dispatched. A cleanup job that exhausts its attempts leaves its files; watch dead-lettered jobs, or set a
   bucket lifecycle rule as a backstop.
 - Parsing runs in the job process, not in the worker-thread pool.
+## Data governance (0.11)
+
+- These are mechanisms, not legal compliance. Erasure does not reach: backups (except `destroy-key` values once the key is
+  destroyed), logs and traces, external systems, delivered webhooks and messages, export files already downloaded, or tables
+  you manage that declare no `governance`.
+- Framework payloads are found by the resource they name or by holding a row id or the subject id as a JSON string. A payload
+  that holds only a name or an email, or sealed (encrypted) input, is not found. Workflow variables, inbox and delivery
+  records, tag generations, files in the object store and caches beyond your `invalidate` hook are not scrubbed.
+- A webhook delivery being sent while it is erased still arrives. Endpoint URLs and descriptions, and service account
+  names and attributes, are not scrubbed. On D1 a hold placed during an endpoint deletion can leave the deliveries in place
+  after the endpoint is gone.
+- A subject is named by a column of the row; a subject reached through a relation is not supported.
+- Rows that only a soft delete removed are seen and hard-deleted. A row changed only by history (already deleted by the
+  application) is not found.
+- Any active hold of a tenant pauses every framework-table prune of that tenant (audit, outbox, idempotency, jobs, workflows,
+  temporal history, sequences, approvals, webhook endpoints and deliveries, API keys); rows with no tenant (inbox, delivery and atomic records) are kept while any tenant
+  has a hold.
+- D1 has no interactive transaction: a hold placed while an erasure step is anonymizing or scrubbing does not wait for that
+  step. Deletes are guarded in the statement on all three databases.
+- `withSubjectKeys` offers only `findById`, `findMany`, `insert` and `update` for an entity with `destroy-key` fields.
+- Legal holds are not checked for objects in the object store other than export files.
+- **The record of an erasure keeps the subject id.** `governance_requests` and the destroyed row of `governance_subject_keys`
+  name the subject (type and id): they are how the erasure is proven and how a second key is refused. Do not use an id that is
+  itself personal data (an email address, a national number) as a subject id.
 
 ## Secrets providers (0.10)
 
@@ -657,7 +681,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   plan with `xonava explain`. An equality lookup through the provider may walk an index instead of seeking in it.
 - **Cost:** about 150 µs of CPU per encrypted value on Node; not measured on deployed Workers. The Workers test runs
   the crypto in local `workerd`.
-- **0.11** will add erasure on top of key destruction; nothing destroys keys for you today.
+- Keys are destroyed only by a [data governance](guides/data-governance.md) erasure with subject keys configured; nothing else destroys them for you.
 
 ## PostgreSQL row-level security (0.10, opt-in)
 

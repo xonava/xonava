@@ -1,5 +1,7 @@
 import { and, asc, eq, getTableColumns, gt, gte, inArray, lt, ne, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY, webhookDeliveryFromRow, webhookDeliveryRow, webhookEndpointFromRow, webhookEndpointRow, type ListWebhookDeliveries, type WebhookStore } from "@xonava/core/webhooks"
+import { LegalHoldError } from "@xonava/core/governance"
+import { tenantNotHeld, type HoldTables } from "./holdGuard"
 import type { DrizzleEntityRegistryLike } from "./defineDrizzleEntity.js"
 
 /** The columns both webhook tables have in every dialect. */
@@ -32,6 +34,8 @@ export interface WebhookStoreDriver {
   increment(table: object, where: SQL): Promise<number | null>
   /** Runs statements so that all or none apply. */
   atomically(statements: (db: WebhookStoreDriver["db"]) => unknown[]): Promise<void>
+  /** Where legal holds are read, next to the delivery table. */
+  readonly holds: HoldTables
 }
 
 /** At most this many ids per prune statement, within D1's 100 bound values. */
@@ -46,7 +50,15 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
   const mine = (tenantId: string, id: string): SQL => and(eq(endpoints.tenantId!, tenantId), eq(endpoints.id!, id))!
   const first = async (table: object, where: SQL): Promise<Row | undefined> => ((await db.select().from(table).where(where).limit(1)) as Row[])[0]
 
+  const free = (column: AnyColumn, lock = true): SQL => tenantNotHeld(driver.holds, column, lock)
+  /** A hold of the tenant keeps its endpoints and deliveries. */
+  async function assertDeletable(tenantId: string): Promise<void> {
+    const found = (await db.select({ one: sql`1` }).from(endpointTable).where(and(eq(endpoints.tenantId!, tenantId), sql`NOT ${free(endpoints.tenantId!, false)}`)).limit(1)) as unknown[]
+    if (found.length > 0) throw new LegalHoldError("webhook endpoints")
+  }
+
   return {
+    assertDeletable,
     async insertEndpoint(record) {
       await db.insert(endpointTable).values({ ...webhookEndpointRow(record), consecutiveFailures: record.consecutiveFailures })
     },
@@ -63,14 +75,21 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
       return driver.affected(await db.update(endpointTable).set(values).where(and(mine(record.tenantId, record.id), eq(endpoints.version!, expectedVersion)))) > 0
     },
     async deleteDeliveries(tenantId, endpointId) {
-      await db.delete(deliveryTable).where(and(eq(deliveries.tenantId!, tenantId), eq(deliveries.endpointId!, endpointId)))
+      const mineOnes = and(eq(deliveries.tenantId!, tenantId), eq(deliveries.endpointId!, endpointId))!
+      const held = async () => ((await db.select({ one: sql`1` }).from(deliveryTable).where(and(mineOnes, sql`NOT ${free(deliveries.tenantId!, false)}`)).limit(1)) as unknown[]).length > 0
+      if (await held()) throw new LegalHoldError("webhook deliveries")
+      await db.delete(deliveryTable).where(and(mineOnes, free(deliveries.tenantId!)))
+      // A hold placed in between kept the rows.
+      if (await held()) throw new LegalHoldError("webhook deliveries")
     },
     async deleteEndpoint(tenantId, id) {
       if ((await first(endpointTable, mine(tenantId, id))) === undefined) return false
+      await assertDeletable(tenantId)
       await driver.atomically((tx) => [
-        tx.delete(deliveryTable).where(and(eq(deliveries.tenantId!, tenantId), eq(deliveries.endpointId!, id))),
-        tx.delete(endpointTable).where(mine(tenantId, id)),
+        tx.delete(deliveryTable).where(and(eq(deliveries.tenantId!, tenantId), eq(deliveries.endpointId!, id), free(deliveries.tenantId!))),
+        tx.delete(endpointTable).where(and(mine(tenantId, id), free(endpoints.tenantId!))),
       ])
+      if ((await first(endpointTable, mine(tenantId, id))) !== undefined) throw new LegalHoldError("webhook endpoints")
       return true
     },
     async recordEndpointOutcome(tenantId, id, success) {
@@ -108,9 +127,9 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
       const finished = and(inArray(deliveries.status!, [sql.raw("'succeeded'"), sql.raw("'failed'"), sql.raw("'skipped'")]), lt(deliveries.updatedAt!, before))!
       let deleted = 0
       while (deleted < limit) {
-        const ids = ((await db.select({ id: deliveries.id! }).from(deliveryTable).where(finished).limit(Math.min(PRUNE_CHUNK, limit - deleted))) as Row[]).map((row) => row.id as string)
+        const ids = ((await db.select({ id: deliveries.id! }).from(deliveryTable).where(and(finished, free(deliveries.tenantId!, false))).limit(Math.min(PRUNE_CHUNK, limit - deleted))) as Row[]).map((row) => row.id as string)
         if (ids.length === 0) break
-        const count = driver.affected(await db.delete(deliveryTable).where(and(inArray(deliveries.id!, ids), finished, ne(deliveries.status!, sql.raw("'pending'")))))
+        const count = driver.affected(await db.delete(deliveryTable).where(and(inArray(deliveries.id!, ids), finished, ne(deliveries.status!, sql.raw("'pending'")), free(deliveries.tenantId!))))
         deleted += count
         if (count === 0) break
       }

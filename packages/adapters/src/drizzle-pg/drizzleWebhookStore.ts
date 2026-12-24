@@ -1,4 +1,6 @@
 import { sql, type SQL } from "drizzle-orm"
+import { pgHoldTables } from "../drizzle-shared/holdGuard"
+import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core"
 import type { WebhookStore } from "@xonava/core/webhooks"
 import { createSqlWebhookStore, type WebhookTables } from "../drizzle-shared/webhookStore"
 import { pgRawDatabases } from "./pgSessions"
@@ -18,6 +20,7 @@ export function createDrizzlePgWebhookStore(database: PgDatabaseLike, tables: We
   const store = createSqlWebhookStore({
     db,
     tables,
+    holds: pgHoldTables(getTableConfig(tables.webhookDeliveries as AnyPgTable).schema),
     insertIgnore: (table, values) => db.insert(table).values(values).onConflictDoNothing(),
     affected: getAffectedRows,
     async increment(table, where: SQL) {

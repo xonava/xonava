@@ -9,6 +9,7 @@ import type { ListResult, QueryOptions } from "../query/queryPlan"
 import type { ScalarDescriptor } from "../entity/scalars/index"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import type { DataClassification } from "../domain/dataClassification"
+import type { EntityGovernance } from "../governance/declaration"
 import { ioArgs, type IoContext } from "../operation/deadline"
 import { type TENANT_SCOPED_PROVIDER_BRAND, isCoreTenantScopedProvider } from "./tenantScopeBrand"
 export type { ListResult, QueryOptions, SortSpec } from "../query/queryPlan"
@@ -45,6 +46,8 @@ export interface EntityMembership {
 }
 
 export interface EntityDescriptor<T> {
+  /** Subject, business retention and personal fields. `defineEntity` checks it; persistence reads it to honour legal holds. */
+  governance?: EntityGovernance
   /** Virtual string-array fields backed by link tables, usable only by name in a policy (`includes`). */
   memberships?: Readonly<Record<string, EntityMembership>>
   name: string

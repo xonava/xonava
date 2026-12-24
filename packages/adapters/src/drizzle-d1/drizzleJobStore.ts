@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, lt, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
@@ -543,14 +544,15 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const { completedTtlMs, limit } = validateJobPrune(request)
     const id = this.jobs.id!
     const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < ${d1ColumnCutoff(this.jobs.completedAt!, completedTtlMs, "D1 job retention requires an integer or timestamp completedAt column")}`)
-    const selected = (await this.db.select({ id }).from(this.jobsTable).where(expired).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
+    const unheld = tenantNotHeld(D1_HOLD_TABLES, (this.jobs as Record<string, AnyColumn | undefined>).tenantId)
+    const selected = (await this.db.select({ id }).from(this.jobsTable).where(and(expired, unheld)).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
     // The orphan sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash leaves orphans).
     if (selected.length === 0) return { deleted: 0 }
     // D1 binds at most 100 values in one statement, so the ids are deleted in groups that leave room for the window's own values.
     let deleted = 0
     for (let start = 0; start < selected.length; start += 90) {
       const ids = selected.slice(start, start + 90)
-      deleted += getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, ids), expired)))
+      deleted += getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, ids), expired, unheld)))
       await this.db.delete(this.executionsTable).where(and(inArray(this.execJobId, ids), sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId})`))
     }
     await this.sweepOrphanHistory(limit)
@@ -558,7 +560,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   }
 
   private async sweepOrphanHistory(limit: number): Promise<void> {
-    await this.db.delete(this.executionsTable).where(sql`${this.execId} IN (SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${this.jobs.id!} = ${this.execJobId}) LIMIT ${limit})`)
+    await this.db.delete(this.executionsTable).where(sql`${this.execId} IN (SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${this.jobs.id!} = ${this.execJobId}) AND ${sql.raw(notHeld(D1_HOLD_TABLES, "any"))} LIMIT ${limit})`)
   }
 
   async markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult> {
