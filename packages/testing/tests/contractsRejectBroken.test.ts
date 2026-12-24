@@ -86,7 +86,7 @@ describe("shipped contracts fail a broken implementation", () => {
     const schedules = (broken: Partial<ScheduleStore>) => failingCases(() => runScheduleConcurrencyContractTests("broken", { createStore: () => { const store = createMemoryMultiScheduleStore(); store.seed("s1"); return { ...store, ...broken } } }))
     expect((await schedules({})).failed).toEqual([])
     expect((await schedules({ renewScheduleLease: async () => true })).failed).toEqual(["fences stale claim tokens from renewal and mutation"])
-    expect((await schedules({ renewScheduleLease: undefined })).failed).toHaveLength(1)
+    expect((await schedules({ renewScheduleLease: undefined } as unknown as Partial<ScheduleStore>)).failed).toHaveLength(1)
   })
 
   it("job reserve/start: a store that counts the attempt at the claim", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { evaluatePredicate, type Predicate } from "@xonava/core/domain"
+import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import { assertIoActive } from "@xonava/core/operation"
 import { assertRepositoryReadConsistency, assertRepositoryReadSource, type EntityDescriptor, type PersistenceProvider, type RepositoryReadSource, type SourceLagPort } from "@xonava/core/persistence"
 import { validateQueryPlan, type ReadConsistencyDeclaration } from "@xonava/core/query"
@@ -20,7 +20,7 @@ function database(interactive: boolean, gated = true) {
       capabilities: { interactiveTransactions: interactive },
       repository: () => ({
         insert: async (row: Row) => { rows.push({ ...row }); return row },
-        findMany: async (query: { filter?: Predicate; consistency?: ReadConsistencyDeclaration }) => {
+        findMany: async (query: { filter?: PredicateNode; consistency?: ReadConsistencyDeclaration }) => {
           if (gated && query.consistency !== undefined) validateQueryPlan({ consistency: query.consistency })
           const proof = gated && query.consistency !== undefined ? await assertRepositoryReadConsistency(query.consistency, source, { inTransaction }) : undefined
           return { rows: rows.filter((row) => !query.filter || evaluatePredicate(row, query.filter)), ...(proof ? { readSource: proof } : {}) }
