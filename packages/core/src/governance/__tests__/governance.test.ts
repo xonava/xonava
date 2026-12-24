@@ -531,6 +531,8 @@ describe("subject keys", () => {
     expect(sealed.startsWith(SUBJECT_ENVELOPE_PREFIX)).toBe(true)
     expect(sealed).not.toContain("value")
     expect(await keys.encrypt(ref, "value")).not.toBe(sealed)
+    // A decoder drops a leading byte order mark unless told otherwise.
+    expect(await keys.decrypt(ref, await keys.encrypt(ref, "\uFEFFvalue"))).toBe("\uFEFFvalue")
     expect(await keys.decrypt(ref, sealed)).toBe("value")
     const other = { ...ref, subjectId: "c2" }
     await keys.encrypt(other, "x")
