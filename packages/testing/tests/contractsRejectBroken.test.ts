@@ -49,7 +49,8 @@ function semanticHarness(entityName: string, wrap: (provider: ReturnType<typeof 
   return {
     provider: wrap(memory),
     seed: async (rows: readonly Record<string, unknown>[]) => { memory.seed(entityName, rows) },
-    readRows: async () => memory.rows(entityName).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    // Nullable columns an insert omitted read back as null, as from a database.
+    readRows: async () => memory.rows(entityName).map((row) => entityName === SEMANTIC_BATCH_TYPED_ENTITY.name ? { big: null, blob: null, ...row } : row).sort((a, b) => String(a.id).localeCompare(String(b.id))),
   }
 }
 
