@@ -1,3 +1,4 @@
+import type { OutboxSealer } from "@xonava/core/events"
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1, type FencingToken } from "@xonava/core/domain"
 import type { OutboxAdminPort, OutboxDeliveryPage, ListOutboxDeliveriesArgs } from "@xonava/core/events"
 import { requeueOutboxDelivery, validateListDueDeliveries, validateOutboxList } from "@xonava/core/events"
@@ -160,6 +161,31 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
   /** The due `pending` and `retry_scheduled` deliveries, oldest due first; see OutboxStore.listDue. */
   async listDue(args: ListDueDeliveriesArgs): Promise<readonly OutboxDeliveryRecord[]> {
     return (await listDueWith(this.backend, args)).map((row) => row.record)
+  }
+  /**
+   * Seals the envelopes stored before sealing was activated, so they stay publishable (see `activateOutboxSealing`). One atomic
+   * step per delivery; published ones are left alone.
+   */
+  async adoptSeals(sealer: OutboxSealer, pageSize: number): Promise<number> {
+    let adopted = 0
+    for (const state of ["pending", "claimed", "retry_scheduled", "dead_lettered"] as const) {
+      let cursor: string | undefined
+      do {
+        const page = await this.list({ state, limit: pageSize, ...(cursor === undefined ? {} : { cursor }) })
+        for (const listed of page.records) {
+          const envelope = listed.envelope
+          if (envelope.seal !== undefined) continue
+          const seal = await sealer.sealFacts({ messageId: envelope.messageId, eventType: envelope.eventType, payloadVersion: envelope.payloadVersion, scopeId: envelope.scopeId, occurredAt: envelope.occurredAt, provenance: envelope.provenance, payload: envelope.payload })
+          adopted += await this.backend.transact<number>({ messageId: envelope.messageId, scopeId: listed.scopeId }, (current) => {
+            const record = existing(current)
+            if (record.envelope.seal !== undefined) return { record, result: 0 }
+            return { record: { ...record, envelope: { ...record.envelope, seal } }, result: 1 }
+          })
+        }
+        cursor = page.nextCursor ?? undefined
+      } while (cursor !== undefined)
+    }
+    return adopted
   }
   /** Moves a dead-lettered delivery back to pending in one atomic transition against the current record. */
   requeue(key: OutboxDeliveryKey): Promise<OutboxDeliveryRecord> {

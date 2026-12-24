@@ -1,10 +1,11 @@
 import { governanceRequestFromRow, governanceRequestRow } from "@xonava/core/governance"
-import { and, asc, eq, gt, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { DOCUMENT_ENVELOPE_PREFIX, type FieldEncryption } from "@xonava/core/encryption"
-import { AUDIT_ERASED_TEXT, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
+import { AUDIT_ERASED_TEXT, checkOutboxSeal, createOutboxSealer, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
 import type { FrameworkDataScrubber, FrameworkScrubRequest, GovernanceRequest, GovernanceRequestStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
 import { ConfigurationError, PersistenceError } from "@xonava/core/domain"
+import { outboxRowFacts } from "./outboxSeal"
 
 type Row = Record<string, unknown>
 type Table = Record<string, AnyColumn>
@@ -135,7 +136,12 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       const t = tables.outbox as Table
       const match = [...named(t.aggregateType!, t.aggregateId!), ...contains(t.payload!, terms)]
       const kept = sql`${dialect.asText(t.payload!)} <> '{}'`
-      if (match.length > 0) count("outbox", dialect.affectedRows(await session.update(tables.outbox).set({ payload: emptied(t.payload!) }).where(and(eq(t.tenantId!, request.tenantId), kept, or(...match)))))
+      if (match.length > 0) {
+        const where = and(eq(t.tenantId!, request.tenantId), kept, or(...match))!
+        const unsealed = t.seal === undefined ? where : and(where, isNull(t.seal))
+        count("outbox", dialect.affectedRows(await session.update(tables.outbox).set({ payload: emptied(t.payload!) }).where(unsealed)))
+        if (t.seal !== undefined) count("outbox", await scrubSealedOutbox(tables.outbox, and(where, isNotNull(t.seal))!))
+      }
     }
     if (tables.idempotency !== undefined && terms.length > 0) {
       const t = tables.idempotency as Table
@@ -166,6 +172,32 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
     }
     if (tables.approvals !== undefined) await scrubApprovals(request.tenantId, resources, terms, count)
     if (tables.audit !== undefined) count("audit", await scrubAudit(request.tenantId, resources, terms))
+  }
+
+  /**
+   * A sealed outbox row is re-sealed in its emptied form, so the relay still accepts it. A row whose seal was already wrong is
+   * emptied and left with that seal, so it stays refused.
+   */
+  async function scrubSealedOutbox(table: object, match: SQL): Promise<number> {
+    const t = table as Table
+    const keyring = options.auditKeyring
+    let changed = 0
+    for (;;) {
+      // A scrubbed row no longer matches, so the page is read again until nothing is left.
+      const rows = await session.select().from(table).where(match).limit(PAGE)
+      if (rows.length === 0) return changed
+      if (keyring === undefined) throw new ConfigurationError("The outbox holds sealed rows of this subject, and erasing them needs the key that seals them. Fix: pass auditKeyring to the governance scrubber.")
+      let progressed = 0
+      for (const row of rows) {
+        const facts = outboxRowFacts(table, row)
+        const intact = await checkOutboxSeal(keyring, facts, { mac: String(row.seal), kid: String(row.sealKid) })
+        if (intact === "unknown-key") throw new ConfigurationError(`A sealed outbox row is sealed with key ${String(row.sealKid)}, which the keyring does not hold. Fix: keep retired keys in the keyring while rows sealed with them exist.`)
+        const erased = intact === "valid" ? await createOutboxSealer(keyring).sealFacts({ ...facts, payload: {} }, { erased: true }) : undefined
+        progressed += dialect.affectedRows(await session.update(table).set({ payload: emptied(t.payload!), ...(erased ? { seal: erased.mac, sealKid: erased.kid } : {}) }).where(and(eq(t.id!, row.id), eq(t.seal!, row.seal))))
+      }
+      if (progressed === 0) throw new PersistenceError("Sealed outbox rows could not be erased: they changed under the scrub. Fix: run the erasure again.")
+      changed += progressed
+    }
   }
 
   /**

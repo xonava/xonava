@@ -1,3 +1,5 @@
+import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
+import type { OutboxSealer } from "@xonava/core/events"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
 import { linkD1AuditRecords, type D1AuditInlineTables } from "./d1AuditInline"
 import { D1_HOLD_TABLES, governedDelete } from "../drizzle-shared/holdGuard"
@@ -203,6 +205,8 @@ export interface DrizzlePersistenceProviderArgs {
   auditSealer?: AuditSealer
   /** Links the audit record of an `audit.link: "transaction"` operation in its batch. Needs `auditSealer`. */
   auditInline?: D1AuditInlineTables
+  /** Seals the outbox rows of atomic batches (opt-in; docs/spec/audit-chain.md, "Outbox rows"). */
+  outboxSealer?: OutboxSealer
   /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
   fieldEncryption?: FieldEncryption
   limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
@@ -759,6 +763,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
              idempotencyKey: item.record.idempotencyKey,
              eventFingerprint: fingerprint,
              ...outboxProvenanceColumn(outboxColumns, item.record),
+             ...(await sealedOutboxColumns(args.outboxSealer, args.outboxTable, item.record)),
            }),
          })
        }

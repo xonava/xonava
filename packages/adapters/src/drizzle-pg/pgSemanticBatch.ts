@@ -1,3 +1,4 @@
+import type { OutboxSealer } from "@xonava/core/events"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import { pgHoldTables } from "../drizzle-shared/holdGuard"
@@ -27,6 +28,8 @@ export interface PgSemanticBatchTables {
   auditInline?: AuditInlineTables
   outboxTable?: AnyPgTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
+  /** Seals the outbox rows of the batch (opt-in). */
+  outboxSealer?: OutboxSealer
   idempotencyTable?: AnyPgTable
   /** Shared tag-generation table (`tag`, `generation`). */
   tagGenerationTable?: AnyPgTable
@@ -79,7 +82,7 @@ export function createPgSemanticDialect(args: {
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")
-      await new DrizzleOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!).append(record)
+      await new DrizzleOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!, tables.outboxSealer).append(record)
     },
     async idempotencyCommit(commit) {
       await new DrizzlePgIdempotencyStore(session, tables.idempotencyTable ?? required("idempotencyTable", "idempotencyCommit")).markCommittedInTransaction(commit, args.persistence)

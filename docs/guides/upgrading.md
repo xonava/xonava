@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
   - [Upgrading to 0.11.0: from 0.10.x](#upgrading-to-0110-from-010x)
   - [Upgrading to 0.10.2: from 0.10.1](#upgrading-to-0102-from-0101)
   - [Upgrading to 0.10.1: from 0.10.0](#upgrading-to-0101-from-0100)
@@ -280,6 +281,20 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.12.0: from 0.11.x
+
+Audit coverage needs one migration. Both features are opt-in; without them rows and behaviour are as in 0.11.
+
+| Database   | Migration                  | Notes                            |
+|------------|----------------------------|----------------------------------|
+| PostgreSQL | `0023_audit_coverage.sql`  | Safe to re-run                   |
+| MySQL      | `0025_audit_coverage.sql`  | Apply exactly once               |
+| D1         | `0024_audit_coverage.sql`  | Apply exactly once               |
+
+It creates the `audit_chain_heads` table (PostgreSQL and MySQL) and adds nullable seal columns to the framework outbox
+table (`seal`, `seal_kid`; on MySQL also `sealed_provenance`). Before an operation declares `audit.link: "transaction"`,
+upgrade every process, the chainer included: see [linking in the transaction](../spec/audit-chain.md#linking-in-the-transaction-012).
 
 ### Upgrading to 0.11.0: from 0.10.x
 

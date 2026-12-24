@@ -1,3 +1,4 @@
+import type { OutboxSealer } from "@xonava/core/events"
 import type { AuditInlineTables } from "../drizzle-shared/auditInline"
 import { lockMySqlHoldPlacement } from "./drizzleLegalHoldStore"
 import { getTableConfig } from "drizzle-orm/mysql-core"
@@ -26,6 +27,8 @@ export interface MySqlSemanticBatchTables {
   readonly auditInline?: AuditInlineTables
   readonly outboxTable?: AnyMySqlTable
   readonly mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
+  /** Seals the outbox rows of the batch (opt-in). */
+  readonly outboxSealer?: OutboxSealer
   readonly idempotencyTable?: AnyMySqlTable
   /** A `MySqlTagGenerationStore`: its `joinTransaction` runs the advance on the batch's own transaction. */
   readonly tagGenerationStore?: { joinTransaction(persistence: PersistenceProvider): TagGenerationStore }
@@ -76,7 +79,7 @@ export function createMySqlSemanticDialect(args: {
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")
-      await new DrizzleMySqlOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!).append(record)
+      await new DrizzleMySqlOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!, tables.outboxSealer).append(record)
     },
     async idempotencyCommit(commit) {
       await new DrizzleMySqlIdempotencyStore(session, tables.idempotencyTable ?? required("idempotencyTable", "idempotencyCommit")).markCommittedInTransaction(commit, args.persistence)

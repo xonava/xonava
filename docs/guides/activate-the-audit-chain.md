@@ -32,4 +32,37 @@ const result = await auditChain.verify() // pass the anchors to also detect a cu
 6. **Retention**: give the audit retention the same `keyring` and `markers`, so a prune removes only an expired prefix and
    leaves a signed marker. See [retention and prune](../spec/audit-chain.md#retention-and-prune).
 
+## Link with the write
+
+For the operations whose records must not be deletable even for a few seconds, declare
+`audit: { ..., auditGuarantee: "atomic", link: "transaction" }`, after steps 1 to 4. Apply the 0.12 migration
+([upgrading](upgrading.md)), give the writers the inline tables, and give the chainer the same `heads`:
+
+```ts
+const auditInline = { keyring, markers: xonavaAuditChainMarkers, heads: xonavaAuditChainHeads } // D1: keyring and markers
+createDrizzlePersistenceProvider({ db, registry, auditTable: xonavaAuditRecords, auditSealer, auditInline })
+const auditSinkFactory = createDrizzleAuditSinkFactory(xonavaAuditRecords, auditSealer, auditInline)
+const auditChain = createDrizzlePgAuditChain({ db, table: xonavaAuditRecords, markers: xonavaAuditChainMarkers, heads: xonavaAuditChainHeads, keyring })
+```
+
+Keep running `audit link`: it still links every deferred record.
+
+**Do not turn it on for everything.** All linked writes of one tenant queue on one row from the link until the commit.
+Measure your own workload; on one tenant the framework's measurement was:
+
+Transactions per second, each transaction writing one audit record and nothing else (the worst case: real business work
+is done before the lock is taken and dilutes it). Median of three runs of 1600 writes, on a shared 4-core machine with the
+database on it, so read the ratios and not the absolute numbers. D1 was not measured.
+
+| Database   | Writers | Deferred | Linked with the write |
+|------------|---------|----------|-----------------------|
+| PostgreSQL | 1       | 736      | 237                   |
+| PostgreSQL | 4       | 1268     | 253                   |
+| PostgreSQL | 16      | 1415     | 230                   |
+| MySQL      | 1       | 520      | 172                   |
+| MySQL      | 4       | 805      | 157                   |
+| MySQL      | 16      | 1892     | 156                   |
+
+Linked writes of one tenant do not scale with writers. Tenants have separate chains and do not wait for each other.
+
 To rotate, add a key id, move `activeKeyId` and keep the old key configured.

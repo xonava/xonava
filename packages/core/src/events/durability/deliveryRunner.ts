@@ -5,6 +5,7 @@ import { abortSignalError } from "../../resilience/abortSignal"
 import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "../../execution/release"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../../resilience/backoff"
 import type { EventEnvelope } from "../eventEnvelope"
+import type { OutboxSealVerifier } from "./outboxSeal"
 import type { ConsumerDefinition } from "../consumerDefinition"
 import type { InboxKey, InboxPort, InboxRecord } from "./inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "./outboxStore"
@@ -96,6 +97,11 @@ export interface DeliverOutboxMessageArgs {
   /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
   readonly releaseUnsettled?: boolean
   readonly random?: () => number
+  /**
+   * Sealed outbox (0.12): a message whose seal is wrong, or missing after activation, is dead-lettered with an `OUTBOX_SEAL_*` code
+   * and never handed to the publisher.
+   */
+  readonly seals?: OutboxSealVerifier
   /** Optional tracing: a consumer span, child of the span that appended the record (its envelope's `traceContext`). */
   readonly tracing?: TracingPort
 }
@@ -136,11 +142,24 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
     releaseDelivery(claimed, args.store.release && (() => args.store.release!(args.key, fence)))
   // Stopped while the claim was in flight: hand it straight back.
   if (args.releaseSignal !== undefined && (args.releaseSignal.aborted || args.signal?.aborted)) return release()
+  const refused = await args.seals?.check(claimed.envelope, args.key)
+  if (refused !== undefined) {
+    // Quarantine through the dead-letter path: this attempt is the last one. A key this process does not hold (yet) is retried.
+    const retryable = refused === "OUTBOX_SEAL_KEY_UNKNOWN"
+    const delayMs = retryable && canRetryAfter(policy, claimed.attempt) ? Math.min(MAX_DELIVERY_RETRY_DELAY_MS, computeBackoffDelayMs(policy, claimed.attempt, args.random)) : 0
+    try {
+      const record = await args.store.recordFailure(args.key, fence, refused, delayMs, retryable ? policy.maxAttempts : claimed.attempt)
+      return { outcome: record.state === "dead_lettered" ? "dead_lettered" : "retry_scheduled", record }
+    } catch (transitionError) {
+      if (transitionError instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
+      throw transitionError
+    }
+  }
   const deliverSpan = startDeliverSpan(claimed.envelope)
   const publishSpan = startSpan(args.tracing, SPAN_NAMES.outboxPublish, { kind: "producer", parent: deliverSpan, attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(claimed.envelope.eventType) } })
   let publishing: Promise<void> | undefined
   try {
-    await withDeadline(args.releaseSignal ?? args.signal, timeoutMs, (signal) => publishing = args.publisher.publish(claimed.envelope, signal))
+    await withDeadline(args.releaseSignal ?? args.signal, timeoutMs, (signal) => publishing = args.publisher.publish(unsealedEnvelope(claimed.envelope), signal))
     endSpanOk(publishSpan)
   } catch (error) {
     endSpanError(publishSpan, error)
@@ -175,6 +194,14 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
     throw error
   }
+}
+
+/** Consumers get the envelope as before: the seal is the framework's, and they could not check a keyed one. */
+function unsealedEnvelope(envelope: EventEnvelope): EventEnvelope {
+  if (envelope.seal === undefined) return envelope
+  const { seal: _seal, ...rest } = envelope
+  void _seal
+  return Object.freeze(rest)
 }
 
 /** Releases a delivery claim at shutdown. A store without `release` leaves the claim to lapse with its lease. */

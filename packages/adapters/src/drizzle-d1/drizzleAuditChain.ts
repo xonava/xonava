@@ -1,3 +1,4 @@
+import { createDrizzleOutboxSealing, outboxRowSeal, type DrizzleOutboxSealing } from "../drizzle-shared/outboxSeal"
 import { sql, type AnyColumn } from "drizzle-orm"
 import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -27,3 +28,9 @@ export function createDrizzleD1AuditChain(args: { readonly db: unknown; readonly
   return createDrizzleAuditChain({ dialect: d1AuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring })
 }
 export type { DrizzleAuditChain }
+
+/** The sealed outbox of a D1 outbox table (docs/spec/audit-chain.md, "Outbox rows"). The activation record lives in `markers`. */
+export function createDrizzleD1OutboxSealing(args: { readonly db: unknown; readonly table: AnySQLiteTable; readonly markers: AnySQLiteTable; readonly keyring: AuditKeyring; readonly required?: boolean }): DrizzleOutboxSealing {
+  return createDrizzleOutboxSealing({ ...args, dialect: d1AuditChainDialect(args.db as never) })
+}
+export { outboxRowSeal, type DrizzleOutboxSealing }

@@ -12,6 +12,53 @@ Closes the audit part of TM18b and residual risk R2 in [security.md](security.md
 
 Formula: every MAC is `HMAC-SHA-256(key, canonicalJson(["xonava.audit.<label>.v1", ...parts]))`. A link is `["link", kid, scope, seq, id, seal, prev]`; the first `prev` is `"genesis"`.
 
+## Linking in the transaction (0.12)
+
+Opt-in per audit declaration: `audit.link: "transaction"` (operations, entities and CRUD handlers). The default,
+`"deferred"`, is the behaviour above. A linked record is in its chain when the business write commits, so it has no
+unprotected window.
+
+**Requirements.** `auditGuarantee: "atomic"` without a fallback (refused when the definition is built), and a writer that
+can link: the audit sink needs a sealer and the inline tables (`createDrizzle{Pg,MySql}AuditSinkFactory(table, sealer,
+{ keyring, markers, heads })`), a semantic or atomic batch needs the provider's `auditSealer` and `auditInline`. A writer
+that cannot link refuses the run before the business write (the composition is only known at run time). A record asking to
+be linked outside a transaction is refused. A custom `AuditSink` links only if it declares `linksInTransaction`.
+
+**PostgreSQL and MySQL.** The sink inserts the sealed record as always. As the last write before `COMMIT` the provider,
+per audit table and then per scope in sorted order, takes the scope's row in `auditChainHeads` (created on first use),
+verifies the chain head, links the transaction's records with the chainer's own link formula, oldest first, and moves the
+head. Records a savepoint rolled back are no longer there and are not linked. Nested operations are linked once, at the
+root's commit.
+
+**Lock order and deadlocks.** A transaction holds its business locks first and chain heads last, in (table, scope) order.
+While holding a head it takes only later heads and rows it inserted itself, which no one else can see. So no cycle forms
+between two writers on one chain, between writers that touch several chains, or with the chainer, which takes one head per
+transaction and nothing a writer holds. The head is not locked while the operation runs. A deadlock or serialization
+failure during the link rolls the transaction back before `COMMIT` (`TransactionRolledBackError`), and the operation's
+whole-operation retry runs it again. Under PostgreSQL `READ COMMITTED` writers simply wait; above it, a concurrent link of
+the same chain is a serialization failure.
+
+**The chainer must take the same lock**: pass `heads` to `createDrizzle{Pg,MySql}AuditChain` wherever any writer links in
+its transaction. Without it the chainer can take a position under a writer, whose transaction then fails as a lost race.
+The head row holds no trust: the newer of the row and the newest linked record is the head, and both are checked by
+`verify` like any link.
+
+**D1** has no interactive transaction. The head is read, the records are sealed and linked, and the batch inserts them
+already linked. The unique `(chain_scope, chain_seq)` index is the condition: if another writer took a position, the whole
+batch fails and the provider sends it again (20 attempts, then a `ConflictError`). D1 needs no head table.
+
+**Ordering when both kinds mix.** A chain's order is the order of linking, not of `created_at`. The chainer links what is
+still unlinked, oldest first; records already linked are not its concern, also when they are newer than pending ones.
+`verify` never compares times with sequence numbers. Retention removes the expired prefix in sequence order, so a record
+linked late is kept longer, never shorter.
+
+**Cost.** Writers of one chain (one tenant) are serialised from the link to the commit. Measured numbers are in
+[activate the audit chain](../guides/activate-the-audit-chain.md#link-with-the-write).
+
+**Still needing an anchor.** Deleting the newest linked records is detected only against a checkpoint, as before.
+
+**Rolling upgrade.** Upgrade every process, the chainer included, before an operation declares `link: "transaction"`.
+
 ## Activation
 
 `audit activate` (or `activateAuditChain`) turns protection on, once. It **adopts** every record already in the table: each gets a seal like a new record and joins its scope's chain at the next `audit link`. Then it writes a signed activation record into the marker table (scope `@activation`; it can never be a chain scope) and `audit checkpoint` publishes it as an anchor next to the chain heads. From then on a record **without a seal is a finding**, whatever its timestamp, because no legacy set is left: adoption removed it. Nothing depends on dates, and nothing grows with the table in memory (adoption and the check page through the table). Later pruning is the ordinary chain prune, because adopted records are chained.
@@ -48,7 +95,7 @@ Keys come through the secrets contract: `createAuditKeyring(provider, { activeKe
 
 Without an anchor the result says `anchored: false` and tail truncation is not detected. With an anchor, an attacker holding the key can still rewrite everything *after* the last anchor they cannot reach; anything anchored earlier stays checkable. Signatures are symmetric HMACs: whoever can verify can also forge. There is no third-party public verification.
 
-**The unprotected window.** A record is protected by its seal from the moment it commits and by the chain from the moment the chainer links it. Between commit and linking, an attacker without the key cannot forge or edit it (the seal fails) but can delete it. Stripping its seal is detected after activation (the record is then unsealed: `unsealed-record`), but not before. Between activation and the first checkpoint that includes the activation anchor, removing the activation record is also not detected. Run `audit link` at an interval no longer than the window you accept; the chainer holds no lock the writers see.
+**The unprotected window** (deferred linking; [linking in the transaction](#linking-in-the-transaction-012) closes it). A record is protected by its seal from the moment it commits and by the chain from the moment the chainer links it. Between commit and linking, an attacker without the key cannot forge or edit it (the seal fails) but can delete it. Stripping its seal is detected after activation (the record is then unsealed: `unsealed-record`), but not before. Between activation and the first checkpoint that includes the activation anchor, removing the activation record is also not detected. Run `audit link` at an interval no longer than the window you accept; the chainer holds no lock the writers see.
 
 ## Retention and prune
 
