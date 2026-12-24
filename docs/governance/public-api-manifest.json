@@ -38,6 +38,7 @@
       "./opentelemetry",
       "./pg-certificate",
       "./secrets",
+      "./secrets/file",
       "./server",
       "./storage"
     ],

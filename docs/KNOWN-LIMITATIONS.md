@@ -653,6 +653,15 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   name the subject (type and id): they are how the erasure is proven and how a second key is refused. Do not use an id that is
   itself personal data (an email address, a national number) as a subject id.
 
+## Encrypted secrets file (0.12)
+
+- **Memory is not wiped.** Master keys stay in process memory, and a text value is a JavaScript string that cannot be overwritten. Anyone who can read the process or has a master key reads every value.
+- **No passphrase.** Master keys are 32 random bytes; there is no key derivation from a password.
+- **Windows file modes are not checked**, and the directory of the files is not checked on any system: protect it yourself.
+- **Rollback is not detected.** Replacing the file with an older complete copy is accepted. Names, versions, dates and key ids are readable without a key.
+- **Single host.** The writer lock assumes a local file system. A lock left by another host, or whose process id is in use again, must be deleted by hand.
+- **Durability** is tested by killing the writer at each step, not by cutting power; it relies on the file system honouring `fsync` and atomic rename.
+
 ## Secrets providers (0.10)
 
 - **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public

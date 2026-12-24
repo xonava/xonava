@@ -10,6 +10,7 @@ import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
 import type { OpenApiDocument } from "../openapi/types"
 import { runAuditCommand, type CliAuditChain } from "./auditChain"
 import { runScaffold } from "./starter/scaffold"
+import { runSecretsCommand } from "./secrets"
 
 /** An operations config as loaded from the user's module, with the optional hook that releases its connections. */
 export interface LoadedOperations {
@@ -33,6 +34,8 @@ export interface CliIo {
   readonly readText?: (path: string) => Promise<string>
   /** The directory relative paths of `init` and `generate` are resolved against; the process wrapper passes its working directory. */
   readonly cwd?: string
+  /** Reads the value of `secrets set`. The process wrapper reads standard input, without echo on a terminal. */
+  readonly readSecret?: (name: string, signal: AbortSignal) => Promise<Uint8Array>
 }
 
 const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
@@ -83,6 +86,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       const result = await runScaffold(command.command, io.cwd ?? process.cwd())
       emit(io, json, result.exitCode === EXIT.ok, { action: result.action, exitCode: result.exitCode, result: { dryRun: result.dryRun, files: result.files, conflicts: result.conflicts, problems: result.problems, wiring: result.wiring } }, result.text, result.exitCode === EXIT.ok)
       return result.exitCode
+    }
+    if (command.kind === "secrets") {
+      json = command.command.json
+      const { readSecret } = io
+      const run = await runSecretsCommand(command.command, { env: io.env ?? {}, signal: io.signal, readValue: readSecret === undefined ? undefined : (name) => readSecret(name, io.signal) })
+      emit(io, json, true, { action: `secrets.${command.command.name}`, exitCode: EXIT.ok, result: run.result }, run.text)
+      return EXIT.ok
     }
     json = command.globals.json
     if (command.kind === "openapi-diff") {

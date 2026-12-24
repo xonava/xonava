@@ -67,7 +67,14 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
 | `explain` | `--min-rows <n>` | plans the project's declared queries and flags full scans; read-only; exit 0, 9 for a full scan of a large table, 6 for a statement it refused or could not plan |
 | `rls sql`, `rls diff` |  | PostgreSQL only, needs `project.rowSecurity`: print the [row security](../guides/row-level-security.md) script, or compare it with the database (read-only; exit 0, 9 for a difference) |
+| `secrets set <name>` | `--binary` | adds a version to the [encrypted secrets file](../guides/secrets.md#encrypted-file-nodejs); the value is read from standard input (no echo on a terminal; one final line end of a piped text value is removed), never from an argument |
+| `secrets list` | | names, versions, dates, key ids and types; never values |
+| `secrets prune [name]` | `--keep <n>`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; deletes all but the newest `n` versions (default 1) |
+| `secrets rekey` | | re-encrypts every version under the active master key |
+| `secrets generate-key` | | adds a random master key to the key file (creating it, mode 0600) and makes it active; the key is not printed |
 | `openapi diff <base> <next>` | | compares two OpenAPI JSON documents; needs no config module; exit 0, or 9 when `<next>` breaks a client |
+
+The `secrets` commands need no config module and take `secrets` as the first argument, then `--file <path>` (or `XONAVA_SECRETS_FILE`), `--key-file <path>` (or `XONAVA_MASTER_KEY_FILE`; without either, the keys' JSON in `XONAVA_MASTER_KEYS`), `--json` and `--timeout` (how long to wait for another writer, default 10s). Their messages do not repeat what was typed. Exit codes are the common ones: a missing name is 4, a held lock 5, a refused file 6, a damaged file 1.
 
 Scopes: for jobs `--scope` is `tenant:<id>`, `platform` or `system` (a tenant operator is restricted to its own tenant); for workflows it is `tenant:<id>`, `platform:<key>`, `system:<key>` or `application:<key>`; outbox deliveries are filtered by `--scope-id` (`fscope:v1:...`).
 
