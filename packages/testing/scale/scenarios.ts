@@ -114,7 +114,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "job claim", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.claimDue({ limit: 10, workerId: "scale-worker", leaseDurationMs: 60_000, requester: { scope: "system" }, now: now() }) },
     { name: "job admin list by status", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.list({ requester: tenant, status: "failed", limit: 50 }) },
     { name: "job admin list, newest first", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.list({ requester: tenant, limit: 50 }) },
-    { name: "job retention prune", touches: /\bjobs\b/i, rowsReadBudget: 4000, run: () => stores.jobs.prune({ completedTtlMs: 30 * DAY, limit: 50 }) },
+    { name: "job retention prune", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.prune({ completedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "schedule claim", touches: /\bschedules\b/i, rowsReadBudget: 600, run: () => stores.schedules.claimDueSchedules({ workerId: "scale-worker", limit: 10, leaseDurationMs: 60_000, now: now() }) },
     { name: "workflow admin list by status", touches: /workflows/i, rowsReadBudget: 600, run: () => stores.workflows.list({ status: "failed", limit: 50 }) },
     { name: "workflow instance prune", touches: /workflows/i, rowsReadBudget: 4000, run: () => stores.workflows.pruneInstances({ olderThanMs: 30 * DAY, limit: 50 }) },
