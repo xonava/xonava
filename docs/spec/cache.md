@@ -26,6 +26,14 @@ A tagged lookup MAY read the key nonce and the tag generations concurrently and 
 
 A CRUD cache MUST use per-entity and per-row invalidation instead of the tenant-wide `scope` tag only when it can prove that a cached read depends solely on the entity's own rows (no included entity, no read hook, no external search, and every ABAC condition well formed over the entity's own columns); it MUST keep the tenant-wide tag in every other case and when it cannot tell. An explicit entity setting overrides the rule. A read that keeps the tenant-wide tag MUST also carry the per-entity list or row tag, so a write that proved the narrow mode still retires it.
 
+### Choosing what is cached
+
+An entity's cache section MAY turn the cache off for one read route (`list: false`, `detail: false`), set the expiry of one route (`list.ttlMs`, `detail.ttlMs`) and set a size limit (`maxEntryBytes`). Each is enforced by the core cache service and the read routes, so it MUST mean the same over every adapter, and no adapter takes an option for it. An unknown key, a value that is not a positive safe integer, and a section that turns both routes off MUST be refused when the entity is defined. Omitted settings change nothing.
+
+- A route that is off MUST read fresh data and MUST NOT call the cache adapter for its answers. A rate limit that counts in the same adapter is separate and stays.
+- Writes MUST keep advancing the tags of both routes, also when one is off: during a rolling deployment a process of the previous version may still hold its answers.
+- With a size limit, a resolved value is measured once: the UTF-8 bytes of its JSON text, with an arbitrary-precision integer as its quoted decimal text, a set as an array and a map as an array of pairs. Measuring stops at the limit. A larger value, or one that cannot be measured, MUST be returned to every waiting caller and MUST cause no write at all (no value, key nonce or tag list). It is not an error. Without a limit nothing is measured. A lookup that joins one in flight takes that call's settings.
+
 In-flight coalescing MAY combine misses in one service instance. It MUST be bounded and MUST NOT imply cross-process single-flight behavior or provide correctness.
 
 ## Backend writes
@@ -57,7 +65,7 @@ Not done, because the counts do not support it:
 
 ## Errors
 
-Invalid keys produce canonicalization/validation failure. Missing correctness-critical capabilities produce capability/configuration failure. Provider failure MUST remain distinct from absence. A resolved value that the backend refuses to store MUST still be returned to the caller, and the refusal reported, in a correctness-critical cache too: the value is only resolved again. A failure to read a generation, to invalidate or to remove an entry MUST NOT be hidden this way. Telemetry MUST NOT disclose unsafe key/value data.
+Invalid keys produce canonicalization/validation failure. Missing correctness-critical capabilities produce capability/configuration failure. Provider failure MUST remain distinct from absence. A resolved value that the backend refuses to store MUST still be returned to the caller, and the refusal reported, in a correctness-critical cache too: the value is only resolved again. A stored value or key nonce that `getOrSet` cannot read MUST be reported and the resolver run, in a correctness-critical cache too. While the nonce cannot be read, at the start of the lookup or before the write, nothing MUST be stored: a delete on another instance leaves only a missing nonce, which could not be told from one that never existed. `get`, `has`, `set` and `delete` called directly on a correctness-critical service still fail. A failure to read a generation, to invalidate or to remove an entry MUST NOT be hidden this way. Telemetry MUST NOT disclose unsafe key/value data.
 
 ## Evolution and conformance
 

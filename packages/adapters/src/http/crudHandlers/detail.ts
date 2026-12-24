@@ -31,6 +31,7 @@ import {
   getRequestIp,
   assertCrudRouteBinding,
   normalizeCrudRequest,
+  routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
 } from "./shared"
@@ -184,8 +185,9 @@ export function createDetailHandler<
         publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached row cannot prove its freshness or say what served it.
+      const routeCache = routeCacheOf(options, "detail")
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+        routeCache !== undefined && cachePartition.canCache && declaredConsistency === undefined
       // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
       const cacheKey = useCache
         ? buildBoundedKey(
@@ -199,7 +201,9 @@ export function createDetailHandler<
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               cacheKey,
               resolveDetail,
-              shared.buildReadTags(requestContext, id, abacBundle)
+              shared.buildReadTags(requestContext, id, abacBundle),
+              routeCache?.ttlMs,
+              routeCache?.lookup
             )
           : await resolveDetail()
       if (

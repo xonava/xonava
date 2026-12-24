@@ -40,6 +40,7 @@ import {
   getRequestIp,
   assertCrudRouteBinding,
   normalizeCrudRequest,
+  routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
 } from "./shared"
@@ -600,8 +601,9 @@ export function createListHandler<
         publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached page cannot prove its freshness or say what served it.
+      const routeCache = routeCacheOf(options, "list")
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+        routeCache !== undefined && cachePartition.canCache && declaredConsistency === undefined
       // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
       // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
       const cacheKey = useCache
@@ -616,7 +618,9 @@ export function createListHandler<
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               cacheKey,
               resolveList,
-              shared.buildReadTags(requestContext, undefined, abacBundle)
+              shared.buildReadTags(requestContext, undefined, abacBundle),
+              routeCache?.ttlMs,
+              routeCache?.lookup
             )
           : await resolveList()
       if (

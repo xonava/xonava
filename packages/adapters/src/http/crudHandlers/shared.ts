@@ -1,3 +1,4 @@
+import type { GetOrSetOptions } from "@xonava/core/cache"
 import { requestIo } from "../requestIo"
 import { collectPredicateFields } from "@xonava/core/domain"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
@@ -627,6 +628,21 @@ export function resolveCacheInvalidation(
   if ((options.entity as { searchStrategy?: { kind?: string } }).searchStrategy?.kind === "fullText") return "entity+scope"
   if (bundle && !bundleIsSelfContained(bundle, options.moduleKey, options.entity.fields as Readonly<Record<string, unknown>>)) return "entity+scope"
   return "entity"
+}
+
+/**
+ * How a read route uses the cache, or `undefined` when it does not: the cache is off, or off for this route. Writes do
+ * not ask this. They advance the tags of both routes, because a process of the previous version may still hold answers.
+ */
+export function routeCacheOf(
+  options: Pick<CrudOptions<any, any, any, any, any>, "cache" | "adapterDeps">,
+  route: "list" | "detail",
+): { readonly ttlMs: number | undefined; readonly lookup: GetOrSetOptions } | undefined {
+  const { enabled, maxEntryBytes } = options.cache
+  const setting = options.cache[route]
+  if (enabled !== true || setting === false) return undefined
+  const telemetry = options.adapterDeps.telemetry
+  return { ttlMs: setting?.ttlMs, lookup: { ...(maxEntryBytes !== undefined ? { maxEntryBytes } : {}), ...(telemetry !== undefined ? { telemetry } : {}) } }
 }
 
 /** Longest row id that gets its own cache tag; a longer id falls back to the entity-wide tags on both sides. */
