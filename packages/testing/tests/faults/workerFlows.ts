@@ -11,7 +11,7 @@ import { ITEM, ITEM_ID, itemWorld, tables, TENANT, type Item, type ItemWorld } f
 import { START } from "./time"
 
 const SCOPE = { kind: "tenant", tenantId: TENANT } as const
-const WORKER = { scope: "tenant", tenantId: TENANT, actorId: "worker" } as const
+export const WORKER = { scope: "tenant", tenantId: TENANT, actorId: "worker" } as const
 
 const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms) })
 /** The job store of the database of `world`. */

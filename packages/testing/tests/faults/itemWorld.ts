@@ -35,10 +35,14 @@ export const ITEM: VersionedEntityDescriptor<Item> = {
 export const items = sqliteTable("items", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), name: text("name").notNull(), owner: text("owner").notNull(), version: integer("version").notNull() })
 const ITEMS_SQL = "CREATE TABLE items (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL)"
 
+/** The table of the bulk import: unique per tenant and sku. */
+export const bulkItems = sqliteTable("bulk_items", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), sku: text("sku").notNull(), name: text("name").notNull(), qty: integer("qty").notNull(), secret: text("secret"), owner: text("owner").notNull(), version: integer("version").notNull().default(1) })
+const BULK_ITEMS_SQL = "CREATE TABLE bulk_items (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, sku TEXT NOT NULL, name TEXT NOT NULL, qty INTEGER NOT NULL, secret TEXT, owner TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1)"
+
 let shared: Promise<Database> | undefined
 /** The database of this test file, emptied. */
 export async function emptyDatabase(): Promise<Database> {
-  const database = await (shared ??= openDatabase([ITEMS_SQL]))
+  const database = await (shared ??= openDatabase([ITEMS_SQL, BULK_ITEMS_SQL, "CREATE UNIQUE INDEX bulk_items_sku ON bulk_items (tenant_id, sku)"]))
   database.reset()
   return database
 }

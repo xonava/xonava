@@ -293,6 +293,27 @@ describe("audit and outbox preflight", () => {
   })
 })
 
+describe("a best-effort audit sink that never answers", () => {
+  it("holds the finished operation back for five seconds, then is reported as a failed effect", async () => {
+    vi.useFakeTimers()
+    try {
+      const events: { name: string; attributes?: Record<string, unknown> }[] = []
+      const audit = { action: "records.read", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "best-effort", required: false }
+      let answered = false
+      const run = runOperation({
+        operation: environment({ auditSink: { write: () => new Promise<void>(() => undefined) }, telemetry: { emit: (event: never) => { events.push(event) } } }),
+        definition: read({ audit }),
+        input: {},
+      }).then((result) => { answered = true; return result })
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(answered).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(run).resolves.toEqual({ value: 1 })
+      expect(events.find((event) => event.name === "operation.effect.failure")?.attributes).toMatchObject({ effectName: "audit-write", errorType: "TimeoutError" })
+    } finally { vi.useRealTimers() }
+  })
+})
+
 describe("audit record construction", () => {
   it("writes a transactional audit record with extracted old and new values", async () => {
     const write = vi.fn(async (_record: unknown) => undefined)

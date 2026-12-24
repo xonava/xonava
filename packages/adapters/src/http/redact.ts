@@ -5,6 +5,8 @@ const PHI_PATTERNS = [
   { pattern: /\b(?:\d[ -]*?){13,16}\b/g, replacement: "[card redacted]" },
 ]
 const REDACTION_MARKER = /^\[(?:redacted|email redacted|phone redacted|date redacted|card redacted)\]$/i
+/** A whole value in the form of a UUID is an identifier. Its digits can look like a phone or card number, and an audit record without its id is of no use. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SENSITIVE_KEYS = /(?:address|api.?key|auth|birth|card|clinical|diagnos|email|name|note|password|patient|phone|secret|ssn|symptom|token|medical|\bmrn\b)/i
 
 const isDigit = (c: number): boolean => c >= 48 && c <= 57
@@ -78,7 +80,7 @@ function redactEmails(text: string): string {
 }
 
 export function redactPhi(value: string): string {
-  if (REDACTION_MARKER.test(value)) return value
+  if (REDACTION_MARKER.test(value) || UUID.test(value)) return value
   let result = redactEmails(value)
   for (const { pattern, replacement } of PHI_PATTERNS) {
     result = result.replace(pattern, replacement)

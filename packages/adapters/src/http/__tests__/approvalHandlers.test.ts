@@ -4,7 +4,7 @@ import type { IdempotencyPort } from "@xonava/core/events"
 import { createOperation } from "@xonava/core/operation"
 import { type VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution } from "@xonava/core/security"
-import { bindAbacSecurityDigest, ForbiddenError, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
+import { bindAbacSecurityDigest, ConflictError, ForbiddenError, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
 import { describe, expect, it, vi } from "vitest"
 import { createInMemoryApprovalProvider } from "../../../../testing/src/in-memory-approvals"
 import { generateOpenApiDocument } from "../../openapi"
@@ -28,9 +28,9 @@ const bundle = (moduleKey: string, updates: readonly string[] = ["update"]) => b
   }],
 } as never)
 
-/** A replay cache over one map, enough to show which requests share a receipt. */
-function idempotencyPort(): SerializedResponseIdempotencyPort & { markCommittedInTransaction: () => Promise<void> } {
-  const rows = new Map<string, { fingerprint: string; result?: unknown }>()
+/** A replay cache over one map, enough to show which requests share a receipt. Like the real stores, it commits a reservation once. */
+function idempotencyPort(): SerializedResponseIdempotencyPort & { markCommittedInTransaction: (...args: never[]) => Promise<void> } {
+  const rows = new Map<string, { fingerprint: string; result?: unknown; committed?: boolean }>()
   return {
     acquire: async ({ scope, key, fingerprint }: { scope: string; key: string; fingerprint: string }) => {
       const row = rows.get(`${scope} ${key}`)
@@ -41,7 +41,11 @@ function idempotencyPort(): SerializedResponseIdempotencyPort & { markCommittedI
       return row.fingerprint !== fingerprint ? { outcome: "conflict" } : { outcome: "replay", result: row.result }
     },
     renew: async () => undefined,
-    markCommittedInTransaction: async () => undefined,
+    markCommittedInTransaction: async ({ scope, key }: { scope: string; key: string }) => {
+      const row = rows.get(`${scope} ${key}`)!
+      if (row.committed === true) throw new ConflictError("the reservation is already committed")
+      row.committed = true
+    },
     complete: async ({ scope, key, result }: { scope: string; key: string; result: unknown }) => { rows.get(`${scope} ${key}`)!.result = result },
     abandon: async ({ scope, key }: { scope: string; key: string }) => { rows.delete(`${scope} ${key}`) },
   } as never
