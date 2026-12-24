@@ -254,11 +254,11 @@ function assertSchema(value: unknown, where: string): asserts value is ContractS
 export function compileContractSchema(schema: ContractSchemaLike, entity: string, path = "$", depth = 0): OpenApiJsonObject {
   assertSchema(schema, `${entity} ${path}`)
   if (depth > MAX_DEPTH) throw new ConfigurationError(`${entity} ${path} nests deeper than ${String(MAX_DEPTH)} levels, to keep the document bounded. Fix: flatten the schema or split it into smaller ones.`)
-  const { node } = schema
+  // assertSchema has refused a content node.
+  const node = schema.node as Exclude<ContractNode, ContractContentNode>
   if (node.kind === "union") {
     return { oneOf: node.branches.map((branch, index) => compileContractSchema(branch, entity, `${path}|${String(index)}`, depth + 1)), discriminator: { propertyName: node.discriminator } }
   }
-  if (isContentNode(node)) throw new ConfigurationError(`${entity} ${path} is a ${node.kind} body, which has no JSON schema.`)
   if (node.kind === "field") return { ...fieldSchema(entity, path, node.descriptor), ...node.keywords } as OpenApiJsonObject
   if (node.kind === "array") {
     return {
