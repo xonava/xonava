@@ -57,6 +57,8 @@ export interface AppOptions {
   readonly maxRows?: number
   /** Answers each authorization of a job; false means the requester lost the right. */
   readonly allowed?: () => boolean
+  /** The entity's audit declaration. */
+  readonly audit?: Record<string, unknown>
   /** Replacements for the handler tests of the adapters package. */
   readonly runtime?: Record<string, unknown>
   readonly stores?: Record<string, unknown>
@@ -68,7 +70,7 @@ export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
   const audits: { action: string; values?: unknown }[] = []
   const entity = defineEntity<BulkItem, Partial<BulkItem>, Partial<BulkItem>>({
     moduleKey: MODULE, entity: bulkItemDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false,
-    audit: {},
+    audit: options.audit ?? {},
     validation: {
       createBody: z.object({ sku: z.string().min(1).max(40), name: z.string().min(1).max(200), qty: z.number().int().min(0), secret: z.string().optional(), owner: z.string() }).strict(),
       updateBody: z.object({ sku: z.string().min(1).max(40), name: z.string().min(1).max(200), qty: z.number().int().min(0), secret: z.string().nullable(), owner: z.string() }).partial().strict(),
@@ -173,6 +175,43 @@ export function defineBulkSuite(label: string, driver: BulkDriver): void {
       { sku: "d", name: "Dee", qty: -1, owner: "amy" },
       { sku: "e", name: "Eve", qty: 5, owner: "bob", secret: "s-1" },
     ]
+
+    it("keeps a durable audit in the writing transaction, and refuses it on a provider without transactions", async () => {
+      const staged: string[] = []
+      let outboxDown = false
+      const app = bulkApp(driver, {
+        audit: { auditGuarantee: "durable" },
+        runtime: { outboxSinkFactory: () => ({ append: async (record: { payload: { action: string } }) => { if (outboxDown) throw new Error("outbox down"); staged.push(record.payload.action) } }) },
+      })
+      const create = (sku: string) => app.crud.create(app.post("/items", { sku, name: sku, qty: 1, owner: "amy" }, { "idempotency-key": `durable-${sku}` }))
+      if (driver.provider().capabilities.interactiveTransactions !== true) {
+        expect((await create("a")).status).toBe(500)
+        expect(await app.items()).toEqual([])
+        expect(staged).toEqual([])
+        const optional = bulkApp(driver, { audit: { auditGuarantee: "durable", required: false, fallbackAuditGuarantee: "best-effort" }, runtime: { outboxSinkFactory: () => ({ append: async () => { throw new Error("no outbox without transactions") } }) } })
+        expect((await optional.crud.create(optional.post("/items", { sku: "b", name: "b", qty: 1, owner: "amy" }, { "idempotency-key": "durable-fallback" }))).status).toBe(201)
+        expect((await optional.items()).map((item) => item.sku)).toEqual(["b"])
+        return
+      }
+      const created = await create("a")
+      expect(created.status).toBe(201)
+      const { id, version } = await app.json(created)
+      const updated = await app.crud.update(new Request(`https://bulk.test/items/${id}`, { method: "PATCH", headers: { "content-type": "application/json", "if-match": String(version), "idempotency-key": "durable-update" }, body: JSON.stringify({ name: "renamed" }) }), { params: Promise.resolve({ id }) })
+      expect(updated.status).toBe(200)
+      const removed = await app.crud.delete(new Request(`https://bulk.test/items/${id}`, { method: "DELETE", headers: { "if-match": String((await app.json(updated)).version), "idempotency-key": "durable-delete" } }), { params: Promise.resolve({ id }) })
+      expect(removed.ok).toBe(true)
+      expect(staged).toEqual(["bulk_item.created", "bulk_item.updated", "bulk_item.deleted"])
+      // A sink that cannot stage takes the business write down with it: both are one transaction.
+      outboxDown = true
+      expect((await create("b")).status).toBe(500)
+      expect(await app.items()).toEqual([])
+      outboxDown = false
+      staged.length = 0
+      const jobId = await app.start(await app.upload(sample(3)))
+      expect((await app.drain(jobId)).status).toBe("succeeded")
+      expect(await app.items()).toHaveLength(3)
+      expect(staged.filter((action) => action === "bulk_item.created")).toHaveLength(3)
+    })
 
     it("imports exactly what the create handler accepts, and refuses what it refuses with the same code", async () => {
       const app = bulkApp(driver)

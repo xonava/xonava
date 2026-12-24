@@ -27,6 +27,7 @@ import {
   enforceFinalWrite,
   withScopedPersistence,
 } from "./shared"
+import { registerDurableAudit } from "./durableAudit"
 
 export function createCreateHandler<
   TRow extends SelectableRow,
@@ -222,6 +223,7 @@ export function createCreateHandler<
         }
       : {}),
   }
+  registerDurableAudit(definition, entity.name, options.audit?.fallbackAuditGuarantee)
   return createFrameworkWriteHandler({
     adapterDeps: shared.deps,
     requestNormalization: options.requestNormalization,

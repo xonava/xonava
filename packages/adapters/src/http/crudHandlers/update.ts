@@ -39,6 +39,7 @@ import {
   enforceFinalWrite,
   withScopedPersistence,
 } from "./shared"
+import { registerDurableAudit } from "./durableAudit"
 
 /**
  * Canonical If-Match concurrency transport parser (RFC 7232 entity-tag).
@@ -420,6 +421,7 @@ export function createUpdateHandler<
         }
       : {}),
   }
+  registerDurableAudit(definition, entity.name, options.audit?.fallbackAuditGuarantee)
   return createFrameworkWriteHandler({
     adapterDeps: shared.deps,
     requestNormalization: options.requestNormalization,

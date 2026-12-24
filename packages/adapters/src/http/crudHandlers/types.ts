@@ -82,6 +82,7 @@ export interface AuditConfig {
   emitOn?: ("create" | "update" | "delete")[]
   includeValues?: boolean
   readAudit?: boolean
+  fallbackAuditGuarantee?: "best-effort"
   fieldClassification?: import("@xonava/core/events").AuditFieldClassifications
   valueLimits?: import("@xonava/core/events").AuditValueLimits
   required?: boolean

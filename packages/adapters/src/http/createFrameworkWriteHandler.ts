@@ -29,6 +29,7 @@ import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
+import { definitionForProvider } from "./crudHandlers/durableAudit"
 
 /** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
 const auditSanitizer = revealingAuditSanitizer(redactPhiDeep)
@@ -407,6 +408,8 @@ export function createFrameworkWriteHandler<
         const operationPersistence = requestContext.scope.kind === "tenant"
           ? createTenantScopedPersistenceProvider(basePersistence, requestContext.scope.tenantId)
           : basePersistence
+        // Refused here, before an idempotency reservation, when the provider cannot honour the declared audit guarantee.
+        const definition = definitionForProvider(args.definition, operationPersistence)
          const auditSinkFactory = args.auditSinkFactory
            ? { create: (persistence: PersistenceProvider) => args.auditSinkFactory!(requestContext, persistence) }
            : undefined
@@ -692,7 +695,7 @@ export function createFrameworkWriteHandler<
             const runner = writeRunners.get(args)
             result = runner ? await runner(operationContext, resolvedInput) as TResult : await runOperation<TInput, TResult>({
               operation: operationContext,
-              definition: args.definition,
+              definition,
               input: resolvedInput,
               onBusinessResult: (businessResult) => {
                 businessResponse = args.toResponse ? args.toResponse(businessResult) : frameworkJson(businessResult)
