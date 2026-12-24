@@ -37,6 +37,8 @@ export default defineConfig({
     "@xonava/core/governance": path.resolve(import.meta.dirname, "../core/src/governance/index.ts"),
     "@xonava/core/webhooks": path.resolve(import.meta.dirname, "../core/src/webhooks/index.ts"),
     "@xonava/core": path.resolve(import.meta.dirname, "../core/src/index.ts"),
+    "@xonava/adapters/client": path.resolve(import.meta.dirname, "../adapters/src/client/index.ts"),
+    "@xonava/adapters/openapi": path.resolve(import.meta.dirname, "../adapters/src/openapi/index.ts"),
     "@xonava/adapters/bulk": path.resolve(import.meta.dirname, "../adapters/src/bulk/index.ts"),
     "@xonava/adapters/http": path.resolve(import.meta.dirname, "../adapters/src/http/index.ts"),
     "@xonava/adapters/server": path.resolve(import.meta.dirname, "../adapters/src/server/index.ts"),

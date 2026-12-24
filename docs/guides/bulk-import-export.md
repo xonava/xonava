@@ -83,11 +83,20 @@ running finishes unless `resolveSession` returns `null`. Cancel the job to stop 
 default, and add your CSRF header through the client's `headers`.
 
 ```ts
-const client = createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl: "https://api.example.com" })
+import { createOperationClient } from "@xonava/adapters/client"
+import { createBulkRouteContracts } from "@xonava/adapters/openapi"
+
+export const bulkClient = (baseUrl: string) => createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl })
+
 // A Blob or bytes, not a stream: the upload needs a Content-Length.
-const uploaded = await client.upload({ query: { format: "csv" }, body: file, contentType: "text/csv" })
-const part = await client.exportDownload({ query: { jobId, part: 1 } })
-if (part.ok) await new Response(part.data).blob() // part.responseHeaders["x-content-sha256"]
+export const uploadCsv = (client: ReturnType<typeof bulkClient>, file: Blob) =>
+  client.upload({ query: { format: "csv" }, body: file, contentType: "text/csv" })
+
+export async function downloadPart(client: ReturnType<typeof bulkClient>, jobId: string, part: number) {
+  const found = await client.exportDownload({ query: { jobId, part } })
+  if (!found.ok) return undefined
+  return { file: await new Response(found.data).blob(), sha256: found.responseHeaders["x-content-sha256"] }
+}
 ```
 
 A browser on another origin reads `content-disposition` and `x-content-sha256` only when your CORS setup lists them in
