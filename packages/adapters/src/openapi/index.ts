@@ -1,8 +1,10 @@
 export { generateOpenApiDocument } from "./generateOpenApiDocument"
 export { contractSchema, compileContractSchema, isContractSchema } from "./contractSchema"
-export type { ContractJson, ContractNode, ContractSchema, ContractSchemaLike, InferContractObject, InferContractSchema } from "./contractSchema"
+export type { BinaryContent, ContractContentNode, ContractContentOptions, ContractJson, ContractNode, ContractSchema, ContractSchemaLike, ContractUnionBranch, EmptyContent, InferContractObject, InferContractSchema, TextContent } from "./contractSchema"
 export { defineRouteContract, isRouteContract } from "./routeContract"
 export type {
+  ContentInput,
+  ContentOutput,
   ContractErrors,
   ContractParameters,
   RouteBody,
@@ -16,6 +18,7 @@ export type {
   RouteOutput,
   RouteParams,
   RouteQuery,
+  RouteResponseHeaders,
 } from "./routeContract"
 export { diffOpenApiDocuments, formatOpenApiDiff } from "./diffOpenApi"
 export type { OpenApiChange, OpenApiChangeKind, OpenApiDiff } from "./diffOpenApi"
