@@ -71,5 +71,6 @@ describe("the webhook address guard", () => {
 
   it("classifies hosts", () => {
     expect(["1.2.3.4", "[::1]", "x", "x.lan.", "example.com", "notlocal.example"].map(classifyWebhookHost)).toEqual(["ip", "ip", "local", "local", "name", "name"])
+    expect(["x.lan..", "...", "", `${".".repeat(50_000)}x.com`].map(classifyWebhookHost)).toEqual(["local", "local", "local", "name"])
   })
 })

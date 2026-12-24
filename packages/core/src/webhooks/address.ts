@@ -77,7 +77,9 @@ const LOCAL_SUFFIXES = ["localhost", "local", "internal", "intranet", "lan", "ho
  * decimal and bracketed every IPv6 literal. `local` is a single-label name or a name under a private suffix.
  */
 export function classifyWebhookHost(hostname: string): "ip" | "local" | "name" {
-  const host = hostname.toLowerCase().replace(/\.+$/, "")
+  let end = hostname.length
+  while (end > 0 && hostname[end - 1] === ".") end -= 1
+  const host = hostname.slice(0, end).toLowerCase()
   if (host.startsWith("[") || host.includes(":") || /^[\d.]+$/.test(host)) return "ip"
   if (!host.includes(".") || LOCAL_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))) return "local"
   return "name"

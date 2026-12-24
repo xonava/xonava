@@ -9,7 +9,7 @@ import type { IdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, durableProvenanceFromRequest } from "@xonava/core/security"
 import { generateWebhookSecret, signWebhook, standardWebhookVerifier, webhookOperationKey, type WebhookAction, type WebhookSendRequest, type WebhookStore } from "@xonava/core/webhooks"
-import { runWebhookStoreContractTests } from "@xonava/testing"
+import { runWebhookStoreContractTests } from "../../src/contracts/webhook-store"
 import { composeBillingReceiver, composeWebhooks } from "./webhooksGuideExample.js"
 
 export interface WebhookDriver {
