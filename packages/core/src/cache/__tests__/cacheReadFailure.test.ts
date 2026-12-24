@@ -93,6 +93,17 @@ describe.each([{ correctnessCritical: true }, { correctnessCritical: false }])("
     await expect(cache.getOrSet("k", async () => "new", ["rows"])).resolves.toBe("new")
   })
 
+  it.each([42, "", "x".repeat(65)])("replaces a stored nonce that is none: %s", async (malformed) => {
+    const b = backend()
+    const cache = new CacheService({ adapter: b.adapter, correctnessCritical })
+    await cache.getOrSet("k", async () => "stored", ["rows"])
+    const nonceKey = [...b.values.keys()].find(isNonce)!
+    b.values.set(nonceKey, malformed)
+    await expect(cache.getOrSet("k", async () => "fresh", ["rows"])).resolves.toBe("fresh")
+    expect(b.values.get(nonceKey)).toMatch(/^[0-9a-f-]{36}$/)
+    await expect(cache.getOrSet("k", async () => "unused", ["rows"])).resolves.toBe("fresh")
+  })
+
   it("callers that share the lookup get its value", async () => {
     const b = backend()
     b.state.unreadable = isNonce

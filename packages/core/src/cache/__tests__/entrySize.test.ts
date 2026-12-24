@@ -43,6 +43,10 @@ describe("the size of a cache entry", () => {
     for (const cycle of [direct, late]) for (const limit of [100, Number.MAX_SAFE_INTEGER]) expect(exceedsEntryBytes(cycle, limit)).toBe(true)
   })
 
+  it("refuses every smaller limit, also one that ends exactly after a member", () => {
+    for (const value of [[1, 2, 3], { a: 1, b: 2, c: 3 }]) for (let limit = 1; limit < jsonBytes(value); limit++) expect(exceedsEntryBytes(value, limit), String(limit)).toBe(true)
+  })
+
   it("stops at the limit", () => {
     let visited = 0
     const rows = Array.from({ length: 1_000 }, () => ({ get a() { visited++; return "0123456789" } }))
