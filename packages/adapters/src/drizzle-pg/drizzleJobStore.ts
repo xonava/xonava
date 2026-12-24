@@ -596,9 +596,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const id = this.jobs.id!
     const tables = pgHoldTables(getTableConfig(this.jobsTable as never).schema)
     const tenant = (this.jobs as Record<string, AnyColumn | undefined>).tenantId
-    const expired = sql`${this.expiredJobs(completedTtlMs)} AND ${tenantNotHeld(tables, tenant)}`
+    const expired = this.expiredJobs(completedTtlMs)
+    // The holds are read where the rows are picked and locked. The outer condition runs in the same statement on the same snapshot,
+    // so reading them there again could not find another hold; it would only cost one more lookup per row.
     const removed = await this.db.delete(this.jobsTable)
-      .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
+      .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} AND ${tenantNotHeld(tables, tenant)} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })
     // The orphan sweep reads the execution history without an index that could serve it, so it runs only after a batch that deleted jobs
     // (the only way a crash between the two deletes leaves orphans); an idle prune costs one indexed read of `jobs`.
