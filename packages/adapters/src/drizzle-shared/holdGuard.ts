@@ -33,23 +33,37 @@ export const D1_HOLD_TABLES: HoldTables = Object.freeze({ holds: "framework_gove
 /** The base64url text every tenant scope id starts with (its first 15 bytes are fixed). */
 const TENANT_SCOPE_PREFIX = encodeExecutionScopeId({ kind: "tenant", tenantId: "x" }).slice(0, "fscope:v1:".length + 20)
 
-function match(row: HeldBy): string {
-  if (row === "any") return "1=1"
+/**
+ * True when no active hold keeps a row: none of the row's own tenant or scope, and none at all when the row names neither
+ * (`named` is false). Two subqueries, not one with an OR: an OR makes the database compare every active hold with every row,
+ * while the first of these is an index lookup and the second runs once per statement.
+ */
+function free(tables: HoldTables, own: SQL<unknown>, named: SQL<unknown>, share: SQL<unknown>): SQL<unknown> {
+  const active = sql.raw(`SELECT 1 FROM ${tables.holds} h WHERE h.released_at IS NULL`)
+  return sql`NOT EXISTS (${active} AND ${own}${share}) AND (${named} OR NOT EXISTS (${active}${share}))`
+}
+
+function freeText(tables: HoldTables, row: HeldBy, share: string): string {
+  const active = `SELECT 1 FROM ${tables.holds} h WHERE h.released_at IS NULL`
+  if (row === "any") return `NOT EXISTS (${active}${share})`
   // A bare column name would bind to the holds table inside the subquery, not to the row under deletion.
   if (/^(tenant_id|scope_id)$/.test("tenant" in row ? row.tenant : row.scope)) throw new LegalHoldError("unqualified hold column")
-  if ("tenant" in row) return `(${row.tenant} IS NULL OR h.tenant_id = ${row.tenant})`
-  return `(h.scope_id = ${row.scope} OR ${row.scope} NOT LIKE '${TENANT_SCOPE_PREFIX}%')`
+  const [own, named] = "tenant" in row
+    ? [`h.tenant_id = ${row.tenant}`, `${row.tenant} IS NOT NULL`]
+    : [`h.scope_id = ${row.scope}`, `${row.scope} LIKE '${TENANT_SCOPE_PREFIX}%'`]
+  return `NOT EXISTS (${active} AND ${own}${share}) AND (${named} OR NOT EXISTS (${active}${share}))`
 }
 
 /**
  * What a deleting statement evaluates before it reads the holds, ending in `AND `. On MySQL it shares the gate row. On
  * PostgreSQL READ COMMITTED reads holds as they are and pays nothing; an older snapshot locks the gate row and fails with a
- * serialization error when a hold was placed after it.
+ * serialization error when a hold was placed after it. The outer SELECT names no column of the row under deletion, so PostgreSQL
+ * runs it once per statement and not once per row.
  */
 function gatePrefix(tables: HoldTables): string {
   if (tables.gate !== undefined) return `EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1 FOR SHARE) AND `
   if (tables.snapshotGate === undefined) return ""
-  return `CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN true ELSE EXISTS (SELECT 1 FROM ${tables.snapshotGate} g WHERE g.id = 1 FOR SHARE) END AND `
+  return `(SELECT CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN true ELSE EXISTS (SELECT 1 FROM ${tables.snapshotGate} g WHERE g.id = 1 FOR SHARE) END) AND `
 }
 
 /**
@@ -59,7 +73,7 @@ function gatePrefix(tables: HoldTables): string {
 export function notHeld(tables: HoldTables, row: HeldBy, lock = true): string {
   const share = lock && tables.gate !== undefined ? " FOR SHARE" : ""
   const gate = lock ? gatePrefix(tables) : ""
-  return `(${gate}NOT EXISTS (SELECT 1 FROM ${tables.holds} h WHERE h.released_at IS NULL AND ${match(row)}${share}))`
+  return `(${gate}${freeText(tables, row, share)})`
 }
 
 /** A literal inside the statement, so a guard binds no parameter (D1 allows 100). Backslashes are refused: MySQL reads them as escapes. */
@@ -124,7 +138,7 @@ const SCOPED_ENTITIES: ReadonlySet<string> = new Set([SERVICE_ACCOUNT_ENTITY.nam
 function scopeColumnNotHeld(tables: HoldTables, scope: AnyColumn, lock = true): SQL<unknown> {
   const share = lock && tables.gate !== undefined ? sql.raw(" FOR SHARE") : sql``
   const gate = lock ? sql.raw(gatePrefix(tables)) : sql``
-  return sql`(${gate}NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL AND (h.scope_id = ${scope} OR ${scope} NOT LIKE ${sql.raw(`'${TENANT_SCOPE_PREFIX}%'`)})${share}))`
+  return sql`(${gate}${free(tables, sql`h.scope_id = ${scope}`, sql`${scope} LIKE ${sql.raw(`'${TENANT_SCOPE_PREFIX}%'`)}`, share)})`
 }
 
 /** The guard of a drizzle statement over a table with an optional tenant column. */
@@ -132,7 +146,7 @@ export function tenantNotHeld(tables: HoldTables, tenant: AnyColumn | undefined,
   if (tenant === undefined) return sql.raw(notHeld(tables, "any", lock)) as SQL<unknown>
   const share = lock && tables.gate !== undefined ? sql.raw(" FOR SHARE") : sql``
   const gate = lock ? sql.raw(gatePrefix(tables)) : sql``
-  return sql`(${gate}NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL AND (${tenant} IS NULL OR h.tenant_id = ${tenant})${share}))`
+  return sql`(${gate}${free(tables, sql`h.tenant_id = ${tenant}`, sql`${tenant} IS NOT NULL`, share)})`
 }
 
 export function auditNotHeld(table: unknown, tables: HoldTables, lock = true): SQL<unknown> {

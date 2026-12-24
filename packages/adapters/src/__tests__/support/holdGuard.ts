@@ -4,7 +4,7 @@
  */
 export function withoutHoldGuard(text: string): string {
   // PostgreSQL's snapshot gate is part of the condition.
-  let out = text.replace(/CASE WHEN current_setting\('transaction_isolation'\) = 'read committed' THEN true ELSE EXISTS \(SELECT 1 FROM \S*governance_gate g WHERE g\.id = 1 FOR SHARE\) END AND /g, "")
+  let out = text.replace(/\(SELECT CASE WHEN current_setting\('transaction_isolation'\) = 'read committed' THEN true ELSE EXISTS \(SELECT 1 FROM \S*governance_gate g WHERE g\.id = 1 FOR SHARE\) END\) AND /g, "")
   for (;;) {
     const found = /\((?:EXISTS \(SELECT 1 FROM \S*governance_gate\S* g |NOT EXISTS \(SELECT 1 FROM \S*governance_holds\S* h )/.exec(out)
     if (!found) return out
