@@ -8,15 +8,18 @@ import {mysqlQualifiedTable,resolveMySqlTableNames,type MySqlTableOptions} from 
 
 const parsed=<T>(value:unknown):T|null=>value===null||value===undefined?null:typeof value==="string"?JSON.parse(value) as T:value as T
 const retryable=(error:unknown)=>{const value=error as {errno?:number;code?:string};return value.errno===1213||value.errno===1205||value.code==="ER_LOCK_DEADLOCK"||value.code==="ER_LOCK_WAIT_TIMEOUT"}
+/** Longest random wait before a retry. Without one, transactions that deadlocked together start again together. */
+const MAX_RETRY_DELAY_MS=100
 const withTransactionRetry=async<T>(pool:Pick<Pool,"getConnection">,work:(connection:PoolConnection)=>Promise<T>):Promise<T>=>{
   for(let attempt=0;;attempt++){
     const connection=await pool.getConnection()
     try{await connection.beginTransaction();const result=await work(connection);await connection.commit();return result}
-    catch(error){await connection.rollback();if(attempt<12&&retryable(error))continue;throw error}
+    catch(error){await connection.rollback();if(attempt>=12||!retryable(error))throw error}
     finally{connection.release()}
+    await new Promise(resolve=>setTimeout(resolve,Math.random()*Math.min(2**attempt,MAX_RETRY_DELAY_MS)))
   }
 }
-/** Insert-then-lock rounds tried when a prune removes the row in between. */
+/** Insert-then-lock rounds tried before giving up. */
 const LOCK_ATTEMPTS=3
 /**
  * The database clock as epoch milliseconds, computed from UTC_TIMESTAMP so neither the session `time_zone` nor the driver's
@@ -62,14 +65,18 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   async transact<TResult>(key:TKey,transition:Parameters<AtomicRecordBackend<TKey,TRecord>["transact"]>[1]):Promise<TResult>{
     const recordKey=this.encodeKey(key)
     return withTransactionRetry(this.pool,async connection=>{
-      // Lock the row; the placeholder is inserted only when the lock found none, and the pair is retried if a prune deletes the row between insert and lock.
+      // Lock the row. Locking a row that is not there locks the gap around it (REPEATABLE READ), and two transactions that hold one gap
+      // block each other's insert into it, so the gap is given back before the placeholder is inserted. ON DUPLICATE KEY takes the
+      // exclusive lock at once; INSERT IGNORE would share it and deadlock when two callers upgrade.
       let current:{record:unknown}|undefined
       for(let attempt=0;current===undefined;attempt++){
         const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=? FOR UPDATE`,[recordKey])
         current=(rows as {record:unknown}[])[0]
         if(current!==undefined)break
         if(attempt===LOCK_ATTEMPTS)throw new Error("Atomic-record row could not be locked")
-        await connection.query(`INSERT IGNORE INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0)`,[recordKey])
+        await connection.rollback()
+        await connection.beginTransaction()
+        await connection.query(`INSERT INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE record_key=record_key`,[recordKey])
       }
       const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
       const now=databaseInstant((times as {now:unknown}[])[0]!.now)
@@ -108,7 +115,7 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
     }finally{connection.release()}
   }
 }
-export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT IGNORE INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0)`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`);const outcome=change(parsed<StoredLease>((rows as {lease:unknown}[])[0]?.lease),databaseInstant((times as {now:unknown}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:StoredLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,${DB_NOW_MS} now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:unknown}[])[0]!;return {lease:parsed<StoredLease>(row.lease),backendNow:databaseInstant(row.now)}}finally{connection.release()}}}
+export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`);const outcome=change(parsed<StoredLease>((rows as {lease:unknown}[])[0]?.lease),databaseInstant((times as {now:unknown}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:StoredLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,${DB_NOW_MS} now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:unknown}[])[0]!;return {lease:parsed<StoredLease>(row.lease),backendNow:databaseInstant(row.now)}}finally{connection.release()}}}
 const inboxKey=(key:InboxKey)=>`${key.scopeId}:${key.consumerKey}:${key.messageId}`
 const outboxKey=(key:OutboxDeliveryKey)=>`${key.scopeId}:${key.messageId}`
 /** Production table names for the inbox/outbox delivery records and fenced leases. */
