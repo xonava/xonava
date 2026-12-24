@@ -18,6 +18,8 @@ import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } 
 import { SCALE_ASSIGNED, SCALE_LINK, SEED_SCALE_LINKS, scaleAssignedDescriptor, scaleLinkDescriptor } from "./membership.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { fullScansOf, isBounded, readMySqlPlan } from "@xonava/adapters/cli"
+import { machineIdentityScenarios, seedApiKeys } from "./machineIdentity.js"
+import { registerMachineIdentityEntities } from "@xonava/adapters/drizzle-mysql"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -42,7 +44,7 @@ const chainHandle = createDrizzleMySqlAuditChain({ db: drizzle(pool), table: sch
 const fillers: Record<string, string> = { varchar: "'x'", text: "'x'", mediumtext: "'x'", longtext: "'x'", int: "0", bigint: "0", smallint: "0", tinyint: "0", double: "0", datetime: "UTC_TIMESTAMP(3)", json: "CAST('{}' AS JSON)" }
 const links = mysqlTable("scale_links", { id: varchar("id", { length: 100 }).notNull(), rowId: varchar("row_id", { length: 100 }).notNull(), memberId: varchar("member_id", { length: 100 }).notNull() })
 const assigned = new DrizzleMySqlEntityRegistry().register(scaleAssignedDescriptor, items, itemsEntity.columnMap).register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
-const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "scale_items", "scale_docs", "scale_sealed"])
+const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
 
 const dialect: SeedDialect = {
   run: async (sql) => {
@@ -89,14 +91,18 @@ beforeAll(async () => {
   await seedScaleTables(dialect, { jobs: "jobs", schedules: "schedules", workflows: "workflows", workflowUpdatedAt: "updated_at", audit: "audit", outboxEvents: "outbox", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "atomic_records", inboxRecords: null, approvals: "approval_proposals" }, sizes)
   await planner.query("CREATE TABLE scale_links (id VARCHAR(100) NOT NULL, row_id VARCHAR(100) NOT NULL, member_id VARCHAR(100) NOT NULL, PRIMARY KEY (row_id, member_id), KEY scale_links_member_idx (member_id, row_id)) ENGINE=InnoDB")
   for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
+  await seedApiKeys(dialect, "api_keys", sizes.jobs)
   await seedSealedRows(createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === SCALE_SEALED ? sealedEntity : undefined } as never }))
   for (const table of big) await planner.query(`ANALYZE TABLE ${table}`)
 })
 afterAll(async () => { await pool.end(); await planner.end(); if (!process.env.SCALE_KEEP) await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await admin.end() })
 
-const scenarios = buildScenarios({
+const machine = new DrizzleMySqlEntityRegistry()
+registerMachineIdentityEntities(machine, schema)
+const providerOf = () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name.startsWith("xonava") ? machine.get(name) : name === SCALE_ASSIGNED || name === SCALE_LINK ? assigned.get(name) : name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never })
+const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildScenarios({
   approvals: () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, registry: registerMySqlApprovalEntities(new DrizzleMySqlEntityRegistry(), schema) }),
-  provider: () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === SCALE_ASSIGNED || name === SCALE_LINK ? assigned.get(name) : name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never }),
+  provider: providerOf,
   jobs: jobStore as never,
   schedules: new DrizzleMySqlScheduleStore(pool) as never,
   workflows: new DrizzleMySqlWorkflowStore(pool) as never,
@@ -112,5 +118,5 @@ const scenarios = buildScenarios({
   seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
   seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
   fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
-})
+})]
 defineScaleSuite({ label: "mysql", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

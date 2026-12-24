@@ -20,6 +20,10 @@ import { defineEntity } from "../../entity/defineEntity"
 import { createRetentionRunner } from "../../execution/retentionRunner"
 import { APPROVAL_DECISION_ENTITY, APPROVAL_ENTITY, APPROVAL_WRITABLE_FIELDS, approvalRetentionPrune, createApprovalService, type ApprovalAction, type ApprovalServiceOptions, type ApprovalView, type OperationApprovalConfig } from ".."
 import { createMemory, type Row } from "./memory"
+import { createMachineIdentity } from "../../machine-identity"
+import { principalRestriction } from "../../domain/principalRestriction"
+import { createOperationServices } from "../../operation/operationServices"
+import { memoryStore, requestFor, clockAt } from "../../machine-identity/__tests__/harness"
 
 interface Order { id: string; tenantId: string; amount: number; version: number }
 const ORDER: VersionedEntityDescriptor<Order> = {
@@ -125,7 +129,11 @@ function setup(options: { transactions?: boolean; approval?: Partial<OperationAp
     if (amount > 100) await approve(view, "dave")
     return view
   }
-  return { memory, service, operation, env, seed, order, change, propose, approve, apply, approved, revoked, denied, actions, fail, advance: (ms: number) => { now += ms } }
+  const envFor = (context: RequestContext): OperationEnvironment => createOperationContext({
+    persistence: memory.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, request: context,
+    auditSinkFactory: memory.auditSinkFactory, clock: { now: () => new Date(now) }, idGenerator: () => `id-${++ids}`,
+  })
+  return { memory, service, operation, env, envFor, seed, order, change, propose, approve, apply, approved, revoked, denied, actions, fail, advance: (ms: number) => { now += ms } }
 }
 
 const variants = [
@@ -636,5 +644,96 @@ describe("definitions", () => {
     expect(() => createApprovalService({ operations: [operation, operation], authorize: () => true, resolveIdentity: () => null })).toThrow("twice")
     expect(() => createApprovalService({ operations: [], authorize: () => true } as never)).toThrow("Fix:")
     expect(() => createApprovalService({ operations: [], authorize: () => true, resolveIdentity: () => null, maxPayloadBytes: 0 })).toThrow("maxPayloadBytes")
+  })
+})
+
+describe("proposals made and decided with API keys", () => {
+  const ALL = ["orders.amount", "xonava.approvals.propose", "xonava.approvals.approve", "xonava.approvals.apply"]
+  const scopesOf = (...operations: string[]) => operations.map((key) => `operation:${key}`)
+
+  async function keys(authorizeRun?: Parameters<typeof setup>[0] extends infer O ? O extends { authorizeRun?: infer A } ? A : never : never) {
+    const clock = clockAt(NOW)
+    const identity = createMachineIdentity({
+      store: memoryStore().store, environment: { runtimeCapabilities: { deferredExecution: false, cache: false }, services: createOperationServices({ clock }) },
+      authorize: () => true, scopes: { operations: ALL, entities: {} },
+    })
+    const admin = requestFor(request("admin").identity, { kind: "tenant", tenantId: "tenant-1" }, "admin", clock)
+    const t = setup({ ...(authorizeRun ? { authorizeRun } : {}), service: {
+      authorityRevalidator: identity.authorityRevalidator(),
+      // The host builds the context from the identity it is given, which carries the key's restriction.
+      resolveIdentity: ({ identity: stored }) => ({ request: stored.actor.kind === "service" ? requestFor(stored, { kind: "tenant", tenantId: "tenant-1" }, "orders.amount", clock) : request(stored.actor.id), enforceAbac: null }),
+    } })
+    await t.seed()
+    const key = async (name: string, ...scopes: string[]) => {
+      const account = await identity.createAccount(admin, { name, owner: "o" })
+      const issued = await identity.createKey(admin, { accountId: account.id, scopes: scopesOf(...scopes) })
+      const caller = await identity.authenticate(issued.secret!.reveal())
+      return { account, keyId: issued.key.keyId, env: t.envFor(requestFor(caller.identity, caller.scope, "orders.amount", clock)), identity: caller.identity }
+    }
+    const input = { operationKey: "orders.amount", input: { orderId: "order-1", amount: 50 } }
+    return { t, identity, admin, key, input, clock }
+  }
+  const act = (view: ApprovalView) => ({ approvalId: view.id, inputDigest: view.inputDigest })
+
+  it("refuses to propose an operation the key's scopes do not name", async () => {
+    const k = await keys()
+    const proposer = await k.key("p", "xonava.approvals.propose")
+    await expect(k.t.service.propose(proposer.env, k.input)).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
+  })
+
+  it("runs what a key proposed under that key's restriction when someone else applies it", async () => {
+    const ran: unknown[] = []
+    const k = await keys((operation) => {
+      const identity = operation.request!.identity
+      ran.push(principalRestriction(identity.actor)?.operations)
+      return { allowed: true, plan: createUnrestrictedMutationPlan({ identity, scope: operation.request!.scope, writableFields: new Set(["id", "tenantId", "amount", "version"]) }) }
+    })
+    const proposer = await k.key("p", "xonava.approvals.propose", "orders.amount")
+    const view = await k.t.service.propose(proposer.env, k.input)
+    await k.t.approve(view)
+    ran.length = 0
+    await k.t.apply(view) // carol, a person, applies it
+    expect(k.t.order().amount).toBe(50)
+    expect(ran.length).toBeGreaterThan(0)
+    for (const operations of ran) expect(operations).toEqual(["orders.amount", "xonava.approvals.propose"])
+  })
+
+  it("refuses apply once the proposing key is revoked or its account disabled", async () => {
+    for (const stop of ["revoke", "disable"] as const) {
+      const k = await keys()
+      const proposer = await k.key("p", "xonava.approvals.propose", "orders.amount")
+      const view = await k.t.service.propose(proposer.env, k.input)
+      await k.t.approve(view)
+      if (stop === "revoke") await k.identity.revokeKey(k.admin, { keyId: proposer.keyId })
+      else await k.identity.setAccountStatus(k.admin, { accountId: proposer.account.id, status: "disabled" })
+      await expect(k.t.apply(view)).rejects.toMatchObject({ code: "FORBIDDEN" })
+      expect(k.t.order().amount).toBe(1)
+    }
+  })
+
+  it("lets a key approve only when its scopes name approve, and refuses apply once that key is revoked", async () => {
+    const k = await keys()
+    const view = await k.t.service.propose(k.t.env("alice"), k.input)
+    const without = await k.key("a", "orders.amount", "xonava.approvals.apply")
+    await expect(k.t.service.approve(without.env, act(view))).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
+    const approver = await k.key("b", "xonava.approvals.approve")
+    await k.t.service.approve(approver.env, act(view))
+    await k.identity.revokeKey(k.admin, { keyId: approver.keyId })
+    await expect(k.t.apply(view)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(k.t.order().amount).toBe(1)
+  })
+
+  it("refuses an identity resolved without the key's restriction, or with no way to check the key", async () => {
+    const k = await keys()
+    const proposer = await k.key("p", "xonava.approvals.propose", "orders.amount")
+    const view = await k.t.service.propose(proposer.env, k.input)
+    await k.t.approve(view)
+    const service = (options: Partial<ApprovalServiceOptions>) => createApprovalService({ operations: [k.t.operation], authorize: () => true, ...options } as ApprovalServiceOptions)
+    // Same account id, no restriction: the scopes would be lost.
+    const widened = service({ authorityRevalidator: k.identity.authorityRevalidator(), resolveIdentity: ({ identity }) => ({ request: request(identity.actor.id), enforceAbac: null }) })
+    await expect(widened.apply(k.t.env("carol"), act(view))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const unchecked = service({ resolveIdentity: ({ identity }) => ({ request: identity.actor.kind === "service" ? requestFor(identity, { kind: "tenant", tenantId: "tenant-1" }, "orders.amount", k.clock) : request(identity.actor.id), enforceAbac: null }) })
+    await expect(unchecked.apply(k.t.env("carol"), act(view))).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    expect(k.t.order().amount).toBe(1)
   })
 })

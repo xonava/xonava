@@ -2,6 +2,26 @@
 
 exports[`D1 framework schema > declares every framework table as the reference migrations create it 1`] = `
 {
+  "apiKeys": [
+    "table api_keys",
+    "column id text [SQLiteText] not null primary key",
+    "column scope_id text [SQLiteText] not null",
+    "column account_id text [SQLiteText] not null",
+    "column secret_hash text [SQLiteText] not null",
+    "column last_four text [SQLiteText] not null",
+    "column scopes text [SQLiteTextJson] not null",
+    "column created_by text [SQLiteText] not null",
+    "column created_at integer [SQLiteTimestamp] not null",
+    "column expires_at integer [SQLiteTimestamp]",
+    "column revoked_at integer [SQLiteTimestamp]",
+    "column revoked_by text [SQLiteText]",
+    "column last_used_at integer [SQLiteTimestamp]",
+    "column successor_key_id text [SQLiteText]",
+    "column revision integer [SQLiteInteger] not null",
+    "index api_keys_account_idx (scope_id, account_id, id)",
+    "index api_keys_expires_idx (expires_at)",
+    "index api_keys_revoked_idx (revoked_at)",
+  ],
   "approvalDecisions": [
     "table approval_decisions",
     "column id text [SQLiteText] not null primary key",
@@ -191,6 +211,13 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column lease text [SQLiteText]",
     "column revision integer [SQLiteInteger] not null default 0",
   ],
+  "machineIdentityClaims": [
+    "table machine_identity_claims",
+    "column id text [SQLiteText] not null primary key",
+    "column fingerprint text [SQLiteText] not null",
+    "column target_id text [SQLiteText] not null",
+    "index machine_identity_claims_target_idx (target_id)",
+  ],
   "outboxDeliveryRecords": [
     "table framework_outbox_delivery_records",
     "column record_key text [SQLiteText] not null primary key",
@@ -265,6 +292,21 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "primary key framework_sequences_scope_id_name_period_pk (scope_id, name, period)",
     "index framework_sequences_name_period_idx (name, period)",
     "check framework_sequences_value_check value > 0",
+  ],
+  "serviceAccounts": [
+    "table service_accounts",
+    "column id text [SQLiteText] not null primary key",
+    "column scope_id text [SQLiteText] not null",
+    "column name text [SQLiteText] not null",
+    "column status text [SQLiteText] not null",
+    "column owner text [SQLiteText] not null",
+    "column attributes text [SQLiteTextJson] not null",
+    "column created_by text [SQLiteText] not null",
+    "column created_at integer [SQLiteTimestamp] not null",
+    "column updated_at integer [SQLiteTimestamp] not null",
+    "column revision integer [SQLiteInteger] not null",
+    "index service_accounts_scope_idx (scope_id, id)",
+    "check service_accounts_status_check status IN ('active','disabled')",
   ],
   "tagGenerations": [
     "table tag_generations",

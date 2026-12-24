@@ -30,7 +30,10 @@ export interface WorkerThreadPoolOptions {
   readonly size: number
   /** Tasks that may wait for a thread, 0 to 10000. Default `size`. */
   readonly maxQueue?: number
-  /** Node's per-thread memory limits, for example `{ maxOldGenerationSizeMb: 256 }`. */
+  /**
+   * Node's per-thread memory limits, for example `{ maxOldGenerationSizeMb: 256 }`. Node ignores them when the process
+   * runs with a heap flag such as `--max-old-space-size`; the pool then refuses to start.
+   */
   readonly resourceLimits?: ResourceLimits
   /** How long an aborted task has to stop before its thread is terminated. Default 500, at most 60000. */
   readonly stopGraceMs?: number
@@ -61,7 +64,8 @@ export interface WorkerThreadPool {
 // Plain CommonJS source rather than a second file: it runs unchanged from `src` and from `dist`.
 const THREAD_SOURCE = `
 "use strict"
-const { workerData } = require("node:worker_threads")
+const { workerData, resourceLimits } = require("node:worker_threads")
+const heapMb = require("node:v8").getHeapStatistics().heap_size_limit / 1048576
 const port = workerData.port
 import(workerData.module).then((tasks) => {
   let current
@@ -81,7 +85,7 @@ import(workerData.module).then((tasks) => {
     }
     try { port.postMessage({ type: "done", id, output }) } catch (error) { port.postMessage({ type: "unsendable", id, error: String(error) }) }
   })
-  port.postMessage({ type: "ready", tasks: Object.keys(tasks).filter((name) => typeof tasks[name] === "function") })
+  port.postMessage({ type: "ready", heapMb, youngMb: resourceLimits.maxYoungGenerationSizeMb, tasks: Object.keys(tasks).filter((name) => typeof tasks[name] === "function") })
 })
 `
 
@@ -167,6 +171,7 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
   let crashes = 0
   let nextId = 0
   let started = false
+  let ignoredLimitMb: number | undefined
   let closing: Promise<void> | undefined
   let drained: (() => void) | undefined
 
@@ -227,10 +232,15 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
     crashes = 0
   }
 
-  const receive = (thread: Thread, message: { type: string; id?: number; tasks?: string[]; output?: unknown; value?: unknown; error?: unknown; name?: string; permanent?: boolean }): void => {
+  const receive = (thread: Thread, message: { type: string; id?: number; heapMb?: number; youngMb?: number; tasks?: string[]; output?: unknown; value?: unknown; error?: unknown; name?: string; permanent?: boolean }): void => {
     if (message.type === "ready") {
       thread.ready = true
-      if (!started) tasks = Object.freeze(message.tasks!)
+      if (!started) {
+        tasks = Object.freeze(message.tasks!)
+        // V8 rounds the young generation up, to less than twice its limit.
+        const oldMb = options.resourceLimits?.maxOldGenerationSizeMb
+        if (oldMb !== undefined && message.heapMb! > oldMb + 2 * message.youngMb! + 8) ignoredLimitMb = Math.round(message.heapMb!)
+      }
       else thread.worker.unref()
       dispatch()
       return
@@ -326,6 +336,10 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
   } catch (error) {
     await shut()
     throw new ConfigurationError(`Worker thread pool could not start ${moduleUrl}: ${error instanceof Error ? error.message : String(error)}. Fix: point module at a built ES module that exports the task functions.`)
+  }
+  if (ignoredLimitMb !== undefined) {
+    await shut()
+    throw new ConfigurationError(`Worker thread pool resourceLimits have no effect: a Node heap flag gives each thread ${ignoredLimitMb} MB. Fix: remove --max-old-space-size, --max-old-space-size-percentage and --max-semi-space-size from NODE_OPTIONS and the node command, or omit resourceLimits.`)
   }
   started = true
   for (const thread of threads) thread.worker.unref()

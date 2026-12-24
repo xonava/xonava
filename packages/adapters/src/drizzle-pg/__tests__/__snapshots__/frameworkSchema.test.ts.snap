@@ -2,6 +2,26 @@
 
 exports[`PostgreSQL framework schema > declares every framework table as the reference migrations create it 1`] = `
 {
+  "apiKeys": [
+    "table api_keys",
+    "column id text [PgText] not null primary key",
+    "column scope_id text [PgText] not null",
+    "column account_id text [PgText] not null",
+    "column secret_hash text [PgText] not null",
+    "column last_four text [PgText] not null",
+    "column scopes jsonb [PgJsonb] not null",
+    "column created_by text [PgText] not null",
+    "column created_at timestamp with time zone [PgTimestamp] not null",
+    "column expires_at timestamp with time zone [PgTimestamp]",
+    "column revoked_at timestamp with time zone [PgTimestamp]",
+    "column revoked_by text [PgText]",
+    "column last_used_at timestamp with time zone [PgTimestamp]",
+    "column successor_key_id text [PgText]",
+    "column revision integer [PgInteger] not null",
+    "index api_keys_account_idx (scope_id, account_id, id)",
+    "index api_keys_expires_idx (expires_at)",
+    "index api_keys_revoked_idx (revoked_at)",
+  ],
   "approvalDecisions": [
     "table approval_decisions",
     "column id text [PgText] not null primary key",
@@ -180,6 +200,13 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column lease jsonb [PgJsonb]",
     "column revision bigint [PgBigInt53] not null default 0",
   ],
+  "machineIdentityClaims": [
+    "table machine_identity_claims",
+    "column id text [PgText] not null primary key",
+    "column fingerprint text [PgText] not null",
+    "column target_id text [PgText] not null",
+    "index machine_identity_claims_target_idx (target_id)",
+  ],
   "outboxDeliveryRecords": [
     "table outbox_delivery_records",
     "column record_key text [PgText] not null primary key",
@@ -254,6 +281,21 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "primary key sequences_pkey (scope_id, name, period)",
     "index sequences_name_period_idx (name, period)",
     "check sequences_value_check value > 0",
+  ],
+  "serviceAccounts": [
+    "table service_accounts",
+    "column id text [PgText] not null primary key",
+    "column scope_id text [PgText] not null",
+    "column name text [PgText] not null",
+    "column status text [PgText] not null",
+    "column owner text [PgText] not null",
+    "column attributes jsonb [PgJsonb] not null",
+    "column created_by text [PgText] not null",
+    "column created_at timestamp with time zone [PgTimestamp] not null",
+    "column updated_at timestamp with time zone [PgTimestamp] not null",
+    "column revision integer [PgInteger] not null",
+    "index service_accounts_scope_idx (scope_id, id)",
+    "check service_accounts_status_check status IN ('active','disabled')",
   ],
   "tagGenerations": [
     "table tag_generations",

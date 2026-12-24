@@ -2,7 +2,7 @@ import { ioArgs, type IoContext } from "./deadline"
 import { carryMemberships, predicateUsesMembership } from "../entity/memberships"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
 import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
-import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, assertIdentityAllowsOperation, executionScopesEqual } from "../domain"
 import { evaluatePredicateTruth } from "../domain/evaluatePredicate"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
@@ -39,6 +39,9 @@ export async function authorizeOperation<TInput>(args: {
   /** The span the `xonava.authorize` span is a child of; without one no span is started. */
   readonly traceParent?: SpanHandle
 }): Promise<AuthorizedExecutionPlan | undefined> {
+  // An API key is narrowed to its scopes before anything else is asked: this is the one path every operation takes (standard,
+  // atomic batch, nested and composed), authorizer or not.
+  if (args.operation.request !== undefined) assertIdentityAllowsOperation(args.operation.request.identity, args.definition.key)
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
   if (!authorizer || typeof authorizer.authorize !== "function") {

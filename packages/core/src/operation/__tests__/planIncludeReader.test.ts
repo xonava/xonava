@@ -12,9 +12,9 @@ const principal = { id: "user-1", kind: "human", authentication: { kind: "authen
 const identity = { actor: principal, subject: principal }
 const capabilities = { interactiveTransactions: false, atomicBatch: false, returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 } as const
 
-function readPlan(options: { tenantId?: string; fields: string[]; predicate?: PredicateNode; masks?: string[] }) {
+function readPlan(options: { identity?: typeof identity; tenantId?: string; fields: string[]; predicate?: PredicateNode; masks?: string[] }) {
   return createAuthorizedExecutionPlan({
-    identity, scope: { kind: "tenant", tenantId: options.tenantId ?? "t1" }, action: "read", operationKind: "read",
+    identity: options.identity ?? identity, scope: { kind: "tenant", tenantId: options.tenantId ?? "t1" }, action: "read", operationKind: "read",
     readableFields: new Set(options.fields), writableFields: new Set(),
     obligations: (options.masks ?? []).map((field) => ({ kind: "mask", field, strategy: "redact" })), dynamicFacts: [],
     policy: { key: "policy", version: 1, digest: "a".repeat(64) },
@@ -63,6 +63,18 @@ describe("createPlanIncludeReader", () => {
     expect(Object.keys(result[0]!.org as object)).toEqual(["id", "name"])
     expect(Object.hasOwn(result[0]!.org as object, "tenantId")).toBe(false)
     expect(result[0]!.posts).toEqual([{ id: "p1", title: "secret title" }])
+  })
+
+  it("requires an API key to hold read on the include target, whatever its plan allows", async () => {
+    const keyed = (actions: string[]) => {
+      const key = { id: "svc", kind: "service", authentication: { kind: "authenticated", method: "xonava-api-key", authenticatedAt: "2026-09-10T00:00:00.000Z", restriction: { keyId: "k", operations: [], actions } } } as never
+      return { actor: key, subject: key }
+    }
+    const plan = (actions: string[]) => ({ organization: readPlan({ identity: keyed(actions), fields: ["id", "name"] }) })
+    await expect(includeVia({ plans: plan([]) })).rejects.toMatchObject({ code: "CAPABILITY_REQUIRED" })
+    const moduleKey = await includeVia({ plans: plan([]) }).catch((error: Error) => /[\w.-]+:read/.exec(error.message)?.[0])
+    expect(moduleKey).toBeDefined()
+    await expect(includeVia({ plans: plan([moduleKey as string]) })).resolves.toHaveLength(3)
   })
 
   it("applies the target plan's row predicate: a row the plan does not permit is omitted", async () => {

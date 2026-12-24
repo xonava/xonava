@@ -103,7 +103,7 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     const catalog = await catalogShapes(pool, SCHEMA)
     const drizzle = await drizzleShapes(pool, SCHEMA, Object.values(createPgFrameworkSchema({ schema: SCHEMA })))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(21)
+    expect(Object.keys(drizzle)).toHaveLength(24)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertPgFrameworkSchemaColumns(pool, { schema: SCHEMA })).resolves.toBeUndefined()
   })

@@ -75,3 +75,7 @@ declaration records them. Another tenant's proposal answers exactly as a missing
 
 `approval_proposals` and `approval_decisions` (PostgreSQL 0018, MySQL 0020, D1 0019). Retention deletes closed and expired
 proposals only.
+
+## API keys
+
+A proposal keeps the restriction of a key that made or decided it. Apply MUST run the held operation under that restriction, MUST refuse an identity resolved without it, and MUST refuse unless `authorityRevalidator.verifyApiKey` confirms every such key.

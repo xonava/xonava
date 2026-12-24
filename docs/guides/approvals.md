@@ -142,3 +142,17 @@ proposals with their decisions, never a live one. Audit records stay.
 An input with a credential-like key (a password, token or secret), or a field name that an entity listed in
 `approval.writes` encrypts, is refused. Pass `fieldEncryption` to `createApprovalService` and the held input is sealed with
 the tenant's key instead.
+
+## Proposals made with API keys
+
+A [service account key](machine-identity.md) may propose, approve and apply only what its scopes name: the held operation
+and `operation:xonava.approvals.propose`, `.approve` or `.apply`. The stored proposer keeps the key's restriction, so the
+held operation runs under it whoever applies.
+
+Give the approval service `authorityRevalidator: identity.authorityRevalidator()`. Apply asks it about every key that
+proposed or approved, and refuses when the key is revoked or expired or the account disabled; without it such a proposal
+is never applied.
+
+In `resolveIdentity`, a stored identity whose `actor.kind` is `"service"` is a service account (`actor.id`). Build the
+request context from that identity as it is given: an answer without its restriction is refused. Resolve `enforceAbac`
+from the account's attributes, and answer `null` when you no longer allow the account.

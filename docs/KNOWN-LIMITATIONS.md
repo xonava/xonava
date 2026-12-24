@@ -500,6 +500,14 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
 
+## Machine identity (0.11)
+
+- Key scopes are enforced where the framework authorizes: operations, framework CRUD and custom handlers, planned includes. Code that reads a repository directly, or runs without a request context, is the host's to check.
+- Replayed inbox events do not re-check the key that caused them; jobs and workflows do.
+- Work queued by a key stops when the key expires, including at the end of a rotation overlap.
+- There is no verification cache; every authentication reads the key and its account. Rate limiting failed attempts is the host's.
+- Changing the pepper invalidates every key; there is no pepper versioning.
+
 ## HTTP adapters
 
 - **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it before the caller is admitted, and this cannot be detected; it is bounded by the route's limit. The one way around that bound is `new Request(request)` (or passing the request to `fetch`) inside such a step when no `Content-Length` is declared: the platform copies the original body, past any replacement on the object. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.

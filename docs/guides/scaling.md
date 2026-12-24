@@ -70,7 +70,7 @@ Use `execute` in an ordinary job definition.
 - **Environment.** A thread sees no environment variables, arguments or Node flags. List the names it needs in `env`.
 - **Shutdown.** `shutdown.register("threads", { stop: () => pool.close(), force: () => pool.terminate() })`.
 
-Limits: Node.js only, not Cloudflare Workers (split the work into smaller jobs or workflow steps there). A thread is isolation from blocking, crashes and memory, not a security sandbox: task code runs with the process's file and network access, so run only your own code in it. Memory held outside the JavaScript heap (buffers) is not bounded by `maxOldGenerationSizeMb`. A thread inside a blocking native call is terminated when the call returns. Work a task leaves running after it returns is its own to clean up.
+Limits: Node.js only, not Cloudflare Workers (split the work into smaller jobs or workflow steps there). A thread is isolation from blocking, crashes and memory, not a security sandbox: task code runs with the process's file and network access, so run only your own code in it. Memory held outside the JavaScript heap (buffers) is not bounded by `maxOldGenerationSizeMb`. Node ignores `maxOldGenerationSizeMb` when the process runs with `--max-old-space-size` (also through `NODE_OPTIONS`), so the pool refuses to start with both: remove the flag, or omit `resourceLimits` and accept that one task can exhaust the process's memory. A thread inside a blocking native call is terminated when the call returns. Work a task leaves running after it returns is its own to clean up.
 
 ## Sizing pools and claim limits
 

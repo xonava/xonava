@@ -283,7 +283,7 @@ Newest version first. Each note names what fails after the upgrade and the steps
 
 ### Upgrading to 0.11.0: from 0.10.x
 
-Apply two migrations on your database before deploying; the schema version check lists them. The first adds the nullable
+Apply three migrations on your database before deploying; the schema version check lists them. The first adds the nullable
 `audit_records.reason` column (`audit` on MySQL) for [audit reasons](../spec/audit-chain.md#reason). Earlier rows keep
 `NULL` and their seals still verify. A custom audit table needs a mapped `reason` column only if an operation records one.
 
@@ -302,6 +302,10 @@ The second creates the two tables of [approvals](approvals.md), which stay empty
 | D1         | `0019_approvals.sql`  | Safe to re-run, after `0018`     |
 
 Approvals are opt-in: nothing changes for an operation or entity that does not declare `approval`.
+
+The third creates the tables of [machine identity](machine-identity.md), which stay empty unless you use it:
+`0019_machine_identity.sql` (PostgreSQL),
+`0021_machine_identity.sql` (MySQL, after `0020`) and `0020_machine_identity.sql` (D1, after `0019`). All are safe to re-run.
 
 [Bulk import and export](bulk-import-export.md) is opt-in and needs no migration.
 

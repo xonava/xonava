@@ -16,6 +16,7 @@ import {
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { canonicalJsonString, decodeCanonicalJson } from "../serialization/canonicalJson"
 import { FORMAT_DEFAULT_MAX_CANONICAL_BYTES } from "../spec/formatVersions"
+import { principalRestriction, type PrincipalRestriction } from "../domain/principalRestriction"
 import { assertDynamicFactEvidence, createAuthorizedExecutionPlan, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "./authorizedExecutionPlan"
 import type { AuthorizationFactRevalidator } from "./authorizationFacts"
 import type { PersistenceProvider } from "../persistence/provider"
@@ -508,6 +509,12 @@ export interface ExecutionAuthorityWork {
 /** Host port that rechecks stored authority before deferred work runs. */
 export interface ExecutionAuthorityRevalidator {
   /**
+   * Rechecks the API key of work a key enqueued: false when the key is revoked, expired or gone, its service account is not
+   * active, or it no longer holds the recorded restriction. Required for such work whatever its revalidation policy says; a
+   * revalidator without it cannot run it (`createMachineIdentity(...).authorityRevalidator()` provides it).
+   */
+  verifyApiKey?(args: { readonly authority: DurableExecutionAuthorityV1; readonly restriction: PrincipalRestriction; readonly signal?: AbortSignal }): Promise<boolean>
+  /**
    * True when the authority still holds. False denies, and the work fails closed for good. A throw also fails closed:
    * permanently, unless the error is a retryable framework error (`FrameworkCoreError.retryable`, such as a
    * `RetryablePersistenceError` or `UnavailableError`), which means "could not check" and has the work retried.
@@ -517,7 +524,11 @@ export interface ExecutionAuthorityRevalidator {
 
 /** Whether running under this context calls the revalidator at all (a stored authority with `revalidate-on-run`). */
 export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthorityContext): boolean {
-  return context.authority.revalidation.kind !== "none"
+  return context.authority.revalidation.kind !== "none" || keyRestrictionOf(context.authority) !== undefined
+}
+
+function keyRestrictionOf(authority: DurableExecutionAuthorityV1): PrincipalRestriction | undefined {
+  return principalRestriction(authority.provenance.actor) ?? principalRestriction(authority.provenance.subject)
 }
 
 /**
@@ -528,16 +539,27 @@ export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthori
  */
 export async function revalidateStoredExecutionAuthority(context: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, signal?: AbortSignal): Promise<void> {
   const authority = context.authority
+  const restriction = keyRestrictionOf(authority)
+  if (restriction !== undefined) {
+    if (!revalidator?.verifyApiKey) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", "an API key enqueued this work, but no revalidator that checks API keys is configured, so the work cannot start. Fix: set authorityRevalidator to createMachineIdentity(...).authorityRevalidator()")
+    await answer("api-key", () => revalidator.verifyApiKey!({ authority, restriction, ...(signal ? { signal } : {}) }), signal)
+  }
   if (authority.revalidation.kind === "none") return
-  if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured, so the work cannot start. Fix: configure an authorityRevalidator for this runtime`)
+  const method = authority.revalidation.method
+  if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${method} revalidation but no authorityRevalidator is configured, so the work cannot start. Fix: configure an authorityRevalidator for this runtime`)
+  await answer(method, () => revalidator.revalidate({ authority, method, work, ...(signal ? { signal } : {}) }), signal)
+}
+
+/** One revalidation call: anything but `true` denies; only "could not check" is retryable. */
+async function answer(method: string, call: () => Promise<boolean>, signal: AbortSignal | undefined): Promise<void> {
   let allowed: boolean
   try {
-    allowed = await revalidator.revalidate({ authority, method: authority.revalidation.method, work, ...(signal ? { signal } : {}) })
+    allowed = await call()
   } catch (error) {
     const unavailable = signal?.aborted === true || (error instanceof FrameworkCoreError && error.retryable === true)
-    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}. Fix: check that the authorityRevalidator can reach its source and answers for this authority`, { cause: error })
+    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${method}) failed: ${error instanceof Error ? error.message : String(error)}. Fix: check that the authorityRevalidator can reach its source and answers for this authority`, { cause: error })
   }
-  if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) denied the authority, so the work is not run. Fix: restore the access that the authority needs, or enqueue the work again under current authority`)
+  if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${method}) denied the authority, so the work is not run. Fix: restore the access that the authority needs, or enqueue the work again under current authority`)
 }
 
 /**

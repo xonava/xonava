@@ -20,6 +20,8 @@ import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.
 import { SCALE_ASSIGNED, SCALE_LINK, SEED_SCALE_LINKS, scaleAssignedDescriptor, scaleLinkDescriptor } from "./membership.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } from "./sealed.js"
+import { machineIdentityScenarios, seedApiKeys } from "./machineIdentity.js"
+import { registerMachineIdentityEntities } from "@xonava/adapters/drizzle-pg"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -61,10 +63,12 @@ async function explain(statement: ScaleStatement): Promise<PlanVerdict> {
   return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql) }).map((access) => access.label), plan: plan.text }
 }
 const links = pgSchema(SCHEMA).table("scale_links", { id: text("id").notNull(), rowId: text("row_id").notNull(), memberId: text("member_id").notNull() })
-const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
+const big = new Set(["approval_proposals", "scale_links", "jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "api_keys", "scale_items", "scale_docs", "scale_sealed"])
 
 const assigned = new DrizzleEntityRegistry().register(scaleAssignedDescriptor, items, itemsEntity.columnMap).register(scaleLinkDescriptor, links, { id: links.id, rowId: links.rowId, memberId: links.memberId })
-const providerOf = () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === SCALE_ASSIGNED || name === SCALE_LINK ? assigned.get(name) : name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never })
+const machine = new DrizzleEntityRegistry()
+registerMachineIdentityEntities(machine, schema)
+const providerOf = () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name.startsWith("xonava") ? machine.get(name) : name === SCALE_ASSIGNED || name === SCALE_LINK ? assigned.get(name) : name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never })
 const session = createPgSession(drizzle(pool) as never)
 const jobConfig = { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } } as const
 const outboxRecords = new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` })
@@ -88,12 +92,13 @@ beforeAll(async () => {
   await planner.query(`CREATE TABLE ${SCHEMA}.scale_links (id text NOT NULL, row_id text NOT NULL, member_id text NOT NULL, PRIMARY KEY (row_id, member_id)); CREATE INDEX scale_links_member_idx ON ${SCHEMA}.scale_links (member_id, row_id)`)
   for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", `${SCHEMA}.scale_links`).replace("{items}", `${SCHEMA}.scale_items`))
   await planner.query(`ANALYZE ${SCHEMA}.scale_links`)
+  await seedApiKeys(dialect, `${SCHEMA}.api_keys`, sizes.jobs)
   await seedSealedRows(providerOf())
   await planner.query(`ANALYZE`)
 })
 afterAll(async () => { if (!process.env.SCALE_KEEP) await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end(); await planner.end() })
 
-const scenarios = buildScenarios({
+const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildScenarios({
   provider: providerOf,
   approvals: () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: registerPgApprovalEntities(new DrizzleEntityRegistry(), schema) }),
   jobs: jobStore as never,
@@ -111,5 +116,5 @@ const scenarios = buildScenarios({
   seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
   seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
   fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
-})
+})]
 defineScaleSuite({ label: "pg", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)
