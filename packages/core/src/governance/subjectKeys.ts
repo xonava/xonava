@@ -86,7 +86,7 @@ export function createSubjectKeys(store: SubjectKeyStore, keys: FieldKeySource):
       if (record === undefined) throw new ValidationError("The subject has no data key")
       const key = await dataKey(subject, record)
       if (key === undefined) return ERASED
-      return new TextDecoder().decode(await open(key, subject, envelope.slice(SUBJECT_ENVELOPE_PREFIX.length)))
+      return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await open(key, subject, envelope.slice(SUBJECT_ENVELOPE_PREFIX.length)))
     },
     destroy: (subject: SubjectRef) => store.destroy(subject.tenantId, subject.subjectType, subject.subjectId),
   })
