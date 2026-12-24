@@ -23,6 +23,8 @@ export interface BulkImportCheckpoint extends BulkImportCounts {
   errorsTruncated: boolean
   totalRows?: number
   /** The plan of the row after `row`, saved before it is written. */
+  /** Every row is done; the source file may be gone. */
+  complete?: boolean
   pending?: { readonly row: number; readonly action: "create" | "update"; readonly id?: string; readonly version?: number }
 }
 

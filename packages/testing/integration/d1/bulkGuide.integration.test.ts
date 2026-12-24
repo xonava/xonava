@@ -19,7 +19,7 @@ describe("bulk import and export guide", () => {
     const app = bulkApp({ idempotencyPort: (() => undefined) as never, jobs: () => ({}) as never, progress: () => ({}) as never, provider: () => ({}) as never, reset: async () => undefined })
     const registry = createJobRegistry()
     const { routes, paths } = createItemBulk(app.entity as never, app.runtime, { objects: app.objects, jobs: {} as never, progress: {} as never, resolveSession: () => Promise.resolve(null) }, registry)
-    expect(registry.list().map((entry) => entry.definition.type).sort()).toEqual(["bulk.export.bulk.items", "bulk.import.bulk.items"])
+    expect(registry.list().map((entry) => entry.definition.type).sort()).toEqual(["bulk.cleanup.bulk.items", "bulk.export.bulk.items", "bulk.import.bulk.items"])
     const documented = Object.entries(paths).flatMap(([path, operations]) => Object.keys(operations).map((method) => `${method.toUpperCase()} ${path}`))
     expect(Object.keys(routes).sort()).toEqual(documented.sort())
     for (const handler of Object.values(routes)) expect(typeof handler).toBe("function")

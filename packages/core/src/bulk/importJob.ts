@@ -56,6 +56,12 @@ export function createBulkImportJob<TSession>(options: BulkImportJobOptions<TSes
       try {
         const claim = await openBulkClaim<BulkImportCheckpoint>(options, context, emptyImportCheckpoint)
         const checkpoint = claim.checkpoint
+        // The data file holds what was uploaded, so it goes as soon as every row is in. Should this fail, the cleanup job removes it.
+        const finish = async (): Promise<JobResult> => {
+          await objects.delete({ key: source.key }).catch(() => undefined)
+          return { success: true, data: counts(checkpoint) }
+        }
+        if (checkpoint.complete) return finish()
         const bytes = (): AsyncGenerator<Uint8Array> => pinned(objectChunks(objects, { key: source.key, ...(source.version === undefined ? {} : { version: source.version }) }, context.signal), source.sha256)
 
         let total = 0
@@ -106,7 +112,9 @@ export function createBulkImportJob<TSession>(options: BulkImportJobOptions<TSes
         }
         await claim.save()
         if (rules.onError === "stop" && checkpoint.failed > 0) return failed("BULK_ROW_FAILED", "The import stopped at its first refused row. See the error report", counts(checkpoint))
-        return { success: true, data: counts(checkpoint) }
+        checkpoint.complete = true
+        await claim.save()
+        return finish()
       } catch (error) {
         return toJobResult(error)
       }

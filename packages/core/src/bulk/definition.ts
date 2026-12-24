@@ -23,6 +23,8 @@ export interface BulkImportOptions {
   readonly maxRowBytes?: number
   /** Row errors kept for the report; more are only counted. */
   readonly maxErrors?: number
+  /** How long an uploaded file is kept when no import of it succeeds. */
+  readonly uploadLifetimeMs?: number
 }
 
 export interface BulkExportOptions {
@@ -51,6 +53,7 @@ export interface BulkImportDefinition {
   readonly maxBytes: number
   readonly maxRowBytes: number
   readonly maxErrors: number
+  readonly uploadLifetimeMs: number
 }
 
 export type BulkExportDefinition = Readonly<Required<BulkExportOptions>>
@@ -73,6 +76,7 @@ export const MAX_BULK_BATCH = 500
 export const MAX_BULK_ERRORS = 800
 export const MAX_BULK_PARTS = 200
 const DEFAULT_EXPORT_LIFETIME_MS = 24 * 60 * 60 * 1000
+const DEFAULT_UPLOAD_LIFETIME_MS = 7 * DEFAULT_EXPORT_LIFETIME_MS
 
 /**
  * The one place where an entity's rules about bulk import are checked. An entity declared `approval: "required"` cannot be
@@ -113,7 +117,7 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
   if (input.import !== undefined) {
     const options = input.import
     assertEntityAllowsBulkImport(source.moduleKey, entity)
-    known("import", options, ["mode", "key", "fields", "optional", "schema", "maxRows", "batchSize", "onError", "maxBytes", "maxRowBytes", "maxErrors"])
+    known("import", options, ["mode", "key", "fields", "optional", "schema", "maxRows", "batchSize", "onError", "maxBytes", "maxRowBytes", "maxErrors", "uploadLifetimeMs"])
     if (!["create", "update", "upsert"].includes(options.mode)) fail("needs import.mode. Fix: use create, update or upsert.")
     if (options.onError !== "stop" && options.onError !== "continue") fail("needs import.onError. Fix: use stop or continue.")
     const fields = fieldList("import.fields", options.fields)
@@ -141,6 +145,7 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
       maxBytes: bounded("import.maxBytes", options.maxBytes ?? 100 * 1024 * 1024, 2 ** 32),
       maxRowBytes: bounded("import.maxRowBytes", options.maxRowBytes ?? 64 * 1024, 1024 * 1024),
       maxErrors: bounded("import.maxErrors", options.maxErrors ?? 500, MAX_BULK_ERRORS),
+      uploadLifetimeMs: bounded("import.uploadLifetimeMs", options.uploadLifetimeMs ?? DEFAULT_UPLOAD_LIFETIME_MS, 30 * DEFAULT_EXPORT_LIFETIME_MS),
     })
   }
 

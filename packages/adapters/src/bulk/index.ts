@@ -1,4 +1,4 @@
-import { createBulkExportJob, createBulkImportJob, defineBulk, type BulkDefinitionInput } from "@xonava/core/bulk"
+import { createBulkCleanupJob, createBulkExportJob, createBulkImportJob, defineBulk, type BulkDefinitionInput } from "@xonava/core/bulk"
 import type { CompiledEntityDefinition } from "@xonava/core/entity"
 import type { JobDefinition, JobProgressPort, JobStore } from "@xonava/core/execution"
 import type { ObjectStore } from "@xonava/core/object-store"
@@ -12,7 +12,7 @@ export { bulkOpenApiPaths } from "./openapi"
 
 export interface BulkRuntime extends BulkSessionSource {
   readonly objects: ObjectStore
-  readonly jobs: Pick<JobStore, "getById" | "getByIdempotencyKey" | "enqueue" | "cancel">
+  readonly jobs: Pick<JobStore, "getById" | "getByIdempotencyKey" | "getByCorrelationId" | "enqueue" | "cancel">
   readonly progress: JobProgressPort
   readonly pageSize?: number
   readonly timeoutMs?: number
@@ -46,11 +46,12 @@ export function createBulk<TRow extends Record<string, unknown>>(
   const jobs: JobDefinition<any>[] = [
     ...(definition.import ? [createBulkImportJob({ ...shared, target: ports.target })] : []),
     ...(definition.export ? [createBulkExportJob({ ...shared, source: ports.source })] : []),
+    createBulkCleanupJob(shared),
   ]
   return {
     definition,
     ports,
     jobs,
-    handlers: createBulkHttpHandlers({ definition, runtime, ports, objects: bulk.objects, jobs: bulk.jobs, progress: bulk.progress }),
+    handlers: createBulkHttpHandlers({ definition, runtime, ports, objects: bulk.objects, jobs: bulk.jobs, progress: bulk.progress, jobTimeoutMs: bulk.timeoutMs ?? 60 * 60 * 1000 }),
   }
 }

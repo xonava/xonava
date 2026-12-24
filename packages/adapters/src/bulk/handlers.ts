@@ -4,6 +4,9 @@ import {
   assertBulkFileOptions,
   bulkErrorReport,
   bulkExportJobType,
+  bulkFilesCorrelation,
+  bulkRequester,
+  enqueueBulkCleanup,
   bulkImportJobType,
   bulkPartKey,
   createSha256,
@@ -18,7 +21,7 @@ import {
 } from "@xonava/core/bulk"
 import { ConfigurationError, ConflictError, NotFoundError, executionScopesEqual, RequiredHeaderMissingError, UnauthorizedError, ValidationError, type RequestContext } from "@xonava/core/domain"
 import { buildAuditRecord } from "@xonava/core/events"
-import { JobIdempotencyConflictError, type JobProgressPort, type JobRequester, type JobStore, type StoredJob } from "@xonava/core/execution"
+import { JobIdempotencyConflictError, type JobProgressPort, type JobStore, type StoredJob } from "@xonava/core/execution"
 import type { ObjectStore } from "@xonava/core/object-store"
 import { canonicalJsonString } from "@xonava/core/serialization"
 import { createDurableExecutionAuthority } from "@xonava/core/security"
@@ -35,8 +38,10 @@ export interface BulkHandlerDeps {
   readonly runtime: CrudRuntime
   readonly ports: ReturnType<typeof createBulkPorts>
   readonly objects: ObjectStore
-  readonly jobs: Pick<JobStore, "getById" | "getByIdempotencyKey" | "enqueue" | "cancel">
+  readonly jobs: Pick<JobStore, "getById" | "getByIdempotencyKey" | "getByCorrelationId" | "enqueue" | "cancel">
   readonly progress: JobProgressPort
+  /** The time limit of one job attempt. */
+  readonly jobTimeoutMs: number
 }
 
 type Operation = "import" | "export"
@@ -67,7 +72,7 @@ const encoder = new TextEncoder()
 const hash = (text: string): string => createSha256().update(encoder.encode(text)).digestHex()
 
 export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
-  const { definition, runtime, ports, objects, jobs, progress } = deps
+  const { definition, runtime, ports, objects, jobs, progress, jobTimeoutMs } = deps
   const moduleKey = definition.moduleKey
 
   /** Session, CSRF and the module action, as for every other request of the entity. */
@@ -150,7 +155,24 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     }
   }
 
-  const enqueue = async (session: BulkSession, request: Request, operation: Operation, payload: (key: string) => object) => {
+  /** Stored before the files or the job that makes them, so that no file is ever left without its removal. */
+  const manageFiles = async (context: RequestContext, of: "upload" | "export", prefix: string, keptMs: number): Promise<void> => {
+    await enqueueBulkCleanup({
+      jobs,
+      scope: context.scope as Exclude<RequestContext["scope"], { kind: "application" }>,
+      actorId: context.identity.actor.id,
+      authority: createDurableExecutionAuthority({
+        from: { request: context },
+        causation: { kind: "operation", operationId: context.requestId, operationKey: `${moduleKey}.cleanup` },
+        basis: { kind: "system", reason: "bulk-file-cleanup" },
+        definitionVersion: 1,
+      }),
+      payload: { moduleKey, of, prefix, round: 0 },
+      runAt: new Date(Date.now() + keptMs),
+    })
+  }
+
+  const enqueue = async (session: BulkSession, request: Request, operation: Operation, payload: (key: string) => object, prefixOfFiles: (content: Record<string, unknown>) => string) => {
     const clientKey = request.headers.get("idempotency-key")?.trim()
     if (!clientKey) throw new RequiredHeaderMissingError("Idempotency-Key")
     if (clientKey.length > 200) throw new ValidationError("Idempotency-Key is too long")
@@ -159,9 +181,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     const actorId = context.identity.actor.id
     const idempotencyKey = `bulk:${hash(`${context.scopeId}\n${actorId}\n${moduleKey}\n${operation}\n${clientKey}`)}`
     const jobType = operation === "import" ? bulkImportJobType(moduleKey) : bulkExportJobType(moduleKey)
-    const requester: JobRequester = scope.kind === "tenant"
-      ? { scope: "tenant", tenantId: scope.tenantId, actorId }
-      : scope.kind === "platform" ? { scope: "platform", actorId, capabilities: ["enqueue:platform"] } : { scope: "system" }
+    const requester = bulkRequester(scope, actorId)
     const content = payload(idempotencyKey) as Record<string, unknown>
     /** The job an earlier start with this key made, when it asked for the same thing. */
     const earlier = async (): Promise<StoredJob> => {
@@ -171,9 +191,11 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       }
       return found
     }
+    const prefix = prefixOfFiles(content)
+    if (operation === "export") await manageFiles(context, "export", prefix, definition.export!.lifetimeMs + jobTimeoutMs)
     const job = await jobs.enqueue({
       requester,
-      job: { executionScope: scope, jobType, jobVersion: 1, payload: content, idempotencyKey },
+      job: { executionScope: scope, jobType, jobVersion: 1, payload: content, idempotencyKey, correlationId: bulkFilesCorrelation(prefix) },
       authority: createDurableExecutionAuthority({
         from: { request: context },
         causation: { kind: "operation", operationId: context.requestId, operationKey: `${moduleKey}.${operation}` },
@@ -221,6 +243,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     if (size > rules.maxBytes) throw new ValidationError(`The file is larger than ${rules.maxBytes} bytes`)
     const uploadId = uuidv7()
     const key = `${prefixOf(context, "uploads")}/${uploadId}`
+    await manageFiles(context, "upload", key, rules.uploadLifetimeMs)
     const sha = createSha256()
     let received = 0
     const measure = new TransformStream<Uint8Array, Uint8Array>({
@@ -252,7 +275,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   const start = handle("import", true, async (request, session) => {
     const { uploadId } = await json(request, uploadRef)
     const payload = await importPayload(session.context, uploadId)
-    const job = await enqueue(session, request, "import", () => payload)
+    const job = await enqueue(session, request, "import", () => payload, () => payload.source.key)
     return frameworkJson({ jobId: job.id, status: job.status }, { status: 202 })
   })
 
@@ -298,7 +321,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       if (error instanceof Error && error.name === "BulkJobError") throw new ValidationError(error.message.replace(/^[A-Z_]+: /, ""))
       throw error
     })
-    const job = await enqueue(session, request, "export", (key): BulkExportPayload => ({ moduleKey, ...file, query, prefix: `${prefixOf(session.context, "exports")}/${hash(key)}` }))
+    const job = await enqueue(session, request, "export", (key): BulkExportPayload => ({ moduleKey, ...file, query, prefix: `${prefixOf(session.context, "exports")}/${hash(key)}` }), (content) => content.prefix as string)
     return frameworkJson({ jobId: job.id, status: job.status }, { status: 202 })
   })
 

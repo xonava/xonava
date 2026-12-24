@@ -71,7 +71,7 @@ export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
     audit: {},
     validation: {
       createBody: z.object({ sku: z.string().min(1).max(40), name: z.string().min(1).max(200), qty: z.number().int().min(0), secret: z.string().optional(), owner: z.string() }).strict(),
-      updateBody: z.object({ sku: z.string().min(1).max(40), name: z.string().min(1).max(200), qty: z.number().int().min(0), secret: z.string(), owner: z.string() }).partial().strict(),
+      updateBody: z.object({ sku: z.string().min(1).max(40), name: z.string().min(1).max(200), qty: z.number().int().min(0), secret: z.string().nullable(), owner: z.string() }).partial().strict(),
       idParams: z.object({ id: z.string() }),
     },
     filterableColumns: ["sku", "owner", "qty"], sortableColumns: ["sku", "id"], listDefaults: { sortColumn: "id" },
@@ -101,6 +101,9 @@ export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
     ...options.runtime,
   }
   const objects = new InMemoryObjectStore()
+  const stored: string[] = []
+  const put = objects.put.bind(objects)
+  objects.put = (input) => { stored.push(input.key); return put(input) }
   const mode = options.mode ?? "create"
   const bulk = createBulk(entity as never, runtime, {
     import: { mode, ...(mode === "create" ? {} : { key: "sku" }), fields: ["sku", "name", "qty", "secret", "owner"], optional: ["secret"], maxRows: options.maxRows ?? 1000, batchSize: options.batchSize ?? 2, onError: options.onError ?? "continue", ...options.imports },
@@ -151,7 +154,7 @@ export function bulkApp(driver: BulkDriver, options: AppOptions = {}) {
     const { rows } = await driver.provider().repository(bulkItemDescriptor).findMany({ pagination: { kind: "offset", page: 1, pageSize: 100 } })
     return (rows as BulkItem[]).map(({ id: _id, ...row }) => row).sort((a, b) => `${a.tenantId}/${a.sku}`.localeCompare(`${b.tenantId}/${b.sku}`))
   }
-  return { entity, runtime, bulk, handlers, crud, objects, audits, session, post, get, json, upload, start, run, drain, jobOf, status, items }
+  return { entity, runtime, stored, bulk, handlers, crud, objects, audits, session, post, get, json, upload, start, run, drain, jobOf, status, items }
 }
 
 const csv = (rows: readonly (readonly (string | number)[])[], header = "sku,name,qty,owner") => `${[header, ...rows.map((row) => row.join(","))].join("\n")}\n`
@@ -402,6 +405,76 @@ export function defineBulkSuite(label: string, driver: BulkDriver): void {
         const response = await app.handlers.exportStart(app.post("/exports", { format: "csv", query }, { "idempotency-key": "bad" }))
         expect(response.status).toBe(400)
       }
+    })
+
+    const keys = async (app: ReturnType<typeof bulkApp>, prefix: string) => Promise.all(app.stored.filter((key) => key.includes(prefix)).map(async (key) => ((await app.objects.head({ key })) ? key : null))).then((found) => found.filter(Boolean))
+
+    it("removes an upload nobody imports, and keeps one that a queued job uses", async () => {
+      const unused = bulkApp(driver, { imports: { uploadLifetimeMs: 1 } })
+      await unused.upload(sample(2))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await unused.run()
+      expect(await keys(unused, "/uploads/")).toEqual([])
+      await driver.reset()
+      const used = bulkApp(driver, { imports: { uploadLifetimeMs: 1 } })
+      const jobId = await used.start(await used.upload(sample(2)))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      // The dispatcher has no import handler here, so the import stays queued while the cleanup runs.
+      for (let pass = 0; pass < 4; pass += 1) {
+        await used.run(used.bulk.jobs.filter((job) => job.type.startsWith("bulk.cleanup")))
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      expect(["pending", "retrying"]).toContain((await used.jobOf(jobId))!.status)
+      expect(await keys(used, "/uploads/")).toHaveLength(2)
+    })
+
+    it("leaves no file of a finished or a cancelled export once its lifetime is over", async () => {
+      const app = bulkApp(driver, { exports: { lifetimeMs: 1 }, stores: { timeoutMs: 1500 } })
+      await app.drain(await app.start(await app.upload(sample(3))))
+      const start = async (key: string): Promise<string> => (await app.json(app.handlers.exportStart(app.post("/exports", { format: "csv" }, { "idempotency-key": key })))).jobId
+      const finished = await start("finished")
+      expect((await app.drain(finished)).status).toBe("succeeded")
+      const cancelled = await start("cancelled")
+      await app.handlers.exportCancel(app.post("/exports/cancel", { jobId: cancelled }))
+      expect(await keys(app, "/exports/")).not.toEqual([])
+      await new Promise((resolve) => setTimeout(resolve, 1600))
+      for (let pass = 0; pass < 6; pass += 1) await app.run()
+      expect(await keys(app, "/exports/")).toEqual([])
+    })
+
+    it("removes the data of a finished import at once, and still answers a repeated start with the same job", async () => {
+      const app = bulkApp(driver)
+      const uploadId = await app.upload(sample(3))
+      const jobId = await app.start(uploadId, "once")
+      expect((await app.drain(jobId)).status).toBe("succeeded")
+      expect(await keys(app, "/uploads/")).toEqual([expect.stringMatching(/\.json$/)])
+      expect(await app.start(uploadId, "once")).toBe(jobId)
+    })
+
+    it("clears a field with NDJSON null, which an empty CSV cell does not", async () => {
+      const seed = bulkApp(driver)
+      await seed.drain(await seed.start(await seed.upload("sku,name,qty,owner,secret\na,one,1,amy,hidden\n"), "seed"))
+      const app = bulkApp(driver, { mode: "update" })
+      await app.drain(await app.start(await app.upload("sku,name,qty,owner,secret\na,two,1,amy,\n"), "csv"))
+      expect(await app.items()).toMatchObject([{ name: "two", secret: "hidden" }])
+      await app.drain(await app.start(await app.upload('{"sku":"a","name":"two","qty":1,"owner":"amy","secret":null}\n', "ndjson"), "ndjson"))
+      expect(await app.items()).toMatchObject([{ secret: null }])
+    })
+
+    it("fails the start rather than keep a file it cannot schedule for removal", async () => {
+      const broken = (kind: "upload" | "export") => {
+        const jobs = driver.jobs()
+        return new Proxy(jobs, { get: (target, property) => property === "enqueue"
+          ? (args: Parameters<JobStore["enqueue"]>[0]) => args.job.jobType.startsWith("bulk.cleanup") && (args.job.payload as { of: string }).of === kind ? Promise.reject(new Error("queue down")) : target.enqueue(args)
+          : (Reflect.get(target, property) as (...input: unknown[]) => unknown).bind(target) })
+      }
+      const upload = bulkApp(driver, { stores: { jobs: broken("upload") } })
+      const response = await upload.handlers.upload(new Request("https://bulk.test/uploads?format=csv", { method: "POST", headers: { "content-length": "4" }, body: "sku\n" }))
+      expect(response.status).toBe(500)
+      expect(upload.stored).toEqual([])
+      const app = bulkApp(driver, { stores: { jobs: broken("export") } })
+      expect((await app.handlers.exportStart(app.post("/exports", { format: "csv" }, { "idempotency-key": "e" }))).status).toBe(500)
+      expect(await app.run()).toMatchObject({ claimed: 0 })
     })
 
     it("cannot write an entity that requires approval, even through a definition made before it was protected", async () => {
