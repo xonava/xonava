@@ -1,3 +1,4 @@
+import { carryMemberships } from "../entity/memberships"
 import type { QueryOptions } from "../query"
 
 /**
@@ -29,5 +30,5 @@ export function stripWidenedFields<T>(row: T, stripFields: ReadonlySet<string>):
   if (stripFields.size === 0 || typeof row !== "object" || row === null) return row
   const rest: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(row as Record<string, unknown>)) if (!stripFields.has(key)) rest[key] = value
-  return rest as T
+  return carryMemberships(row, rest as T)
 }

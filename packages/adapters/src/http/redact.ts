@@ -39,10 +39,11 @@ function redactEmails(text: string): string {
   // End of the domain + TLD after the '@' at `at`, or -1. The regex backtracks the greedy
   // domain run to the LAST '.' that has a domain character before it, at least two letters
   // after it (all letters up to the first non-letter) and a word boundary right after them.
-  const domainCache = new Map<number, number>()
+  // The '@' positions asked for never decrease, so remembering the last one analyses each '@' once.
+  let lastAt = -1
+  let lastEnd = -1
   const domainEnd = (at: number): number => {
-    const cached = domainCache.get(at)
-    if (cached !== undefined) return cached
+    if (at === lastAt) return lastEnd
     let stop = at + 1
     while (stop < n && isDomain(codes[stop]!)) stop += 1
     let result = -1
@@ -54,7 +55,8 @@ function redactEmails(text: string): string {
         if (!wordAt(tldEnd)) { result = tldEnd; break }
       }
     }
-    domainCache.set(at, result)
+    lastAt = at
+    lastEnd = result
     return result
   }
 

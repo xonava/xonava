@@ -22,7 +22,7 @@ export const COMPILE_AFTER_EVALUATIONS = 8
 
 const OPERATORS: ReadonlySet<string> = new Set<PredicateOp>([
   "eq", "neq", "contains", "startsWith", "endsWith", "isEmpty", "isNotEmpty", "gt", "lt", "gte", "lte",
-  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between",
+  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between", "memberIncludes",
 ])
 
 /** Comparison operators as the set of compare results (-1, 0, 1) that make them TRUE. */

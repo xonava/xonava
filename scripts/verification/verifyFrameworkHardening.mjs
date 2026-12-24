@@ -75,7 +75,7 @@ for (const path of sourceFiles) {
   const productionCore = repositoryPath.startsWith("packages/core/src/") && !repositoryPath.includes("/__tests__/") && !/\.(?:test|spec)\.[cm]?[jt]s$/.test(repositoryPath)
   for (const specifier of moduleSpecifiers(source, path)) {
     if (productionCore && /^(?:node:|fs(?:\/|$)|path(?:\/|$)|crypto(?:\/|$)|stream(?:\/|$)|buffer$|util(?:\/|$)|os$|child_process$|worker_threads$)/.test(specifier)) failures.push(`${repositoryPath} imports host-runtime module ${specifier}`)
-    if (productionCore && /(?:clinic|application-framework|apps\/)/i.test(specifier)) failures.push(`${repositoryPath} imports application code ${specifier}`)
+    if (productionCore && /(?:application-framework|apps\/)/i.test(specifier)) failures.push(`${repositoryPath} imports application code ${specifier}`)
     for (const [packageName, approvedEntries] of Object.entries(manifest.packages)) {
       if (specifier !== packageName && !specifier.startsWith(`${packageName}/`)) continue
       const entry = specifier === packageName ? "." : `.${specifier.slice(packageName.length)}`

@@ -1,7 +1,8 @@
 import { ioArgs, type IoContext } from "./deadline"
+import { carryMemberships, predicateUsesMembership } from "../entity/memberships"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
 import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
-import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, assertIdentityAllowsOperation, executionScopesEqual } from "../domain"
 import { evaluatePredicateTruth } from "../domain/evaluatePredicate"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
@@ -38,6 +39,9 @@ export async function authorizeOperation<TInput>(args: {
   /** The span the `xonava.authorize` span is a child of; without one no span is started. */
   readonly traceParent?: SpanHandle
 }): Promise<AuthorizedExecutionPlan | undefined> {
+  // An API key is narrowed to its scopes before anything else is asked: this is the one path every operation takes (standard,
+  // atomic batch, nested and composed), authorizer or not.
+  if (args.operation.request !== undefined) assertIdentityAllowsOperation(args.operation.request.identity, args.definition.key)
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
   if (!authorizer || typeof authorizer.authorize !== "function") {
@@ -167,7 +171,7 @@ export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | u
  * - insert: only `writableFields`, and the values must satisfy the required resource predicate.
  * - update: only `writableFields`; the condition becomes `own AND required AND post-image(mandatory)`, so the
  *   database applies the row constraint atomically with the write. The caller's condition cannot remove it.
- * - delete: the condition becomes `own AND required`.
+ * - delete and check: the condition becomes `own AND required`.
  * - audit, outbox, idempotencyCommit and cacheGeneration are not row writes and pass through.
  *
  * With no plan (only possible under `requireMutationPlan: false`) the list is returned unchanged.
@@ -187,11 +191,15 @@ export function constrainSemanticCommands(commands: readonly AtomicBatchCommand[
         const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilterOf(command.values, mandatory))
         return condition === undefined ? command : withAtomicBatchCondition(command, condition)
       }
-      case "delete": {
+      case "delete":
+      case "check": {
         const condition = addRequiredPredicate(command.condition, required)
         return condition === undefined ? command : withAtomicBatchCondition(command, condition)
       }
-      default:
+      case "audit":
+      case "outbox":
+      case "idempotencyCommit":
+      case "cacheGeneration":
         return command
     }
   }))
@@ -356,7 +364,7 @@ function assertDirectMutationIsSafe(required: PredicateNode | undefined): void {
 
 function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider["repository"]>, plan: AuthorizedExecutionPlan, required: PredicateNode | undefined, entity: EntityDescriptor<T>) {
   // Predicates are written in the encoded form of a codec field, so the in-memory oracle must see rows and writes in that form.
-  const evaluable = <V>(value: V): V => (typeof value === "object" && value !== null ? encodeDurableFields(entity, value, "stored") : value)
+  const evaluable = <V>(value: V): V => (typeof value === "object" && value !== null ? carryMemberships(value, encodeDurableFields(entity, value, "stored")) : value)
   const permittedRecord = (record: unknown, predicate: PredicateNode | undefined): boolean => permittedEvaluableRecord(evaluable(record), predicate)
   const assertQueriedRecordPermitted = (record: unknown, predicate: PredicateNode, fields: ReadonlySet<string>): void => assertEvaluableRecordPermitted(evaluable(record), predicate, fields)
   const postImageFilter = (data: unknown, mandatory: PredicateNode | undefined): PredicateNode | undefined => postImageFilterOf(evaluable(data), mandatory)
@@ -367,7 +375,7 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   const findOneWhere = async (filter: PredicateNode, io?: IoContext): Promise<T | null> => {
     const row = await (repository as { findOneWhere(filter: PredicateNode, io?: IoContext): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!, ...ioArgs(io))
     // The required predicate was pushed down, so a returned row that fails it is a DB/oracle disagreement, not "not found".
-    if (row !== null && required !== undefined && !permittedRecord(row, required)) throw new PersistenceError(RECHECK_DISAGREEMENT)
+    if (row !== null && required !== undefined && !predicateUsesMembership(required) && !permittedRecord(row, required)) throw new PersistenceError(RECHECK_DISAGREEMENT)
     return row
   }
   const read = {
@@ -389,7 +397,7 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
       // Widen the projection with every predicate field, recheck every returned row, then strip what the caller did not ask for.
       const widened = widenProjection(constrainedOptions, requiredFields ?? [])
       const result = await (repository as { findMany(options?: QueryOptions, io?: IoContext): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options, ...ioArgs(io))
-      if (required !== undefined && requiredFields !== undefined) {
+      if (required !== undefined && requiredFields !== undefined && !predicateUsesMembership(required)) {
         // Every row is rechecked and none is dropped: the recheck either passes or throws, so rowCount and pageInfo stay exact.
         // Cursor predicates are pagination, not authorization; only the required predicate is rechecked.
         for (const row of result.rows) assertQueriedRecordPermitted(row, required, requiredFields)

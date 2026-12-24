@@ -1,8 +1,10 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { D1_HOLD_TABLES, governedDelete } from "../drizzle-shared/holdGuard"
+import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
-import { and, eq, getTableName, sql, type AnyColumn } from "drizzle-orm"
+import { and, eq, getTableName, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { sqliteTable, text, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
@@ -13,7 +15,7 @@ import type { IoContext } from "@xonava/core/operation"
 import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { AuditRecord, AuditSealer, OutboxRecord } from "@xonava/core/events"
-import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
+import { auditReasonColumns, sealedAuditColumns } from "../drizzle-shared/auditSeal"
 import type { DrizzleD1Adapter } from "./d1Session"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { createDrizzleD1Adapter } from "./d1Session"
@@ -108,6 +110,8 @@ export interface EntityMapping {
   table: AnySQLiteTable
   columnMap: DrizzleColumnMap
   entity: EntityDescriptor<Record<string, unknown>>
+  /** The membership fields, resolved against this registry when the mapping is used. */
+  memberships?: () => ResolvedMemberships | undefined
 }
 
 export type AuditRecordMapper = (record: AuditRecord) => Record<string, unknown>
@@ -130,7 +134,7 @@ export class DrizzleEntityRegistry {
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
-    this.mappings.set(key, { table, columnMap, entity })
+    this.mappings.set(key, { table, columnMap, entity, ...(entity.memberships === undefined ? {} : { memberships: () => resolveMemberships(entity, { table, columnMap }, (name, namespace) => this.get(name, namespace)) }) })
     return this
   }
 
@@ -211,7 +215,7 @@ function validateD1ConfiguredLimit(name: D1ConfiguredLimit, value: number | unde
   return value
 }
 
-type EncodedD1Command = { readonly kind: "statement"; readonly statement: RunnableQuery<unknown, "sqlite">; readonly expectedAffectedRows?: number }
+type EncodedD1Command = { readonly kind: "statement"; readonly statement: RunnableQuery<unknown, "sqlite">; readonly expectedAffectedRows?: number; readonly isAssertion?: true }
 export type DrizzleD1Command = RunnableQuery<unknown, "sqlite"> | TenantScopedWriteCommand | EncodedD1Command
 
 /**
@@ -238,7 +242,7 @@ function isTenantWriteCommand(command: DrizzleD1Command): command is TenantScope
 function compileCommandWhere(mapping: EntityMapping, filter: PredicateNode) {
   if (predicateNamesProtectedField(mapping.entity as never, filter)) throw new ConfigurationError(`Entity "${mapping.entity.name}": a prepared D1 statement cannot compare an encrypted field. Fix: use executeSemanticAtomicBatch.`)
   assertDurablePredicate(mapping.entity as DurableCodecEntity, filter)
-  return new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)
+  return new DrizzlePredicateCompiler(mapping.columnMap, { ...SQLITE_PREDICATES, memberships: mapping.memberships?.() }).compileWhere(filter)
 }
 
 function drizzleValues(command: TenantScopedWriteCommand, mapping: EntityMapping, values: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -338,10 +342,16 @@ function createTenantCommandEncoder(
         kind: "statement",
         ...effectiveExpectedAffectedRows(command, mapping),
         statement: adapter.raw.delete(mapping.table)
-          .where(compileCommandWhere(mapping, versionedFilter)) as RunnableQuery<unknown, "sqlite">
+          .where(unheld(mapping, compileCommandWhere(mapping, versionedFilter))) as RunnableQuery<unknown, "sqlite">
       }
     },
   }
+}
+
+/** A delete command of a governed entity matches no held row, so its batch rolls back. */
+function unheld(mapping: { readonly entity: unknown; readonly columnMap: unknown }, where: ReturnType<typeof and>): ReturnType<typeof and> {
+  const guard = governedDelete({ tables: D1_HOLD_TABLES, entity: mapping.entity as never, columns: mapping.columnMap as never, asText: (column) => sql`CAST(${column} AS TEXT)` })
+  return guard === undefined ? where : and(where, guard.allowed)
 }
 
 function createUnscopedCommandEncoder(
@@ -391,7 +401,7 @@ function createUnscopedCommandEncoder(
       kind: "statement",
       ...effectiveExpectedAffectedRows(command, mapping),
       statement: adapter.raw.delete(mapping.table)
-        .where(compileCommandWhere(mapping, filter)) as RunnableQuery<unknown, "sqlite">
+          .where(unheld(mapping, compileCommandWhere(mapping, filter))) as RunnableQuery<unknown, "sqlite">
     }
   }
 }
@@ -474,6 +484,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       db: repositoryDb,
       table: mapping.table,
       entity,
+      memberships: mapping.memberships?.(),
       columnMap: mapping.columnMap,
       ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
       ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
@@ -619,6 +630,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
              itemIndex,
              statement: isEncodedD1Command(encoded) ? encoded.statement : encoded as RunnableQuery<unknown, "sqlite">,
            })
+           if (isEncodedD1Command(encoded) && encoded.isAssertion) hasMutationAssertion = true
            if (isEncodedD1Command(encoded) && encoded.expectedAffectedRows !== undefined) {
              const mutationAssertionTable = args.mutationAssertionTable
              if (!mutationAssertionTable) throw new ConfigurationError("D1 conditional atomic mutations require mutationAssertionTable")
@@ -637,6 +649,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             itemIndex,
             statement: adapter.raw.insert(args.auditTable).values({
               ...auditMapper(item.record),
+              ...auditReasonColumns(args.auditTable, item.record),
               ...(await sealedAuditColumns(args.auditSealer, item.record)),
               id: item.record.id,
             }),
@@ -799,7 +812,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
         findStored: (entity, id) => provider.repository<Record<string, unknown>>(storageViewOf(entity) as never).findById(id as string),
       })
       const plan: AtomicBatchPlan<DrizzleD1Command> = {
-        items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable !== undefined),
+        items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable === undefined ? undefined : (actual) => createMutationAssertion(adapter, args.mutationAssertionTable!, 1, actual)),
       }
       return toD1SemanticResults(commands, await provider.executeAtomicBatch!(plan, io))
     }
@@ -853,6 +866,8 @@ function createMutationAssertion(
   adapter: DrizzleD1Adapter,
   table: AnySQLiteTable,
   expectedAffectedRows: number,
+  /** The number compared with the expected one; by default the rows the previous statement changed. */
+  actual: SQL<unknown> = sql`changes()`,
 ): RunnableQuery<unknown, "sqlite"> {
   const columns = table as AnySQLiteTable & { expectedAffectedRows?: AnyColumn; actualAffectedRows?: AnyColumn }
   if (!columns.expectedAffectedRows || !columns.actualAffectedRows) {
@@ -864,7 +879,7 @@ function createMutationAssertion(
     fingerprint: "",
     token: "",
     expectedAffectedRows,
-    actualAffectedRows: sql`changes()`,
+    actualAffectedRows: actual,
     createdAtMs: d1CurrentEpochMilliseconds(),
   })
 }

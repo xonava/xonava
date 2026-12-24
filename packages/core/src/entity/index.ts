@@ -7,6 +7,7 @@ export * from "./readConsistencyPolicy"
 export * from "./publicRead"
 export * from "./pagination"
 export * from "./listRead"
+export * from "./memberships"
 export { assertPublicReadIncludes } from "./publicReadIncludes"
 export type {
   CrudMutationHookContext,

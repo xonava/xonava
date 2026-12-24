@@ -160,6 +160,7 @@ function assertCanonicalEncoded(binding: DurableFieldBinding, value: unknown, or
 type Requirement = "equality" | "order" | "null" | "never"
 
 const OP_REQUIREMENT: Readonly<Record<PredicateOp, Requirement>> = {
+  memberIncludes: "equality",
   eq: "equality", neq: "equality", in: "equality",
   gt: "order", lt: "order", gte: "order", lte: "order", between: "order",
   isNull: "null", isNotNull: "null",
@@ -212,8 +213,8 @@ export function assertDurablePredicate(entity: DurableCodecEntity, filter: Predi
  * The check every semantic atomic-batch implementation applies to a write command before it builds or applies anything: the values
  * of an insert or update are in the canonical encoded form, and the condition of an update or delete follows the predicate rule.
  */
-export function assertDurableCommand(entity: DurableCodecEntity, command: { readonly kind: "insert" | "update" | "delete"; readonly values?: object; readonly condition?: PredicateNode }): void {
-  if (command.kind !== "delete" && command.values !== undefined) assertEncodedDurableFields(entity, command.values)
+export function assertDurableCommand(entity: DurableCodecEntity, command: { readonly kind: "insert" | "update" | "delete" | "check"; readonly values?: object; readonly condition?: PredicateNode }): void {
+  if (command.kind !== "delete" && command.kind !== "check" && command.values !== undefined) assertEncodedDurableFields(entity, command.values)
   if (command.kind !== "insert") assertDurablePredicate(entity, command.condition)
 }
 

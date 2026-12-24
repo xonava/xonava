@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { ExecutionScopeId } from "@xonava/core/domain"
 import { validateSequencePrune, type SequencePruneRequest, type SequencePruneResult, type SequenceRetentionPort, type SequenceStore } from "@xonava/core/sequence"
@@ -25,9 +26,10 @@ export interface DrizzleMySqlSequenceStoreOptions extends MySqlTableOptions<keyo
   readonly provision?: MySqlSequenceConnection
 }
 export class DrizzleMySqlSequenceStore implements SequenceStore, SequenceRetentionPort {
+  private readonly database: string | undefined
   private readonly t: Readonly<Record<keyof typeof MYSQL_SEQUENCE_STORE_TABLES, string>>
   private readonly provision: MySqlSequenceConnection | undefined
-  constructor(private readonly connection: MySqlSequenceConnection, options: DrizzleMySqlSequenceStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_SEQUENCE_STORE_TABLES, options); this.provision = options.provision }
+  constructor(private readonly connection: MySqlSequenceConnection, options: DrizzleMySqlSequenceStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_SEQUENCE_STORE_TABLES, options); this.database = options.database; this.provision = options.provision }
   async next(scopeId: ExecutionScopeId, name: string, period: string): Promise<number> {
     const [result] = this.provision === undefined ? await this.allocateInsertingRow(scopeId, name, period) : await this.allocateExistingRow(this.provision, scopeId, name, period)
     const value = Number((result as MySqlResult).insertId); if (!Number.isSafeInteger(value) || value < 1) throw new Error("MySQL sequence allocation failed"); return value
@@ -52,12 +54,12 @@ export class DrizzleMySqlSequenceStore implements SequenceStore, SequenceRetenti
   /** Dry run: how many counter rows `prune` would select now (this name, earlier periods), at most `cap`; reads only. */
   async countPrunable(request: SequencePruneRequest & PruneCountRequest): Promise<PruneCount> {
     const { name, beforePeriod } = validateSequencePrune(request)
-    const [result] = await this.connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? LIMIT ?) selected`, [name, beforePeriod, request.cap])
+    const [result] = await this.connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? AND ${notHeld(mysqlHoldTables(this.database), { scope: "q.scope_id" }, false)} LIMIT ?) selected`, [name, beforePeriod, request.cap])
     return pruneCountOf(Number((result as Array<{ n?: unknown }>)[0]?.n), request.cap)
   }
   async prune(request: SequencePruneRequest): Promise<SequencePruneResult> {
     const { name, beforePeriod, limit } = validateSequencePrune(request)
-    const sql = `DELETE s FROM ${this.t.sequences} s JOIN (SELECT scope_hash, name, period FROM (SELECT q.scope_hash, q.name, q.period FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? LIMIT ?) picked) d ON s.scope_hash = d.scope_hash AND s.name = d.name AND s.period = d.period`
+    const sql = `DELETE s FROM ${this.t.sequences} s JOIN (SELECT scope_hash, name, period FROM (SELECT q.scope_hash, q.name, q.period FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? AND ${notHeld(mysqlHoldTables(this.database), { scope: "q.scope_id" })} LIMIT ?) picked) d ON s.scope_hash = d.scope_hash AND s.name = d.name AND s.period = d.period`
     for (let attempt = 0; ; attempt++) {
       try { const [result] = await this.connection.query(sql, [name, beforePeriod, limit]); return { deleted: Number((result as { affectedRows?: number }).affectedRows ?? 0) } } catch (error) { if (!isMySqlDeadlock(error) || attempt >= 5) throw error }
     }

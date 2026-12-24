@@ -1,4 +1,5 @@
 import pg from "pg"
+import { governanceTablesSql } from "../shared/governanceTables.js"
 import { afterAll, beforeAll, describe } from "vitest"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import { PgAtomicRecordBackend, createDrizzlePgInboxStore, createDrizzlePgOutboxStore } from "@xonava/adapters/drizzle-pg"
@@ -42,7 +43,7 @@ describe("PostgreSQL delivery store differential", () => {
     writeEffect: async (transaction, effectId) => { await (transaction as pg.PoolClient).query(`INSERT INTO ${SCHEMA}.effects (id) VALUES ($1)`, [effectId]) },
   }
 
-  beforeAll(async () => { await pool.query(DDL) })
+  beforeAll(async () => { await pool.query(DDL); await pool.query((await governanceTablesSql("postgres")).replaceAll("framework_test.", `${SCHEMA}.`)) })
   afterAll(async () => { printCoverage("pg"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   defineDeliveryFencing("postgres", driver)

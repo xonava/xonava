@@ -1,3 +1,5 @@
+import { getTableConfig } from "drizzle-orm/mysql-core"
+import { auditNotHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -45,7 +47,7 @@ export class DrizzleMySqlAuditRetention implements AuditRetentionPort {
 
   private async deleteExpired(extra: SQL | undefined, olderThanMs: number, limit: number): Promise<number> {
     // The limit is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-    const where = sql`${this.createdAt} < TIMESTAMPADD(MICROSECOND, ${-olderThanMs} * 1000, UTC_TIMESTAMP(3))${extra === undefined ? sql`` : sql` AND ${extra}`} ORDER BY ${this.id} LIMIT ${sql.raw(String(limit))}`
+    const where = sql`${this.createdAt} < TIMESTAMPADD(MICROSECOND, ${-olderThanMs} * 1000, UTC_TIMESTAMP(3)) AND ${auditNotHeld(this.table, mysqlHoldTables(getTableConfig(this.table).schema))}${extra === undefined ? sql`` : sql` AND ${extra}`} ORDER BY ${this.id} LIMIT ${sql.raw(String(limit))}`
     for (let attempt = 0; ; attempt++) {
       try {
         return getMySqlAffectedRows(await this.db.delete(this.table).where(where))

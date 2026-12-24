@@ -27,17 +27,17 @@ export const REFUSAL_CLASSES = new Set([
  * fixed or data-free for safety (no existence, tenant or row leaks), so the rule does not apply to them.
  */
 export const OUTCOME_CLASSES = new Set([
-  "FrameworkCoreError", "CapabilityError", "Error", "TypeError", "RangeError", "RequiredHeaderMissingError", "IdempotencyKeyNotAllowedError", "PreconditionRequiredError",
+  "FrameworkCoreError", "LegalHoldError", "SubjectKeyDestroyedError", "WebhookTransportError", "CapabilityError", "Error", "TypeError", "RangeError", "RequiredHeaderMissingError", "IdempotencyKeyNotAllowedError", "PreconditionRequiredError",
   "TimeoutError", "CancelledError", "UnavailableError", "ForbiddenError", "UnauthorizedError", "ConflictError", "StaleClaimError",
   "RetryablePersistenceError", "TransactionRolledBackError", "NotFoundError", "ValidationError", "BusinessRuleError", "PublicBusinessError",
   "RateLimitError", "PersistenceError", "OptimisticConcurrencyError", "ImmutableFieldViolationError", "OperationContextInactiveError",
   "EffectRegistrationClosedError", "EffectCollectorDisposedError", "EffectCollectorDrainedError", "AggregateInvariantError", "SchemaValidationError",
   "FencedOutError", "WorkflowLeaseLostError", "WorkflowStateError", "ScheduleLeaseLostError", "JobDefinitionUnavailableError", "RetryableJobError",
   "PermanentJobError", "JobScopeMismatchError", "CancelledJobError", "MalformedJobPayloadError", "InvalidJobPayloadError", "CorruptJobMetadataError",
-  "JobIdempotencyConflictError", "CanonicalJsonError", "CacheAdapterError", "CacheOverloadError", "OperationCommittedEffectError",
+  "JobIdempotencyConflictError", "CanonicalJsonError", "ThreadJobError", "JobCapacityError", "CacheAdapterError", "CacheOverloadError", "OperationCommittedEffectError",
   "ReadModelCancelledError", "ReadModelDeadlineExceededError", "InvalidJsonError", "RequestBodyTooLargeError", "UnsupportedMediaTypeError",
   "RequestBodyNotAcceptedError", "IdempotencyPayloadTooLargeError", "CrudClientTransportError", "StaleCursorError", "ParseError", "GeneralError",
-  "InvalidContextError", "TypeMismatchError", "FlagNotFoundError",
+  "InvalidContextError", "TypeMismatchError", "FlagNotFoundError", "BulkFileError", "BulkJobError", "BulkSourceChangedError",
 ])
 
 const SECRET_WORDS = /tenant|secret|token|password|credential|authorization|cookie|apikey/i

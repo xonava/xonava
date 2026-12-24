@@ -1,3 +1,7 @@
+import { getTableConfig } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { pgHoldTables } from "../drizzle-shared/holdGuard"
+import { lockPgHoldPlacement } from "./drizzleLegalHoldStore"
 import { getTableColumns, type AnyColumn } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -44,11 +48,13 @@ export function createPgSemanticDialect(args: {
   const constraintMap = args.constraintMap ?? {}
   return {
     predicates: "postgres",
+    holds: { tables: (table) => pgHoldTables(getTableConfig(table as never).schema), asText: (column) => sql`CAST(${column} AS text)` },
+    lockHoldPlacement: (table) => lockPgHoldPlacement(session as never, table),
     resolve(entity) {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined
       if (mapping.entity === undefined) throw new ConfigurationError(`Entity "${entity.name}" was registered without its descriptor, which semantic atomic batches need.`)
-      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity }
+      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity, ...(mapping.memberships ? { memberships: mapping.memberships } : {}) }
     },
     async write(plan) {
       try {
@@ -56,6 +62,7 @@ export function createPgSemanticDialect(args: {
           await session.insert(plan.table).values(plan.values)
           return 1
         }
+        if (plan.kind === "check") return (await session.select({ key: plan.key }).from(plan.table).where(plan.where).for!("share")).length
         if (plan.kind === "update") return getAffectedRows(await session.update(plan.table).set(plan.values).where(plan.where))
         return getAffectedRows(await session.delete(plan.table).where(plan.where))
       } catch (error) {

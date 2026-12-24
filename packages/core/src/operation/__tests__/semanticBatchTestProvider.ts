@@ -29,7 +29,7 @@ export function createSemanticTestProvider(initial: Record<string, Row[]> = {}):
           (draft[command.entity.name] ??= []).push(structuredClone({ ...command.values }))
           return { kind: command.kind, result: { affectedRows: 1 } }
         }
-        if (command.kind === "update" || command.kind === "delete") {
+        if (command.kind === "update" || command.kind === "delete" || command.kind === "check") {
           const table = draft[command.entity.name] ??= []
           const index = table.findIndex((row) => row[command.entity.primaryKey] === command.id)
           const row = table[index]
@@ -37,6 +37,7 @@ export function createSemanticTestProvider(initial: Record<string, Row[]> = {}):
             (command.expectedVersion !== undefined && row[command.entity.versionField!] !== command.expectedVersion)) {
             throw new ConflictError("batch condition did not match")
           }
+          if (command.kind === "check") return { kind: command.kind, result: { affectedRows: 0 } }
           if (command.kind === "delete") table.splice(index, 1)
           else table[index] = { ...row, ...structuredClone({ ...command.values }) }
           return { kind: command.kind, result: { affectedRows: 1 } }

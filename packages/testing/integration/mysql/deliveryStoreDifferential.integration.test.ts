@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { governanceTablesStatements } from "../shared/governanceTables.js"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
@@ -65,6 +66,7 @@ describe("MySQL delivery store differential", () => {
       for (const statement of await readMySqlMigrationStatements(file)) if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
     }
     await pool.query("CREATE TABLE df_effects (id VARCHAR(100) PRIMARY KEY) ENGINE=InnoDB")
+    for (const statement of await governanceTablesStatements("mysql")) await pool.query(statement)
   })
   afterAll(async () => {
     printCoverage("mysql")

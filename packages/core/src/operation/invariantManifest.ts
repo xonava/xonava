@@ -42,6 +42,8 @@ export interface OperationInvariantSection {
     readonly savepoints: boolean
   }
   readonly occ: { readonly declaredAtOperation: false; readonly enforcedBy: "per-write-call" }
+  /** Present only on an operation that declares `approval`. `"computed"`: the number is derived from each input. */
+  readonly approval?: { readonly definitionVersion: number; readonly expiresInMs: number; readonly requiredApprovals: number | "computed" }
   readonly audit: {
     readonly enabled: boolean
     readonly action: string | null
@@ -189,7 +191,9 @@ function operationSection(runner: AnyOperationRunner, plan: CompiledOperationPla
   const afterCommit = definition.afterCommit
   const dataAccess = definition.dataAccess
   const batchFallback = (definition as { readonly atomicBatch?: unknown }).atomicBatch
+  const approval = definition.approval
   return {
+    ...(approval === undefined ? {} : { approval: { definitionVersion: approval.definitionVersion, expiresInMs: approval.expiresInMs, requiredApprovals: typeof approval.requiredApprovals === "function" ? "computed" as const : approval.requiredApprovals } }),
     kind: definition.kind,
     securitySensitive: definition.securitySensitive === true,
     policyKey: plan.policyKey ?? null,

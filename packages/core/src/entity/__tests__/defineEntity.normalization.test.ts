@@ -135,15 +135,21 @@ describe("defineEntity audit normalization", () => {
     expect(messageOf(() => define({ audit: { valueLimits: { maxNodes: 0 } } }))).toMatch(/Entity "person" audit value limit maxNodes must be a whole number from 1 to 100000\. Fix:/)
   })
 
+  it("keeps the audit reason options and refuses a required reason it cannot read", () => {
+    const resolveReason = () => "why"
+    expect(define({ audit: { resolveReason, reasonRequired: true } }).audit).toMatchObject({ resolveReason, reasonRequired: true })
+    expect(messageOf(() => define({ audit: { reasonRequired: true } }))).toMatch(/Entity "person" requires an audit reason/)
+  })
+
   it("omits optional audit keys that were not declared", () => {
     const audit = define({ audit: { resource: "p" } }).audit as object
-    for (const key of ["required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics", "fieldClassification", "valueLimits"]) {
+    for (const key of ["required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics", "fieldClassification", "valueLimits", "resolveReason", "reasonRequired"]) {
       expect(Object.hasOwn(audit, key), key).toBe(false)
     }
   })
 
   it("rejects a misspelled key in audit, routes or validation instead of dropping it", () => {
-    expect(messageOf(() => define({ audit: { includeValue: false } }))).toBe('Entity "person" audit has unknown key(s): includeValue. Fix: use only resource, emitOn, includeValues, readAudit, fieldClassification, valueLimits, required, auditGuarantee, fallbackAuditGuarantee, requiredStateSemantics.')
+    expect(messageOf(() => define({ audit: { includeValue: false } }))).toBe('Entity "person" audit has unknown key(s): includeValue. Fix: use only resource, emitOn, includeValues, readAudit, fieldClassification, valueLimits, required, auditGuarantee, fallbackAuditGuarantee, requiredStateSemantics, resolveReason, reasonRequired.')
     expect(messageOf(() => define({ routes: { remove: false } }))).toBe('Entity "person" routes has unknown key(s): remove. Fix: use only list, detail, create, update, delete.')
     expect(messageOf(() => define({ validation: { idParam: { parse: (v: unknown) => v, parseAsync: async (v: unknown) => v } } }))).toBe('Entity "person" validation has unknown key(s): idParam. Fix: use only idParams, createBody, updateBody, listQuery.')
     expect(define({ audit: { includeValues: false }, routes: { delete: false } }).routes.delete).toBe(false)

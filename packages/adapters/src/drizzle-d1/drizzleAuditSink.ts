@@ -3,7 +3,7 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { d1Sessions } from "./d1Sessions"
-import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
+import { auditReasonColumns, sealedAuditColumns } from "../drizzle-shared/auditSeal"
 import { mapAuditRecord, type AuditRecordMapper } from "./drizzlePersistenceProvider"
 
 /**
@@ -35,6 +35,7 @@ export class DrizzleAuditSink implements AuditSink {
   async write(record: AuditRecord): Promise<void> {
     await this.db.insert(this.table).values({
       ...this.mapRecord(record),
+      ...auditReasonColumns(this.table, record),
       ...(await sealedAuditColumns(this.sealer, record)),
       id: record.id,
     })

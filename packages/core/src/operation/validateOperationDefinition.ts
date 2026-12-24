@@ -1,4 +1,5 @@
 import { ConfigurationError, ValidationError } from "../domain"
+import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOperationDefinition } from "./operationDefinition"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
@@ -6,6 +7,7 @@ import { defineOperationDataAccess } from "./operationResources"
 import { assertRevealableAuditFields, resolveAuditValueLimits } from "../events/durability/audit"
 import { resolveOperationIdempotencyPolicy } from "./idempotencyPolicy"
 import { resolveTransactionRetry } from "./transactionRetry"
+import { validateApprovalConfig } from "./approvalDefinition"
 
 const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
 const READ_EXPOSURES = ["internal", "protected", "public"] as const
@@ -73,6 +75,7 @@ function validateAndFreezeDefinition<TInput, TResult, TCommand>(
     if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback refused: it cannot enforce durable standard audit delivery. Fix: use the atomic audit guarantee, or remove the atomicBatch fallback.")
   }
   validateRuntimeCapabilities(definition)
+  validateApprovalConfig(definition)
   // A hook that is not a function used to surface only at run time: a bad afterCommit as a post-commit failure on an
   // operation that had already committed.
   for (const name of ["before", "after", "afterCommit"] as const) {
@@ -201,6 +204,7 @@ function validateAuditAndOutbox<TInput, TResult, TCommand>(
       throw new ValidationError(`Audit configuration is incomplete for operation ${definition.key}.`)
     }
     resolveAuditValueLimits(audit.valueLimits, `Operation ${definition.key}`)
+    assertAuditReasonConfig(audit, `Operation ${definition.key}`)
     assertRevealableAuditFields(audit.fieldClassification, `Operation ${definition.key}`)
     if (audit.auditGuarantee !== undefined && !AUDIT_GUARANTEES.has(audit.auditGuarantee)) {
       throw new ValidationError(`Invalid audit guarantee for operation ${definition.key}.`)

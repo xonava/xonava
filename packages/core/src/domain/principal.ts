@@ -1,4 +1,5 @@
 import { ConfigurationError } from "./errors.js"
+import { assertPrincipalRestriction, type PrincipalRestriction } from "./principalRestriction.js"
 
 export type PrincipalKind = "human" | "service" | "system" | "anonymous"
 
@@ -12,6 +13,8 @@ export interface Principal {
         readonly authenticatedAt: string
         readonly assuranceLevel?: string
         readonly sessionId?: string
+        /** Set only for an API-key principal; see `principalRestriction.ts`. */
+        readonly restriction?: PrincipalRestriction
       }
     | { readonly kind: "anonymous" }
 }
@@ -58,6 +61,7 @@ export function assertPrincipal(principal: Principal): void {
   }
   if (typeof principal.id !== "string" || principal.id.trim().length === 0) throw new ConfigurationError("principal.id must be non-empty")
   if (!principal.authentication || typeof principal.authentication !== "object") throw new ConfigurationError("Principal refused: principal.authentication is not recognised. Fix: use authenticated or anonymous.")
+  assertPrincipalRestriction(principal)
   if (principal.kind === "anonymous") {
     if (principal.authentication.kind !== "anonymous") {
       throw new ConfigurationError("anonymous principal must use anonymous authentication")

@@ -1,3 +1,4 @@
+import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type {Pool,PoolConnection} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
 import type { InboxKey, InboxRecord, LeaseResourceKey, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
@@ -26,9 +27,10 @@ const databaseInstant=(value:unknown)=>new Date(Number(value))
 const affected=(result:unknown)=>(result as {affectedRows?:number}).affectedRows??0
 export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBackend<TKey,TRecord>{
   readonly transactional=true
+  private readonly database:string|undefined
   private readonly table:string
   /** @param options.database optional database (MySQL schema) qualifier for `table`. */
-  constructor(private readonly pool:Pick<Pool,"getConnection">,table:string,private readonly encodeKey:(key:TKey)=>string,options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}
+  constructor(private readonly pool:Pick<Pool,"getConnection">,table:string,private readonly encodeKey:(key:TKey)=>string,options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database);this.database=options.database}
   async read(key:TKey):Promise<TRecord|null>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=?`,[this.encodeKey(key)]);return parsed<TRecord>((rows as {record:unknown}[])[0]?.record)}finally{connection.release()}}
   async readMany(keys:readonly TKey[]):Promise<readonly (TRecord|null)[]>{if(keys.length===0)return [];const encoded=keys.map(key=>this.encodeKey(key));const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record_key,record FROM ${this.table} WHERE record_key IN (?)`,[encoded]);const byKey=new Map((rows as {record_key:string;record:unknown}[]).map(row=>[row.record_key,parsed<TRecord>(row.record)]));return encoded.map(key=>byKey.get(key)??null)}finally{connection.release()}}
   async list(spec:DeliveryListSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
@@ -85,7 +87,7 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
     assertDeliveryPruneSpec(spec)
     return withTransactionRetry(this.pool,async connection=>{
       const {cutoff,timeColumn}=await this.pruneSelection(connection,spec)
-      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? ORDER BY record_state, ${timeColumn}, record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
+      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? AND ${notHeld(mysqlHoldTables(this.database),"any")} ORDER BY record_state, ${timeColumn}, record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
       return affected(result)
     })
   }
@@ -101,7 +103,7 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
     const connection=await this.pool.getConnection()
     try{
       const {cutoff,timeColumn}=await this.pruneSelection(connection,spec)
-      const [rows]=await connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? LIMIT ${Math.trunc(cap)}) selected`,[spec.state,cutoff]) as unknown as [Array<{n:unknown}>]
+      const [rows]=await connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? AND ${notHeld(mysqlHoldTables(this.database),"any",false)} LIMIT ${Math.trunc(cap)}) selected`,[spec.state,cutoff]) as unknown as [Array<{n:unknown}>]
       return Number(rows[0]?.n)
     }finally{connection.release()}
   }

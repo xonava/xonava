@@ -1,3 +1,4 @@
+import { withoutHoldGuard } from "./support/holdGuard"
 import { describe, expect, it } from "vitest"
 import { DrizzleD1SequenceStore } from "../drizzle-d1/drizzleSequenceStore"
 import { DrizzleD1TemporalHistoryStore } from "../drizzle-d1/drizzleTemporalHistoryStore"
@@ -29,7 +30,7 @@ describe("D1 history retention", () => {
     const { db, calls } = scripted([4])
     expect(await new DrizzleD1SequenceStore(db).prune({ name: "inv", beforePeriod: "2026-03", limit: 9 })).toEqual({ deleted: 4 })
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.sql).toContain("DELETE FROM framework_sequences WHERE (scope_id, name, period) IN (SELECT scope_id, name, period FROM framework_sequences WHERE name = ? AND period < ? LIMIT ?)")
+    expect(withoutHoldGuard(calls[0]!.sql)).toContain("DELETE FROM framework_sequences WHERE (scope_id, name, period) IN (SELECT scope_id, name, period FROM framework_sequences WHERE name = ? AND period < ? LIMIT ?)")
     expect(calls[0]!.binds).toEqual(["inv", "2026-03", 9])
   })
   it("sequence prune reports zero when the driver gives no change count, and validates first", async () => {

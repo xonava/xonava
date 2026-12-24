@@ -1,3 +1,4 @@
+import { carryMemberships } from "@xonava/core/entity"
 /* eslint-disable @typescript-eslint/require-await */
 import type { OperationDefinition, MutationOperationContext, PreparationOperationContext, AuthorizationOperationContext } from "@xonava/core/operation"
 import {
@@ -38,6 +39,7 @@ import {
   enforceFinalWrite,
   withScopedPersistence,
 } from "./shared"
+import { registerDurableAudit } from "./durableAudit"
 
 /**
  * Canonical If-Match concurrency transport parser (RFC 7232 entity-tag).
@@ -74,12 +76,12 @@ export function parseIfMatchVersion(raw: string | null | undefined): number | un
  * fall through to a broader lower-priority tier. Checking each image is
  * equivalent to the combined two-image check (it is a conjunction).
  */
-function enforceUpdateImages(enforcer: AbacWriteEnforcer, existing: object, patch: object): void {
+export function enforceUpdateImages(enforcer: AbacWriteEnforcer, existing: object, patch: object): void {
   const changedFields = Object.keys(patch)
   // The pre-image is stored data, not written by this request: brand it so
   // written-value checks (date spelling) apply only to the post-image.
-  enforcer.enforce("update", markAbacPreImage({ ...toAuditObject(existing) }), changedFields)
-  enforcer.enforce("update", { ...toAuditObject(existing), ...toAuditObject(patch) }, changedFields)
+  enforcer.enforce("update", markAbacPreImage(carryMemberships(existing, { ...toAuditObject(existing) })), changedFields)
+  enforcer.enforce("update", carryMemberships(existing, { ...toAuditObject(existing), ...toAuditObject(patch) }), changedFields)
 }
 
 export function createUpdateHandler<
@@ -223,8 +225,8 @@ export function createUpdateHandler<
         // Pre-image and post-image must both permit the patch (see
         // enforceUpdateImages).
         for (const record of [
-          markAbacPreImage({ ...toAuditObject(input.existing) }),
-          { ...toAuditObject(input.existing), ...toAuditObject(input.patch as object) },
+          markAbacPreImage(carryMemberships(input.existing, { ...toAuditObject(input.existing) })),
+          carryMemberships(input.existing, { ...toAuditObject(input.existing), ...toAuditObject(input.patch as object) }),
         ]) {
           await enforceFinalWrite({
             options,
@@ -398,6 +400,8 @@ export function createUpdateHandler<
             ...(options.audit?.required !== undefined ? { required: options.audit.required } : {}),
             ...(options.audit?.auditGuarantee !== undefined ? { auditGuarantee: options.audit.auditGuarantee } : {}),
             ...(options.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: options.audit.requiredStateSemantics } : {}),
+            ...(options.audit?.resolveReason ? { resolveReason: options.audit.resolveReason } : {}),
+            ...(options.audit?.reasonRequired !== undefined ? { reasonRequired: options.audit.reasonRequired } : {}),
              resolveResourceId: ({ input, result }) =>
                "record" in result
                  ? String(result.record[entity.primaryKey ?? "id"])
@@ -417,6 +421,7 @@ export function createUpdateHandler<
         }
       : {}),
   }
+  registerDurableAudit(definition, entity.name, options.audit?.fallbackAuditGuarantee)
   return createFrameworkWriteHandler({
     adapterDeps: shared.deps,
     requestNormalization: options.requestNormalization,

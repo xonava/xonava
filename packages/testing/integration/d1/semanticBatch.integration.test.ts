@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
-import { auditCommand, deleteCommand, insertCommand, updateCommand, type AtomicBatchCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { auditCommand, checkCommand, deleteCommand, insertCommand, updateCommand, type AtomicBatchCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import { DrizzleEntityRegistry, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-d1"
 import { xonavaAuditRecords, xonavaIdempotencyAssertions, xonavaIdempotencyReceipts, xonavaOutboxEvents, xonavaTagGenerations } from "@xonava/adapters/drizzle-d1/schema"
 import { SEMANTIC_BATCH_CONTRACT_ENTITY, SEMANTIC_BATCH_TYPED_ENTITY, runSemanticAtomicBatchContractTests, runSemanticAtomicBatchTypedTests } from "../../src/index.js"
@@ -13,7 +13,7 @@ import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
 import { readThroughRepository, semanticContractDescriptor, semanticTypedDescriptor } from "../shared/semanticBatchEntities.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 
-const contractRows = sqliteTable("semantic_batch_contract_rows", { id: text("id").primaryKey(), status: text("status").notNull(), ownerId: text("owner_id").notNull(), version: integer("version").notNull() })
+const contractRows = sqliteTable("semantic_batch_contract_rows", { id: text("id").primaryKey(), status: text("status"), ownerId: text("owner_id").notNull(), version: integer("version").notNull() })
 // SQLite has no 64-bit integer or byte binding through D1's JSON transport, so the typed table omits `big` and `blob` values (see supports below).
 const typedRows = sqliteTable("semantic_batch_typed_rows", {
   id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), label: text("label").notNull(), bornAt: integer("born_at", { mode: "timestamp_ms" }), big: integer("big", { mode: "number" }),
@@ -28,7 +28,7 @@ const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prep
 
 beforeAll(async () => {
   fixture = await openShippedD1Database()
-  await fixture.db.exec("CREATE TABLE semantic_batch_contract_rows (id TEXT PRIMARY KEY, status TEXT NOT NULL, owner_id TEXT NOT NULL, version INTEGER NOT NULL)")
+  await fixture.db.exec("CREATE TABLE semantic_batch_contract_rows (id TEXT PRIMARY KEY, status TEXT, owner_id TEXT NOT NULL, version INTEGER NOT NULL)")
   await fixture.db.exec("CREATE TABLE semantic_batch_typed_rows (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, label TEXT NOT NULL, born_at INTEGER, big INTEGER, doc TEXT, note TEXT, blob TEXT, version INTEGER NOT NULL)")
   const db = drizzle(fixture.db as never)
   const registry = new DrizzleEntityRegistry()
@@ -99,9 +99,9 @@ describe("D1 semantic atomic batch: the atomic-miss technique", () => {
     expect(await guardRows()).toBe(guardsBefore)
   })
 
-  it("never starts an update or delete on a provider without the guard table", async () => {
+  it("never starts an update, delete or check on a provider without the guard table", async () => {
     await seed()
-    for (const command of [updateCommand({ entity, id: "a", values: { status: "x" } }), deleteCommand({ entity, id: "a" })]) {
+    for (const command of [updateCommand({ entity, id: "a", values: { status: "x" } }), deleteCommand({ entity, id: "a" }), checkCommand({ entity, id: "a" })]) {
       await expect(bare.executeSemanticAtomicBatch([insertCommand({ entity, values: { id: "n", status: "new", ownerId: "u1", version: 1 } }), command])).rejects.toBeInstanceOf(ConfigurationError)
     }
     expect(await all("SELECT id FROM semantic_batch_contract_rows ORDER BY id")).toEqual([{ id: "a" }])

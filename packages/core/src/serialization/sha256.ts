@@ -24,79 +24,123 @@ function rotateRight(value: number, count: number): number {
   return (value >>> count) | (value << (32 - count))
 }
 
-export function sha256Bytes(input: Uint8Array): Uint8Array {
-  const bitLength = input.byteLength * 8
-  const paddedLength = Math.ceil((input.byteLength + 9) / 64) * 64
-  const padded = new Uint8Array(paddedLength)
-  padded.set(input)
-  padded[input.byteLength] = 0x80
+/** Runs the compression function over one 64-byte block at `offset`. */
+function compress(hash: Uint32Array, words: Uint32Array, view: DataView, offset: number): void {
+  for (let index = 0; index < 16; index += 1) {
+    words[index] = view.getUint32(offset + index * 4, false)
+  }
+  for (let index = 16; index < 64; index += 1) {
+    const x = words[index - 15]!
+    const y = words[index - 2]!
+    const sigma0 = rotateRight(x, 7) ^ rotateRight(x, 18) ^ (x >>> 3)
+    const sigma1 = rotateRight(y, 17) ^ rotateRight(y, 19) ^ (y >>> 10)
+    words[index] = (words[index - 16]! + sigma0 + words[index - 7]! + sigma1) >>> 0
+  }
 
-  const view = new DataView(padded.buffer)
-  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false)
-  view.setUint32(paddedLength - 4, bitLength >>> 0, false)
+  let a = hash[0]!
+  let b = hash[1]!
+  let c = hash[2]!
+  let d = hash[3]!
+  let e = hash[4]!
+  let f = hash[5]!
+  let g = hash[6]!
+  let h = hash[7]!
 
+  for (let index = 0; index < 64; index += 1) {
+    const sum1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25)
+    const choice = (e & f) ^ (~e & g)
+    const temporary1 = (h + sum1 + choice + ROUND_CONSTANTS[index]! + words[index]!) >>> 0
+    const sum0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22)
+    const majority = (a & b) ^ (a & c) ^ (b & c)
+    const temporary2 = (sum0 + majority) >>> 0
+
+    h = g
+    g = f
+    f = e
+    e = (d + temporary1) >>> 0
+    d = c
+    c = b
+    b = a
+    a = (temporary1 + temporary2) >>> 0
+  }
+
+  hash[0] = (hash[0]! + a) >>> 0
+  hash[1] = (hash[1]! + b) >>> 0
+  hash[2] = (hash[2]! + c) >>> 0
+  hash[3] = (hash[3]! + d) >>> 0
+  hash[4] = (hash[4]! + e) >>> 0
+  hash[5] = (hash[5]! + f) >>> 0
+  hash[6] = (hash[6]! + g) >>> 0
+  hash[7] = (hash[7]! + h) >>> 0
+}
+
+export interface Sha256 {
+  update(chunk: Uint8Array): Sha256
+  /** The digest of everything passed to `update`. The instance cannot be used afterwards. */
+  digestBytes(): Uint8Array
+  digestHex(): string
+}
+
+/** Incremental SHA-256, for input that does not fit in memory. */
+export function createSha256(): Sha256 {
   const hash = new Uint32Array(INITIAL_HASH)
   const words = new Uint32Array(64)
-
-  for (let offset = 0; offset < paddedLength; offset += 64) {
-    for (let index = 0; index < 16; index += 1) {
-      words[index] = view.getUint32(offset + index * 4, false)
-    }
-    for (let index = 16; index < 64; index += 1) {
-      const x = words[index - 15]!
-      const y = words[index - 2]!
-      const sigma0 = rotateRight(x, 7) ^ rotateRight(x, 18) ^ (x >>> 3)
-      const sigma1 = rotateRight(y, 17) ^ rotateRight(y, 19) ^ (y >>> 10)
-      words[index] = (words[index - 16]! + sigma0 + words[index - 7]! + sigma1) >>> 0
-    }
-
-    let a = hash[0]!
-    let b = hash[1]!
-    let c = hash[2]!
-    let d = hash[3]!
-    let e = hash[4]!
-    let f = hash[5]!
-    let g = hash[6]!
-    let h = hash[7]!
-
-    for (let index = 0; index < 64; index += 1) {
-      const sum1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25)
-      const choice = (e & f) ^ (~e & g)
-      const temporary1 = (h + sum1 + choice + ROUND_CONSTANTS[index]! + words[index]!) >>> 0
-      const sum0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22)
-      const majority = (a & b) ^ (a & c) ^ (b & c)
-      const temporary2 = (sum0 + majority) >>> 0
-
-      h = g
-      g = f
-      f = e
-      e = (d + temporary1) >>> 0
-      d = c
-      c = b
-      b = a
-      a = (temporary1 + temporary2) >>> 0
-    }
-
-    hash[0] = (hash[0]! + a) >>> 0
-    hash[1] = (hash[1]! + b) >>> 0
-    hash[2] = (hash[2]! + c) >>> 0
-    hash[3] = (hash[3]! + d) >>> 0
-    hash[4] = (hash[4]! + e) >>> 0
-    hash[5] = (hash[5]! + f) >>> 0
-    hash[6] = (hash[6]! + g) >>> 0
-    hash[7] = (hash[7]! + h) >>> 0
+  const block = new Uint8Array(128)
+  const blockView = new DataView(block.buffer)
+  let buffered = 0
+  let length = 0
+  let done = false
+  const open = (): void => { if (done) throw new TypeError("SHA-256 digest was already taken") }
+  const digestBytes = (): Uint8Array => {
+    open()
+    done = true
+    const bitLength = length * 8
+    const paddedLength = buffered + 9 <= 64 ? 64 : 128
+    block.fill(0, buffered)
+    block[buffered] = 0x80
+    blockView.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false)
+    blockView.setUint32(paddedLength - 4, bitLength >>> 0, false)
+    for (let offset = 0; offset < paddedLength; offset += 64) compress(hash, words, blockView, offset)
+    const digest = new Uint8Array(32)
+    const digestView = new DataView(digest.buffer)
+    for (let index = 0; index < hash.length; index += 1) digestView.setUint32(index * 4, hash[index]!, false)
+    return digest
   }
-
-  const digest = new Uint8Array(32)
-  const digestView = new DataView(digest.buffer)
-  for (let index = 0; index < hash.length; index += 1) {
-    digestView.setUint32(index * 4, hash[index]!, false)
+  const hasher: Sha256 = {
+    update(chunk) {
+      open()
+      length += chunk.byteLength
+      let position = 0
+      if (buffered > 0) {
+        position = Math.min(64 - buffered, chunk.byteLength)
+        block.set(chunk.subarray(0, position), buffered)
+        buffered += position
+        if (buffered < 64) return hasher
+        compress(hash, words, blockView, 0)
+        buffered = 0
+      }
+      const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+      for (; position + 64 <= chunk.byteLength; position += 64) compress(hash, words, view, position)
+      block.set(chunk.subarray(position), 0)
+      buffered = chunk.byteLength - position
+      return hasher
+    },
+    digestBytes,
+    digestHex: () => toHex(digestBytes()),
   }
-  return digest
+  return hasher
+}
+
+function toHex(bytes: Uint8Array): string {
+  let result = ""
+  for (const byte of bytes) result += byte.toString(16).padStart(2, "0")
+  return result
+}
+
+export function sha256Bytes(input: Uint8Array): Uint8Array {
+  return createSha256().update(input).digestBytes()
 }
 
 export function sha256Hex(input: Uint8Array): string {
-  let result = ""
-  for (const byte of sha256Bytes(input)) result += byte.toString(16).padStart(2, "0")
-  return result
+  return toHex(sha256Bytes(input))
 }

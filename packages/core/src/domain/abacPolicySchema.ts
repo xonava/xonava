@@ -23,6 +23,7 @@ export type PolicyOperator =
   | "isNotNull"
   | "includesAny"
   | "includesAll"
+  | "includes"
   | "before"
   | "after"
   | "between"
@@ -403,7 +404,7 @@ function parseClauseStrict(
     "equals", "notEquals", "contains", "startsWith", "endsWith",
     "isEmpty", "isNotEmpty", "greaterThan", "lessThan", "greaterOrEqual", "lessOrEqual",
     "isTrue", "isFalse", "isNull", "isNotNull",
-    "includesAny", "includesAll",
+    "includesAny", "includesAll", "includes",
     "before", "after", "between",
     "in",
   ]

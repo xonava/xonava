@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
 import { getTableConfig, type AnyPgTable, type PgTransactionConfig } from "drizzle-orm/pg-core"
 import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider, SemanticAtomicBatchProvider, AtomicBatchCommand } from "@xonava/core/persistence"
@@ -30,6 +31,8 @@ export interface EntityMapping {
   columnMap: DrizzleColumnMap
   /** The registered descriptor. Semantic atomic batches check each command's entity reference against it. */
   entity?: EntityDescriptor<Record<string, unknown>>
+  /** The membership fields, resolved against this registry when the mapping is used. */
+  memberships?: () => ResolvedMemberships | undefined
 }
 
 export class DrizzleEntityRegistry {
@@ -50,7 +53,7 @@ export class DrizzleEntityRegistry {
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
-    this.mappings.set(key, { table, columnMap, entity: entity as unknown as EntityDescriptor<Record<string, unknown>> })
+    this.mappings.set(key, { table, columnMap, entity: entity as unknown as EntityDescriptor<Record<string, unknown>>, ...(entity.memberships === undefined ? {} : { memberships: () => resolveMemberships(entity, { table, columnMap }, (name, namespace) => this.get(name, namespace)) }) })
     return this
   }
 
@@ -167,6 +170,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
         db: over,
         table: mapping.table,
         entity,
+        memberships: mapping.memberships?.(),
         columnMap: mapping.columnMap,
         ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
         ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),

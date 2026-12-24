@@ -12,6 +12,8 @@ export interface CommitMarkerEntry {
   commit?: (result: unknown, persistence: PersistenceProvider) => Promise<void>
   /** Self-contained atomic-batch item persisted atomically with business commands. */
   batchItem?: (result: unknown) => AtomicBatchItem<unknown> | undefined | Promise<AtomicBatchItem<unknown> | undefined>
+  /** Framework-built semantic commands appended to a semantic batch after plan constraint (never to an opaque one). */
+  commands?: (result: unknown) => readonly import("../persistence/atomicBatchCommands").AtomicBatchCommand[] | Promise<readonly import("../persistence/atomicBatchCommands").AtomicBatchCommand[]>
 }
 
 export interface BestEffortEffectEntry {

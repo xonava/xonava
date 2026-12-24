@@ -14,6 +14,10 @@ export class EventRegistry {
     return this
   }
 
+  has(type: string): boolean {
+    return this.definitions.has(type)
+  }
+
   validate(envelope: EventEnvelope): unknown {
     const definition = this.definitions.get(envelope.eventType)
     if (!definition) throw new ConfigurationError(`Event type ${envelope.eventType} is not registered, so it cannot be decoded. Fix: register its definition with the event registry.`)

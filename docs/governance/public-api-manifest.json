@@ -4,14 +4,14 @@
   "line": "2.0",
   "packages": {
     "@xonava/core": [
-      ".", "./admin", "./aggregate", "./bootstrap", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
-      "./execution", "./feature-flags", "./health", "./kernel", "./object-store", "./operation",
+      ".", "./admin", "./aggregate", "./approval", "./bootstrap", "./bulk", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
+      "./execution", "./feature-flags", "./governance", "./health", "./machine-identity", "./kernel", "./object-store", "./operation", "./webhooks",
       "./persistence", "./query", "./quota", "./rate-limit", "./read-model", "./resilience", "./rules",
       "./security", "./secrets", "./sequence", "./serialization", "./storage", "./telemetry", "./temporal", "./workflow"
     ],
     "@xonava/adapters": [
       ".",
-      "./cache",
+      "./bulk", "./cache",
       "./cli",
       "./client",
       "./d1-certificate",
@@ -42,7 +42,7 @@
       "./storage"
     ],
     "@xonava/testing": [
-      ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",
+      ".", "./abac", "./contracts/approvals", "./contracts/atomic-batch", "./contracts/cache-adapter",
       "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/secret-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]

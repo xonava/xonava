@@ -28,6 +28,13 @@ Invariants, each tested by a differential over generated policies and by parity 
 
 A page read under pushdown is cached under a key that includes its read set, so a narrower cached page is never served to a request that reads more columns (and the keys of reads without pushdown are unchanged). `projectResult` receives the rows of the read: a hook that declares `list.projectResultReads` sees the requested fields, those columns and the columns the read needs, and nothing else.
 
+## Membership conditions
+
+`memberIncludes` compiles to a correlated `EXISTS` over the registered link table: link key = primary key, link tenant =
+row tenant, soft-deleted and filtered-out link rows excluded, member compared byte for byte. It is two-valued, so it is
+safe under `NOT`. It is a mandatory-scope operator: caller filters, search, sort, projection and write bodies cannot name
+a membership. Cursor pages, counts, updates, deletes and semantic batches carry the same `EXISTS`.
+
 ## Read consistency classes
 
 A read declares the guarantee it needs. Core proves it before the read runs and refuses otherwise: a read never degrades to a weaker class, and an unprovable class is never served "best effort".

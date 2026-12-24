@@ -284,6 +284,7 @@ describe("assertDurableCommand", () => {
 
   it("looks at nothing a command of that kind does not carry", () => {
     expect(check({ kind: "delete", values: { price: "12" } })).toBe("ok")
+    expect(check({ kind: "check", values: { price: "12" } })).toBe("ok")
     expect(check({ kind: "insert", values: { price: PRICE }, condition: BAD })).toBe("ok")
     expect(check({ kind: "insert" })).toBe("ok")
   })

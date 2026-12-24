@@ -19,6 +19,7 @@ import {
   Column,
   is,
 } from "drizzle-orm"
+import type { ResolvedMemberships } from "./membership"
 import { ConfigurationError, Predicate, parseRfc3339Timestamp } from "@xonava/core/domain"
 import { compileCursorPredicate, type CursorBoundary } from "./cursorPagination"
 import type { SortSpec } from "@xonava/core/query"
@@ -30,6 +31,12 @@ import type {
   PredicateRangeValue,
   PredicateValue,
 } from "@xonava/core/domain"
+
+/** A member id is compared byte for byte, which needs a character or uuid column. */
+export function assertTextualMember(column: AnyColumn, options: PredicateCompilerOptions, name: string): void {
+  const { cls } = classify(column, options.dialect ?? "generic")
+  if (cls !== "text" && cls !== "uuid" && cls !== "enum") throw new ConfigurationError(`Membership "${name}" refused: its member column is not a character or uuid column. Fix: store the member id as text or uuid.`)
+}
 
 export type DrizzleColumnMap = Record<string, AnyColumn>
 
@@ -93,6 +100,8 @@ export interface PredicateCompilerOptions {
   readonly dialect?: PredicateDialect
   /** MySQL only: every mapped character column already uses a NO PAD binary collation (utf8mb4_0900_bin). */
   readonly mysqlBinaryCollation?: boolean
+  /** The entity's membership fields, resolved to their link tables. */
+  readonly memberships?: ResolvedMemberships | undefined
 }
 
 type ColumnClass = "number" | "boolean" | "text" | "enum" | "temporal" | "uuid" | "textual" | "other"
@@ -590,6 +599,11 @@ function sqliteJsonIn(left: AnyColumn | SQL<unknown>, values: readonly unknown[]
 }
 
 function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondition, options: PredicateCompilerOptions): SQL<unknown> {
+  if (condition.op === "memberIncludes") {
+    const membership = options.memberships && Object.hasOwn(options.memberships, condition.field) ? options.memberships[condition.field]! : undefined
+    if (!membership) throw new ConfigurationError(`Membership condition on "${condition.field}" refused: this compiler has no link table for it. Fix: query the entity through a provider repository; row-level security cannot express a membership.`)
+    return sql`exists (select 1 from ${membership.table} where ${membership.correlation(options)} and ${membership.memberEquals(condition.value, options)})`
+  }
   const column = requireColumn(columnMap, condition.field)
   const dialect = options.dialect ?? "generic"
   const comparison = new Comparison(column, options)

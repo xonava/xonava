@@ -1,3 +1,4 @@
+import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
@@ -226,7 +227,8 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   async countPrunable(request: WorkflowSignalPruneRequest & PruneCountRequest): Promise<PruneCount> {
     const { olderThanMs } = validateWorkflowSignalPrune(request)
     const { signals, cutoff, unreferenced } = this.signalSelection()
-    const result = await this.pool.query(`SELECT (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.closed_at")} LIMIT $2) AS a)::int + (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.consumed_at")} AND ${unreferenced("q")} LIMIT $2) AS b)::int AS n`, [olderThanMs, request.cap])
+    const unheld = (alias: string) => notHeld(pgHoldTables(this.schema), { tenant: `(SELECT hw.execution_scope ->> 'tenantId' FROM ${this.schema}.workflows hw WHERE hw.id = ${alias}.instance_id)` })
+    const result = await this.pool.query(`SELECT (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.closed_at")} AND ${unheld("q")} LIMIT $2) AS a)::int + (SELECT count(*) FROM (SELECT 1 FROM ${signals} q WHERE ${cutoff("q.consumed_at")} AND ${unheld("q")} AND ${unreferenced("q")} LIMIT $2) AS b)::int AS n`, [olderThanMs, request.cap])
     return pruneCountOf(Number(result.rows[0]?.n), request.cap)
   }
   /**
@@ -237,7 +239,8 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   async prune(request: WorkflowSignalPruneRequest): Promise<WorkflowSignalPruneResult> {
     const { olderThanMs, limit } = validateWorkflowSignalPrune(request)
     const { signals, cutoff, unreferenced } = this.signalSelection()
-    const statement = (column: string, extra: (alias: string) => string) => `DELETE FROM ${signals} s WHERE s.seq = ANY(ARRAY(SELECT q.seq FROM ${signals} q WHERE ${cutoff(`q.${column}`)}${extra("q")} ORDER BY q.${column}, q.seq LIMIT $2 FOR UPDATE SKIP LOCKED)) AND ${cutoff(`s.${column}`)}${extra("s")}`
+    const unheld = (alias: string) => notHeld(pgHoldTables(this.schema), { tenant: `(SELECT hw.execution_scope ->> 'tenantId' FROM ${this.schema}.workflows hw WHERE hw.id = ${alias}.instance_id)` })
+    const statement = (column: string, extra: (alias: string) => string) => `DELETE FROM ${signals} s WHERE s.seq = ANY(ARRAY(SELECT q.seq FROM ${signals} q WHERE ${cutoff(`q.${column}`)}${extra("q")} AND ${unheld("q")} ORDER BY q.${column}, q.seq LIMIT $2 FOR UPDATE SKIP LOCKED)) AND ${cutoff(`s.${column}`)}${extra("s")} AND ${unheld("s")}`
     const closed = (await this.pool.query(statement("closed_at", () => ""), [olderThanMs, limit])).rowCount ?? 0
     const consumed = closed >= limit ? 0 : (await this.pool.query(statement("consumed_at", (alias) => ` AND ${unreferenced(alias)}`), [olderThanMs, limit - closed])).rowCount ?? 0
     return { deleted: closed + consumed }
@@ -246,7 +249,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   private instanceConditions(alias: string, statuses: string): string {
     const workflows = `${this.schema}.workflows`
     const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
-    return `${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+    return `${notHeld(pgHoldTables(this.schema), { tenant: `(${alias}.execution_scope ->> 'tenantId')` }, false)} AND ${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
   }
   /**
    * Dry run: how many instances `pruneInstances` would select now, at most `cap`; reads only, takes no lock. A parent whose children are in the same

@@ -1,3 +1,5 @@
+import { getTableConfig } from "drizzle-orm/mysql-core"
+import { auditNotHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import {outboxProvenanceColumn} from "../drizzle-shared/outbox"
 import {and,eq,or,getTableColumns,sql,type AnyColumn} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
@@ -22,6 +24,7 @@ export const createDrizzleMySqlOutboxSinkFactory=(table:AnyMySqlTable,mapRecord:
 const MYSQL_OUTBOX_RETENTION_DIALECT={
   label:"MySQL",
   olderThan:(column:AnyColumn,olderThanMs:number)=>sql`${column}<TIMESTAMPADD(MICROSECOND,${-olderThanMs}*1000,UTC_TIMESTAMP(3))`,
+  unheld:(table:unknown)=>auditNotHeld(table,mysqlHoldTables(getTableConfig(table as never).schema)),
   affectedRows:getMySqlAffectedRows,
 }
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleMySqlOutboxSink} writes; see OutboxTableRetention. */

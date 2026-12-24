@@ -1,3 +1,4 @@
+import { assertRestrictedIdentity, principalRestriction } from "./principalRestriction.js"
 import { ConfigurationError, ForbiddenError } from "./errors.js"
 import { assertAuthorityProvenance, type AuthorityProvenance, type AuthorityValidationOptions, type DelegationHop } from "./authority.js"
 import { encodeExecutionScopeId, type ExecutionScope, type ExecutionScopeId } from "./executionScope.js"
@@ -47,6 +48,8 @@ function assertRequestContextBase(context: RequestContext, now: Date): void {
     context.authority.identity.subject.id !== context.identity.subject.id ||
     context.authority.identity.subject.kind !== context.identity.subject.kind
   ) throw new ConfigurationError("Request context refused: the request and its authority name different identities, so authority could be borrowed. Fix: build both from the same verified identity.")
+  assertRestrictedIdentity(context.identity, context.authority.identity)
+  if ((context.authority.grant.delegationChain.length > 0) && principalRestriction(context.identity.actor) !== undefined) throw new ConfigurationError("Request context refused: an API-key principal cannot act through a delegation. Fix: resolve the scope the key belongs to.")
   if (context.scopeId !== encodeExecutionScopeId(context.scope)) throw new ConfigurationError("Request context refused: its scope identity does not match its scope. Fix: resolve the scope with the framework scope resolver.")
   if (typeof context.route.routeKey !== "string" || typeof context.route.operationKey !== "string" || context.route.routeKey.trim().length === 0 || context.route.operationKey.trim().length === 0 || !Number.isSafeInteger(context.route.definitionVersion) || context.route.definitionVersion < 1) throw new ConfigurationError("Request context refused: its route binding reference is not a compiled route binding. Fix: use the binding the framework compiled for the route.")
   if (context.deadline !== undefined && (typeof context.deadline !== "string" || !isRfc3339UtcInstant(context.deadline))) throw new ConfigurationError("deadline must be an RFC 3339 UTC instant")

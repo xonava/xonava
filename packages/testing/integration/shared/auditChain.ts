@@ -390,6 +390,34 @@ export function defineAuditChainScenarios(driver: AuditChainDriver): void {
     const result = await verify(published)
     expect(kinds(result)).toEqual(expect.arrayContaining(["activation-invalid", "activation-removed"]))
   })
+
+  it(`a reason is stored, sealed and exported, and changing, removing or adding one is tampering (${label})`, async () => {
+    await driver.reset()
+    await driver.write({ ...rec(1), reason: "because\n\tof review 7" }, sealer); await driver.write(rec(2), sealer)
+    await chain.link()
+    expect((await driver.query("SELECT reason FROM {audit} ORDER BY id")).map((row) => row.reason)).toEqual(["because\n\tof review 7", null])
+    expect((await verify()).status).toBe("verified")
+    const exported = await collect(chain.export())
+    expect(exported).toContain("of review 7")
+    expect((await verifyAuditExport(exported, keyring)).status).toBe("verified")
+    for (const [id, value] of [["rec-0001", "'other'"], ["rec-0001", "NULL"], ["rec-0002", "'added later'"]] as const) {
+      await driver.exec(`UPDATE {audit} SET reason = ${value} WHERE id = ?`, [id])
+      expect((await verify()).findings).toContainEqual(expect.objectContaining({ kind: "record-edited", recordId: id, fields: ["reason"] }))
+      expect((await verifyAuditExport(await collect(chain.export()), keyring)).status).toBe("tampered")
+      await driver.exec("UPDATE {audit} SET reason = ? WHERE id = ?", [id === "rec-0001" ? "because\n\tof review 7" : null, id])
+      expect((await verify()).status).toBe("verified")
+    }
+  })
+
+  it(`rows sealed before the reason column exists still verify after it is added (${label})`, async () => {
+    await fill(3)
+    await driver.exec("ALTER TABLE {audit} DROP COLUMN reason")
+    await driver.exec("ALTER TABLE {audit} ADD COLUMN reason TEXT")
+    expect(await verify()).toMatchObject({ status: "verified", findings: [] })
+    await driver.write({ ...rec(4), reason: "after upgrade" }, sealer)
+    await chain.link()
+    expect(await verify()).toMatchObject({ status: "verified", findings: [] })
+  })
 }
 
 async function collect(lines: AsyncGenerator<string>): Promise<string> { let text = ""; for await (const line of lines) text += line; return text }

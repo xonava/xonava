@@ -254,8 +254,8 @@ export async function sealSemanticCommands(commands: readonly AtomicBatchCommand
   const sealed: AtomicBatchCommand[] = []
   let session: FieldEncryptionSession | undefined
   for (const command of commands) {
-    const entity = command.kind === "insert" || command.kind === "update" || command.kind === "delete" ? options.entityFor(command.entity) : undefined
-    if (entity === undefined || !hasEncryptedFields(entity) || (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete")) {
+    const entity = command.kind === "insert" || command.kind === "update" || command.kind === "delete" || command.kind === "check" ? options.entityFor(command.entity) : undefined
+    if (entity === undefined || !hasEncryptedFields(entity) || (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete" && command.kind !== "check")) {
       sealed.push(command)
       continue
     }

@@ -3,7 +3,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core"
 import type { SQL } from "drizzle-orm"
 import { ConfigurationError } from "@xonava/core/domain"
-import { auditCommand, cacheGenerationCommand, deleteCommand, idempotencyCommitCommand, insertCommand, outboxCommand, updateCommand, type AtomicBatchCommand, type AtomicBatchItemResult } from "@xonava/core/persistence"
+import { auditCommand, cacheGenerationCommand, checkCommand, deleteCommand, idempotencyCommitCommand, insertCommand, outboxCommand, updateCommand, type AtomicBatchCommand, type AtomicBatchItemResult } from "@xonava/core/persistence"
 import { toD1SemanticItems, toD1SemanticResults } from "../d1SemanticBatch"
 import type { DrizzleD1Adapter } from "../d1Session"
 
@@ -26,9 +26,11 @@ function fakeAdapter() {
   return { adapter, built }
 }
 
+const guard = () => ({ guard: true }) as never
+
 const items = (commands: readonly AtomicBatchCommand[], hasGuard = true, resolver = (name: string) => (name === "rows" ? mapping : undefined)) => {
   const { adapter, built } = fakeAdapter()
-  return { items: toD1SemanticItems(commands, adapter, (entity) => resolver(entity.name) as never, hasGuard), built }
+  return { items: toD1SemanticItems(commands, adapter, (entity) => resolver(entity.name) as never, hasGuard ? guard : undefined), built }
 }
 
 describe("toD1SemanticItems", () => {
@@ -64,7 +66,7 @@ describe("toD1SemanticItems", () => {
     const insert = insertCommand({ entity: ref, values: { id: "a" } })
     for (const command of [updateCommand({ entity: ref, id: "a", values: { status: "x" } }), deleteCommand({ entity: ref, id: "a" })]) {
       expect(() => items([insert, command], false)).toThrow(ConfigurationError)
-      expect(() => items([insert, command], false)).toThrow(/require mutationAssertionTable for update and delete commands/)
+      expect(() => items([insert, command], false)).toThrow(/require mutationAssertionTable for update, delete and check commands/)
     }
     expect(() => items([insert], false)).not.toThrow()
   })
@@ -107,5 +109,23 @@ describe("toD1SemanticResults", () => {
   it("refuses a result list of the wrong length", () => {
     expect(() => toD1SemanticResults(commands, stored.slice(1))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 returned 6 results for 7 semantic commands") }))
     expect(() => toD1SemanticResults(commands.slice(0, 1), stored)).toThrow(/7 results for 1 semantic commands/)
+  })
+})
+
+describe("toD1SemanticItems: check", () => {
+  const entity = { name: "rows", primaryKey: "id", versionField: "version", fields: ["id", "status", "version"] }
+
+  it("is one guard statement that counts the matching rows, marked as an assertion", () => {
+    const { adapter } = fakeAdapter()
+    const counted: unknown[] = []
+    const [item] = toD1SemanticItems([checkCommand({ entity, id: "a" })], adapter, () => mapping as never, (actual) => { counted.push(actual); return "guard" as never })
+    expect(item).toEqual({ kind: "command", command: { kind: "statement", statement: "guard", isAssertion: true } })
+    expect(counted).toHaveLength(1)
+  })
+
+  it("is refused without the guard table, and returns zero affected rows", () => {
+    expect(() => items([checkCommand({ entity, id: "a" })], false)).toThrow(/mutationAssertionTable/)
+    expect(toD1SemanticResults([checkCommand({ entity, id: "a" })], [{ kind: "command", result: {} }])).toEqual([{ kind: "check", result: { affectedRows: 0 } }])
+    expect(toD1SemanticResults([checkCommand({ entity, id: "a" })], [{ kind: "command", result: { replayed: true } }])).toEqual([{ kind: "check", result: { affectedRows: 0, replayed: true } }])
   })
 })

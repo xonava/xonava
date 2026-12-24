@@ -12,6 +12,7 @@ import { requestIo, systemIoClock } from "./requestIo"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
 import type { OperationDefinition } from "@xonava/core/operation"
+import { resolveAuditReason } from "@xonava/core/events"
 import { resolveOperationIdempotencyPolicy, runOperation } from "@xonava/core/operation"
 import type { CapabilityCheckConfig } from "@xonava/core/entity"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
@@ -20,6 +21,7 @@ import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
+import { writeRunners } from "./writeRunners"
 import { frameworkErrorResponse } from "./requestErrorReporter"
 import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
@@ -27,11 +29,17 @@ import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
+import { definitionForProvider } from "./crudHandlers/durableAudit"
 
 /** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
 const auditSanitizer = revealingAuditSanitizer(redactPhiDeep)
 
 const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
+
+/** The refusals of the idempotency receipt, by name so that a caller which retries its own writes can tell them apart. */
+export const IDEMPOTENCY_UNREPLAYABLE_MESSAGE = "The mutation for this Idempotency-Key committed without a replayable response"
+export const IDEMPOTENCY_REUSED_MESSAGE = "Idempotency-Key was reused for a different mutation"
+export const IDEMPOTENCY_IN_PROGRESS_MESSAGE = "The mutation for this Idempotency-Key is already in progress"
 
 type InternalCommitMarker = {
   name: string
@@ -178,7 +186,7 @@ function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: 
   return key
 }
 
-function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
+export function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
   return scope.csrfRequired ?? scope.scope !== "public"
 }
 
@@ -400,6 +408,8 @@ export function createFrameworkWriteHandler<
         const operationPersistence = requestContext.scope.kind === "tenant"
           ? createTenantScopedPersistenceProvider(basePersistence, requestContext.scope.tenantId)
           : basePersistence
+        // Refused here, before an idempotency reservation, when the provider cannot honour the declared audit guarantee.
+        const definition = definitionForProvider(args.definition, operationPersistence)
          const auditSinkFactory = args.auditSinkFactory
            ? { create: (persistence: PersistenceProvider) => args.auditSinkFactory!(requestContext, persistence) }
            : undefined
@@ -434,6 +444,7 @@ export function createFrameworkWriteHandler<
           // A derived key is a function of the resolved input, so the input is resolved first (never from an existing record,
           // which a derived handler cannot configure). No reservation exists yet, so a failure here has nothing to release.
           await resolveRequestInput()
+          resolveAuditReason(args.definition.audit, input as TInput)
           idempotencyKey = deriveIdempotencyKey(idempotencyPolicy.key, input as TInput)
         }
 
@@ -569,10 +580,10 @@ export function createFrameworkWriteHandler<
               })
               return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
             }
-            throw new ConflictError("The mutation for this Idempotency-Key committed without a replayable response")
+            throw new ConflictError(IDEMPOTENCY_UNREPLAYABLE_MESSAGE)
           }
-          if (acquired.outcome === "conflict") throw new ConflictError("Idempotency-Key was reused for a different mutation")
-          if (acquired.outcome === "in-progress") throw new ConflictError("The mutation for this Idempotency-Key is already in progress")
+          if (acquired.outcome === "conflict") throw new ConflictError(IDEMPOTENCY_REUSED_MESSAGE)
+          if (acquired.outcome === "in-progress") throw new ConflictError(IDEMPOTENCY_IN_PROGRESS_MESSAGE)
           idempotency = { port, request: idempotencyRequest, token: acquired.token }
         }
 
@@ -681,9 +692,10 @@ export function createFrameworkWriteHandler<
               }, Math.max(1_000, Math.floor((idempotency.request.leaseDurationMs ?? 30_000) / 3)))
             : undefined
           try {
-            result = await runOperation<TInput, TResult>({
+            const runner = writeRunners.get(args)
+            result = runner ? await runner(operationContext, resolvedInput) as TResult : await runOperation<TInput, TResult>({
               operation: operationContext,
-              definition: args.definition,
+              definition,
               input: resolvedInput,
               onBusinessResult: (businessResult) => {
                 businessResponse = args.toResponse ? args.toResponse(businessResult) : frameworkJson(businessResult)

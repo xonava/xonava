@@ -40,7 +40,7 @@ const keyOf = (entity: { namespace?: string; name: string }): string => `${entit
 /**
  * The reference semantic atomic-batch provider: applies a command list to a private copy of the state and publishes
  * it only if every command succeeded (all or nothing). Every command is re-validated first, so a hand-built or
- * mutated value is refused before anything is written. A conditional update or delete whose row, condition or
+ * mutated value is refused before anything is written. A conditional update, delete or check whose row, condition or
  * expected version does not match throws `ConflictError` and discards the whole batch.
  */
 export function createInMemorySemanticBatchProvider(): InMemorySemanticBatchProvider {
@@ -63,7 +63,7 @@ export function createInMemorySemanticBatchProvider(): InMemorySemanticBatchProv
       // Validate the whole list before touching any state.
       const commands: AtomicBatchCommand[] = items.map((item) => normalizeAtomicBatchCommand(item))
       for (const command of commands) {
-        if (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete") continue
+        if (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete" && command.kind !== "check") continue
         const entity = registered.get(command.entity.name)
         if (entity !== undefined) assertDurableCommand(entity, command)
       }
@@ -98,7 +98,8 @@ function apply(state: State, command: AtomicBatchCommand): unknown {
       return { affectedRows: 1 }
     }
     case "update":
-    case "delete": {
+    case "delete":
+    case "check": {
       const table = tableOf(state, command.entity)
       const pk = command.entity.primaryKey
       const index = table.findIndex((row) => row[pk] === command.id)
@@ -108,6 +109,7 @@ function apply(state: State, command: AtomicBatchCommand): unknown {
         (command.condition === undefined || evaluatePredicate(row, command.condition)) &&
         (command.expectedVersion === undefined || (versionField !== undefined && row[versionField] === command.expectedVersion))
       if (!matches) throw new ConflictError(`The ${command.kind} of ${command.entity.name} ${String(command.id)} matched no row; the batch was rolled back.`)
+      if (command.kind === "check") return { affectedRows: 0 }
       if (command.kind === "delete") table.splice(index, 1)
       else {
         const next: InMemoryRow = { ...row, ...clone({ ...command.values }) }

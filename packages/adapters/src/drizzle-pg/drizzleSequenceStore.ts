@@ -1,3 +1,4 @@
+import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import type { ExecutionScopeId } from "@xonava/core/domain"
@@ -13,13 +14,13 @@ export class DrizzlePgSequenceStore implements SequenceStore, SequenceRetentionP
   /** Dry run: how many counter rows `prune` would select now (this name, earlier periods), at most `cap`; reads only. */
   async countPrunable(request: SequencePruneRequest & PruneCountRequest): Promise<PruneCount> {
     const { name, beforePeriod } = validateSequencePrune(request)
-    const result = await this.db.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.sequences WHERE name = $1 AND period < $2 LIMIT $3) AS selected`, [name, beforePeriod, request.cap])
+    const result = await this.db.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.sequences WHERE name = $1 AND period < $2 AND ${notHeld(pgHoldTables(this.schema), { scope: `${this.schema}.sequences.scope_id` })} LIMIT $3) AS selected`, [name, beforePeriod, request.cap])
     return pruneCountOf(Number(result.rows[0]?.n), request.cap)
   }
   async prune(request: SequencePruneRequest): Promise<SequencePruneResult> {
     const { name, beforePeriod, limit } = validateSequencePrune(request)
     const sequences = `${this.schema}.sequences`
-    const result = await this.db.query(`WITH gone AS (DELETE FROM ${sequences} WHERE (scope_id, name, period) IN (SELECT scope_id, name, period FROM ${sequences} WHERE name = $1 AND period < $2 LIMIT $3) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [name, beforePeriod, limit])
+    const result = await this.db.query(`WITH gone AS (DELETE FROM ${sequences} WHERE (scope_id, name, period) IN (SELECT scope_id, name, period FROM ${sequences} WHERE name = $1 AND period < $2 AND ${notHeld(pgHoldTables(this.schema), { scope: `${sequences}.scope_id` })} LIMIT $3) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [name, beforePeriod, limit])
     return { deleted: Number(result.rows[0]?.deleted ?? 0) }
   }
 }

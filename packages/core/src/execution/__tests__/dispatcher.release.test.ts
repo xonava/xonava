@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { FencingToken } from "../../domain/fencing"
 import { dispatchDueJobs, type DispatcherConfig } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
-import { collectUnsettled } from "../release"
+import { collectUnsettled, JobCapacityError } from "../release"
 import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import type { ClaimDueJobsArgs, JobDefinition, JobResult, JobStore, StoredJob } from "../types"
@@ -267,5 +267,23 @@ describe("schedule materialization release at shutdown", () => {
     failing.scheduleStore.releaseSchedule.mockImplementation(async () => { throw new Error("down") })
     failing.jobStore.enqueue.mockImplementation(async () => { failing.stop.abort(); return {} as StoredJob })
     await expect(failing.run()).resolves.toMatchObject({ released: 0, schedulesProcessed: 1 })
+  })
+})
+
+describe("a handler without capacity", () => {
+  const full = async (): Promise<JobResult> => { throw new JobCapacityError("The pool is full") }
+
+  it("has its claim released for one lease duration without spending an attempt", async () => {
+    const world = setup(full, 1, {}, { clock: { now: () => T0, sleep: () => new Promise<void>(() => {}) } })
+    expect(await world.run()).toMatchObject({ claimed: 1, retried: 1, failed: 0, leaseLost: 0 })
+    expect(world.store.release).toHaveBeenCalledWith(expect.objectContaining({ nextAttemptAt: new Date(T0.getTime() + 30_000), reason: "The pool is full" }))
+    expect(world.jobs.get("job-1")).toMatchObject({ status: "retrying", currentAttempt: 0 })
+    expect(world.store.markRetrying).not.toHaveBeenCalled()
+  })
+
+  it("leaves the claim to its lease when the store cannot release", async () => {
+    const world = setup(full, 1, { release: undefined as never })
+    expect(await world.run()).toMatchObject({ claimed: 1, leaseLost: 1, retried: 0 })
+    expect(world.store.markRetrying).not.toHaveBeenCalled()
   })
 })

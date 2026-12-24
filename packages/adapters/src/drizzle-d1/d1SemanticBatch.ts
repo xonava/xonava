@@ -1,9 +1,12 @@
+import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
+import { sql, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchEntityRef, AtomicBatchItem, AtomicBatchItemResult } from "@xonava/core/persistence"
 import { checkedSemanticMapping, planSemanticWrite, type SemanticEntityMapping } from "../drizzle-shared/semanticBatch"
 import type { DrizzleD1Adapter } from "./d1Session"
+import { assertD1ParameterLimit } from "./d1StatementParams"
 
 /**
  * A planned D1 statement. `expectedAffectedRows` is how a conditional write keeps the batch atomic: D1's `batch()` cannot
@@ -14,6 +17,8 @@ export interface D1SemanticStatement {
   readonly kind: "statement"
   readonly statement: RunnableQuery<unknown, "sqlite">
   readonly expectedAffectedRows?: number
+  /** The statement is itself a mutation-assertion guard (a check command). */
+  readonly isAssertion?: true
 }
 
 type TableMapping = SemanticEntityMapping<AnySQLiteTable>
@@ -27,7 +32,8 @@ export function toD1SemanticItems(
   commands: readonly AtomicBatchCommand[],
   adapter: DrizzleD1Adapter,
   resolve: (entity: AtomicBatchEntityRef) => TableMapping | undefined,
-  hasMutationAssertion: boolean,
+  /** Builds a mutation-assertion guard expecting one row, or undefined without a mutationAssertionTable. */
+  assertOneRow: ((actual: SQL<unknown>) => RunnableQuery<unknown, "sqlite">) | undefined,
 ): AtomicBatchItem<D1SemanticStatement>[] {
   return commands.map((command): AtomicBatchItem<D1SemanticStatement> => {
     switch (command.kind) {
@@ -37,11 +43,15 @@ export function toD1SemanticItems(
       case "cacheGeneration": return { kind: "cache-generation", tag: command.tag }
       default: {
         const mapping = checkedSemanticMapping(command.entity, resolve(command.entity))
-        if (command.kind !== "insert" && !hasMutationAssertion) {
-          throw new ConfigurationError("D1 semantic atomic batches require mutationAssertionTable for update and delete commands: it is what rolls the whole batch back when a conditional write matches no row.")
+        if (command.kind !== "insert" && assertOneRow === undefined) {
+          throw new ConfigurationError("D1 semantic atomic batches require mutationAssertionTable for update, delete and check commands: it is what rolls the whole batch back when a condition matches no row.")
         }
-        const plan = planSemanticWrite(command, mapping, "sqlite")
+        const plan = planSemanticWrite(command, mapping, "sqlite", { tables: () => D1_HOLD_TABLES, asText: (column) => sql`CAST(${column} AS TEXT)` })
         if (plan.kind === "insert") return { kind: "command", command: { kind: "statement", statement: adapter.raw.insert(plan.table).values(plan.values) as RunnableQuery<unknown, "sqlite"> } }
+        if (plan.kind === "check") {
+          assertD1ParameterLimit("A check command", plan.where, 8)
+          return { kind: "command", command: { kind: "statement", statement: assertOneRow!(sql`(select count(*) from ${plan.table} where ${plan.where})`), isAssertion: true } }
+        }
         const statement = plan.kind === "update"
           ? adapter.raw.update(plan.table).set(plan.values).where(plan.where)
           : adapter.raw.delete(plan.table).where(plan.where)
@@ -64,6 +74,7 @@ export function toD1SemanticResults(commands: readonly AtomicBatchCommand[], ite
       case "insert":
       case "update":
       case "delete": return { kind: command.kind, result: replayed ? { affectedRows: 0, replayed: true } : { affectedRows: 1 } }
+      case "check": return { kind: command.kind, result: replayed ? { affectedRows: 0, replayed: true } : { affectedRows: 0 } }
       default: return { kind: command.kind, result: replayed ? { applied: false, replayed: true } : { applied: true } }
     }
   })

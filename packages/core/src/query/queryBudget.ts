@@ -21,7 +21,7 @@ const budgetKeys = Object.keys(DEFAULT_QUERY_BUDGET) as (keyof QueryBudget)[]
 const predicateOps = new Set<PredicateOp>([
   "eq", "neq", "contains", "startsWith", "endsWith", "isEmpty", "isNotEmpty",
   "gt", "lt", "gte", "lte", "isTrue", "isFalse", "isNull", "isNotNull",
-  "in", "includesAny", "includesAll", "between",
+  "in", "includesAny", "includesAll", "between", "memberIncludes",
 ])
 const valuelessOps = new Set<PredicateOp>(["isEmpty", "isNotEmpty", "isTrue", "isFalse", "isNull", "isNotNull"])
 const listOps = new Set<PredicateOp>(["in", "includesAny", "includesAll"])

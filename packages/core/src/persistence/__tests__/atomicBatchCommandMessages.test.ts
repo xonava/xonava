@@ -129,8 +129,8 @@ describe("semantic command boundaries", () => {
   })
 
   it("lists exactly the closed kinds", () => {
-    expect(ATOMIC_BATCH_COMMAND_KINDS).toEqual(["insert", "update", "delete", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
-    expect(ATOMIC_BATCH_COMMAND_KINDS).toHaveLength(7)
+    expect(ATOMIC_BATCH_COMMAND_KINDS).toEqual(["insert", "update", "delete", "check", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
+    expect(ATOMIC_BATCH_COMMAND_KINDS).toHaveLength(8)
     for (const kind of ATOMIC_BATCH_COMMAND_KINDS) expect(() => normalizeAtomicBatchCommand({ version: 1, kind })).not.toThrow(/unknown command kind/)
   })
 

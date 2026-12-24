@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { bigint, binary, boolean, check, customType, datetime, double, foreignKey, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
 import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
 
@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -18,6 +18,9 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  serviceAccounts: "service_accounts",
+  apiKeys: "api_keys",
+  machineIdentityClaims: "machine_identity_claims",
   audit: "audit",
   auditChainMarkers: "audit_chain_markers",
   outbox: "outbox",
@@ -31,7 +34,15 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   jobExecutions: "job_executions",
   jobProgress: "job_progress",
   schedules: "schedules",
+  webhookEndpoints: "webhook_endpoints",
+  webhookDeliveries: "webhook_deliveries",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "governance_holds",
+  governanceGate: "governance_gate",
+  governanceRequests: "governance_requests",
+  governanceSubjectKeys: "governance_subject_keys",
 })
 
 export type MySqlFrameworkTableKey = keyof typeof MYSQL_FRAMEWORK_TABLES
@@ -114,6 +125,25 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const governanceHolds = table(names.governanceHolds, {
+    id: id("id", 64).notNull(),
+    tenantId: id("tenant_id", 255).notNull(),
+    scopeId: id("scope_id", 1024).notNull(),
+    kind: id("kind", 16).notNull(),
+    targetType: id("target_type", 255),
+    targetId: id("target_id", 255),
+    reason: text("reason").notNull(),
+    placedBy: id("placed_by", 255).notNull(),
+    placedAt: ms("placed_at").notNull(),
+    releasedAt: ms("released_at"),
+    releasedBy: id("released_by", 255),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.governanceHolds}_active_idx`).on(t.releasedAt, t.tenantId, t.id),
+  ])
+  const governanceGate = table(names.governanceGate, { id: int("id").notNull() }, (t) => [primaryKey({ columns: [t.id] })])
+
   const audit = table(names.audit, {
     id: id("id", 100).primaryKey(),
     createdAt: ms("created_at").notNull(),
@@ -136,6 +166,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     chainPrev: id("chain_prev", 64),
     chainMac: id("chain_mac", 64),
     chainKid: id("chain_kid", 64),
+    reason: text("reason"),
   }, (t) => [
     index(`${names.audit}_created_idx`).on(t.createdAt),
     uniqueIndex(`${names.audit}_chain_uq`).on(t.chainScope, t.chainSeq),
@@ -377,12 +408,158 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     quarantineReason: id("quarantine_reason", 32),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
+  const serviceAccounts = table(names.serviceAccounts, {
+    id: id("id", 64).notNull(),
+    scopeId: id("scope_id", 512).notNull(),
+    name: id("name", 200).notNull(),
+    status: id("status", 16).notNull(),
+    owner: id("owner", 200).notNull(),
+    attributes: json("attributes").notNull(),
+    createdBy: id("created_by", 512).notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    revision: int("revision").notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.serviceAccounts}_scope_idx`).on(t.scopeId, t.id),
+    check(`${names.serviceAccounts}_status_check`, sql.raw("status IN ('active','disabled')")),
+  ])
+
+  const apiKeys = table(names.apiKeys, {
+    id: id("id", 64).notNull(),
+    scopeId: id("scope_id", 512).notNull(),
+    accountId: id("account_id", 64).notNull(),
+    secretHash: id("secret_hash", 64).notNull(),
+    lastFour: id("last_four", 4).notNull(),
+    scopes: json("scopes").notNull(),
+    createdBy: id("created_by", 512).notNull(),
+    createdAt: ms("created_at").notNull(),
+    expiresAt: ms("expires_at"),
+    revokedAt: ms("revoked_at"),
+    revokedBy: id("revoked_by", 512),
+    lastUsedAt: ms("last_used_at"),
+    successorKeyId: id("successor_key_id", 64),
+    revision: int("revision").notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.apiKeys}_account_idx`).on(t.scopeId, t.accountId, t.id),
+    index(`${names.apiKeys}_expires_idx`).on(t.expiresAt),
+    index(`${names.apiKeys}_revoked_idx`).on(t.revokedAt),
+  ])
+
+  const machineIdentityClaims = table(names.machineIdentityClaims, {
+    id: id("id", 64).notNull(),
+    fingerprint: id("fingerprint", 64).notNull(),
+    targetId: id("target_id", 64).notNull(),
+  }, (t) => [primaryKey({ columns: [t.id] }), index(`${names.machineIdentityClaims}_target_idx`).on(t.targetId)])
+
+  const webhookEndpoints = table(names.webhookEndpoints, {
+    id: id("id", 255).primaryKey(),
+    tenantId: id("tenant_id", 255).notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull(),
+    eventTypes: text("event_types").notNull(),
+    status: id("status", 255).notNull(),
+    statusReason: text("status_reason"),
+    secrets: text("secrets").notNull(),
+    consecutiveFailures: int("consecutive_failures").notNull().default(0),
+    version: int("version").notNull(),
+    createdAt: id("created_at", 255).notNull(),
+    updatedAt: id("updated_at", 255).notNull(),
+  }, (t) => [index(`${names.webhookEndpoints}_tenant_idx`).on(t.tenantId, t.id)])
+
+  const webhookDeliveries = table(names.webhookDeliveries, {
+    id: id("id", 255).primaryKey(),
+    tenantId: id("tenant_id", 255).notNull(),
+    endpointId: id("endpoint_id", 255).notNull(),
+    eventId: id("event_id", 255).notNull(),
+    eventType: id("event_type", 255).notNull(),
+    body: mediumtext("body").notNull(),
+    status: id("status", 255).notNull(),
+    attempts: int("attempts").notNull(),
+    generation: int("generation").notNull(),
+    history: text("history").notNull(),
+    createdAt: id("created_at", 255).notNull(),
+    updatedAt: id("updated_at", 255).notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.webhookDeliveries}_event_uq`).on(t.endpointId, t.eventId),
+    index(`${names.webhookDeliveries}_endpoint_idx`).on(t.tenantId, t.endpointId, t.id),
+    index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
+  ])
+
+  const approvals = table(names.approvals, {
+    id: id("id", 100).primaryKey(),
+    tenantId: id("tenant_id", 100).notNull(),
+    operationKey: id("operation_key", 255).notNull(),
+    definitionVersion: int("definition_version").notNull(),
+    status: id("status", 16).notNull(),
+    revision: int("revision").notNull(),
+    payload: mediumtext("payload").notNull(),
+    inputDigest: id("input_digest", 100).notNull(),
+    proposerId: id("proposer_id", 255).notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: id("resource_type", 128).notNull(),
+    resourceId: id("resource_id", 255).notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: int("required_approvals").notNull(),
+    createdAtMs: bigintNumber("created_at_ms").notNull(),
+    expiresAtMs: bigintNumber("expires_at_ms").notNull(),
+    closedAtMs: bigintNumber("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = table(names.approvalDecisions, {
+    id: id("id", 100).primaryKey(),
+    tenantId: id("tenant_id", 100).notNull(),
+    approvalId: id("approval_id", 100).notNull(),
+    approverId: id("approver_id", 255).notNull(),
+    approver: text("approver").notNull(),
+    decision: id("decision", 8).notNull(),
+    inputDigest: id("input_digest", 100).notNull(),
+    reason: text("reason"),
+    decidedAtMs: bigintNumber("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fk`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: id("migration_id", 100).primaryKey(),
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion }
+  const governanceRequests = table(names.governanceRequests, {
+    id: id("id", 64).notNull(),
+    tenantId: id("tenant_id", 255).notNull(),
+    kind: id("kind", 16).notNull(),
+    subjectType: id("subject_type", 255).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    state: id("state", 16).notNull(),
+    revision: int("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: id("requested_by", 255).notNull(),
+    progress: mediumtext("progress").notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    expiresAt: ms("expires_at"),
+  }, (t) => [primaryKey({ columns: [t.id] }), index("governance_requests_subject_idx").on(t.tenantId, t.subjectType, t.subjectId)])
+  const governanceSubjectKeys = table(names.governanceSubjectKeys, {
+    tenantId: id("tenant_id", 255).notNull(),
+    subjectType: id("subject_type", 191).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    wrappedBy: id("wrapped_by", 255),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -393,6 +570,9 @@ export const xonavaTemporalHeads: MySqlFrameworkSchema["temporalHeads"] = defaul
 export const xonavaTemporalRevisions: MySqlFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: MySqlFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: MySqlFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaServiceAccounts: MySqlFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
+export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
+export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaAudit: MySqlFrameworkSchema["audit"] = defaults.audit
 export const xonavaAuditChainMarkers: MySqlFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
 export const xonavaOutbox: MySqlFrameworkSchema["outbox"] = defaults.outbox
@@ -406,4 +586,12 @@ export const xonavaJobs: MySqlFrameworkSchema["jobs"] = defaults.jobs
 export const xonavaJobExecutions: MySqlFrameworkSchema["jobExecutions"] = defaults.jobExecutions
 export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
+export const xonavaWebhookEndpoints: MySqlFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
+export const xonavaWebhookDeliveries: MySqlFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaApprovals: MySqlFrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: MySqlFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: MySqlFrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceGate: MySqlFrameworkSchema["governanceGate"] = defaults.governanceGate
+export const xonavaGovernanceRequests: MySqlFrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: MySqlFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

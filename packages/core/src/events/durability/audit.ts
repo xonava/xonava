@@ -177,6 +177,8 @@ export interface AuditRecord {
   oldValue: Record<string, unknown> | null
   newValue: Record<string, unknown> | null
   metadata?: Record<string, unknown>
+  /** Why the change was made. May hold personal data; erasable like `actorId`. */
+  reason?: string
 }
 
 export function buildAuditRecord(args: {
@@ -259,4 +261,10 @@ export function validateAuditPrune(request: AuditPruneRequest): ValidatedAuditPr
   const limit = request.limit ?? DEFAULT_AUDIT_PRUNE_LIMIT
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_AUDIT_PRUNE_LIMIT) throw new ConfigurationError(`Audit prune limit must be an integer from 1 to ${MAX_AUDIT_PRUNE_LIMIT}`)
   return Object.freeze({ olderThanMs, limit })
+}
+
+/** Whether any key anywhere in the value looks like a credential (password, token, secret, card, ...). */
+export function hasCredentialKey(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false
+  return Object.entries(value).some(([key, nested]) => (!Array.isArray(value) && CREDENTIAL_AUDIT_KEYS.test(key)) || hasCredentialKey(nested))
 }
