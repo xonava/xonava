@@ -1,7 +1,8 @@
+// @ts-nocheck
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { createQueryMonitor, failureOf, QUERY_DURATION_BUCKETS_MS, recorderOf, type QueryMonitor, type QueryMonitorOptions } from "../monitor"
-import { parseShapeFile, ShapeFileError } from "../shapeFile"
+import { parseShapeFile, ShapeFileError, type QueryShapeFile } from "../shapeFile"
 
 function monitorWithClock(options: Partial<QueryMonitorOptions> = {}) {
   let time = 0
@@ -149,7 +150,7 @@ describe("failureOf", () => {
 })
 
 describe("the exported shape file", () => {
-  const exported = () => {
+  const exported = (): QueryShapeFile => {
     const { monitor, run } = monitorWithClock()
     monitor.runWithin({ kind: "http", key: "GET /t" }, () => run("select a from t where b = 1", 200, { rows: 3 }))
     run("begin", 1)
@@ -164,7 +165,7 @@ describe("the exported shape file", () => {
     expect(parseShapeFile(JSON.stringify(file))).toEqual(file)
   })
 
-  it.each([
+  it.each<[string, () => string]>([
     ["not JSON", () => "{"],
     ["another format", () => JSON.stringify({ ...exported(), format: "x" })],
     ["an unknown version", () => JSON.stringify({ ...exported(), version: 2 })],

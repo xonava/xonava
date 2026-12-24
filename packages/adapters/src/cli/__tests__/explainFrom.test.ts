@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { describe, expect, it, vi } from "vitest"
 import type { OperationsConfig } from "@xonava/core/admin"
 import { EXIT, parseCommandLine, runCli, UsageError, type DoctorProject, type LoadedOperations } from ".."

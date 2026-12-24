@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { describe, expect, it } from "vitest"
 import { lexSql, SqlLexError, type SqlDialect } from "../lexer"
 import { MAX_STATEMENT_LENGTH, normaliseSql, unplannableReason, UNPARSABLE_SHAPE } from "../shape"

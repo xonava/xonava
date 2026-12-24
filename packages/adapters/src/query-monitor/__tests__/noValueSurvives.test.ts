@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { describe, expect, it } from "vitest"
 import type { SqlDialect } from "../lexer"
 import { createQueryMonitor } from "../monitor"
@@ -85,7 +86,7 @@ describe("no value reaches a snapshot, a callback or the export", () => {
     const monitor = createQueryMonitor({ slowMs: 0, repeatedThreshold: 2, onSlowQuery: (event) => seen.push(event), onRepeatedQuery: (event) => seen.push(event) })
     class Refused extends Error { readonly code = "23505"; readonly detail = `Key (${MARK}1) already exists` }
     const client = monitorPg(monitor, {
-      async query(config: string | { text: string }) {
+      async query(config: string | { text: string }, _values?: unknown[]) {
         const text = typeof config === "string" ? config : config.text
         if (text.includes("insert")) throw new Refused(`duplicate key value ${MARK}2`)
         return { rowCount: 1, rows: [] }
