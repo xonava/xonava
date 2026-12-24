@@ -163,7 +163,7 @@ function approvals(world: ItemWorld) {
   const names = ["propose", "approve", "reject", "withdraw", "apply", "get", "list"]
   const bindings = Object.fromEntries(names.map((name) => [`approvals.${name}`, Object.freeze({ ...base.routeBindings[name === "get" || name === "list" ? "list" : "update"], routeKey: `approvals.${name}`, method: name === "get" || name === "list" ? "GET" : "POST", operationKey: `approvals.${name}` })]))
   const handlers = createApprovalHandlers({
-    ...world.runtime, service, skipCapabilityCheck: true,
+    ...world.runtime, runtimeCapabilities: world.runtime.runtimeCapabilities!, service, skipCapabilityCheck: true,
     adapterDeps: {
       ...world.runtime.adapterDeps,
       resolveModuleAuthorizationFacts: (args) => ({ ...allowAllModuleFacts(args), enabledModuleActions: { approvals: [...names, "read", "manage"] } }),
