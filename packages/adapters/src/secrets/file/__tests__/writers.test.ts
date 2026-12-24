@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { unlinkSync } from "node:fs"
+import { unlinkSync, writeFileSync } from "node:fs"
 import { readdir, readFile, writeFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join, resolve } from "node:path"
@@ -114,5 +114,15 @@ describe("the writer lock", () => {
     expect(await rejection(removed.set("token", "wf-2"))).toBeInstanceOf(ConflictError)
     expect((await readContent(path)).counter).toBe(1)
     expect(await readdir(directory)).toEqual(["secrets.json"])
+  })
+
+  it("writes nothing when the lock became another writer's, and leaves that lock", async () => {
+    const { path } = await workspace()
+    await file(path).set("token", "wf-1")
+    const other = JSON.stringify({ pid: process.pid, host: hostname(), id: "another" })
+    const replaced = createEncryptedSecretsFile({ path, masterKeys: ONE_KEY, onStep: (step) => { if (step === "temp-synced") writeFileSync(`${path}.lock`, other) } })
+    expect(await rejection(replaced.set("token", "wf-2"))).toBeInstanceOf(ConflictError)
+    expect((await readContent(path)).counter).toBe(1)
+    expect(await readFile(`${path}.lock`, "utf8")).toBe(other)
   })
 })

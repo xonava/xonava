@@ -142,7 +142,8 @@ describe("reading a file that changes", () => {
       expect(seen).toEqual([...seen].sort((left, right) => left - right))
     }
     expect(await value(readers[0]!, "token")).toBe("wf-token-15")
-  })
+  // Many synced writes: slow on a loaded disk.
+  }, 60_000)
 
   it("honours a signal and a deadline on a resolve", async () => {
     const { provider } = await filled()

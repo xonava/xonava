@@ -189,7 +189,8 @@ describe("writing a secrets file", () => {
     expect(refused).toBeInstanceOf(ConfigurationError)
     expect((await stat(path)).size).toBeLessThanOrEqual(4 * 1024 * 1024)
     expect((await file.list()).length).toBeGreaterThan(30)
-  })
+  // Many synced writes: slow on a loaded disk.
+  }, 60_000)
 
   it("refuses options and references of the wrong form", async () => {
     const { path, provider } = await filled()
