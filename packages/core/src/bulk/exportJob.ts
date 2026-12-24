@@ -4,7 +4,7 @@ import { sha256Hex } from "../serialization/sha256"
 import { csvCellText, csvLine } from "./csvWrite"
 import type { BulkDefinition } from "./definition"
 import { failed, openBulkClaim, toJobResult, type BulkJobStores } from "./jobSupport"
-import type { BulkPageSource } from "./ports"
+import type { BulkPageSource } from "./targets"
 import { assertBulkFileOptions, type BulkFileOptions } from "./rows"
 
 export interface BulkExportPayload extends BulkFileOptions {

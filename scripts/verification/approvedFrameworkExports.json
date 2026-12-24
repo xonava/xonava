@@ -8,6 +8,7 @@
       "./aggregate",
       "./approval",
       "./bootstrap",
+      "./bulk",
       "./business-calendar",
       "./cache",
       "./domain",
@@ -38,6 +39,7 @@
     ],
     "@xonava/adapters": [
       ".",
+      "./bulk",
       "./cache",
       "./cli",
       "./client",

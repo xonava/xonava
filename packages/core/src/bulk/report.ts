@@ -1,4 +1,4 @@
-import type { BulkRowError } from "./ports"
+import type { BulkRowError } from "./targets"
 
 /** Row errors as they are kept in a job checkpoint: `[row, code, column?]`. */
 export type BulkErrorEntry = readonly [number, string] | readonly [number, string, string]

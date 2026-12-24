@@ -92,24 +92,24 @@ function assertEntityAllowsBulkImport(moduleKey: string, entity: EntityDescripto
 /** Declares which entity may be imported and exported in bulk, and within which limits. Nothing is opened by default. */
 export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput): BulkDefinition {
   const entity = source.entity as EntityDescriptor<Record<string, unknown>>
-  const fail = (message: string): never => {
-    throw new ConfigurationError(`Bulk definition of "${source.moduleKey}" ${message}`)
+  const fail = (problem: string, fix: string): never => {
+    throw new ConfigurationError(`Bulk definition of "${source.moduleKey}" ${problem}. Fix: change the bulk definition: ${fix}.`)
   }
-  for (const key of Object.keys(input)) if (key !== "import" && key !== "export") fail(`has the unknown section "${key}". Fix: use import and export.`)
-  if (input.import === undefined && input.export === undefined) fail("declares neither import nor export. Fix: add one of them.")
+  for (const key of Object.keys(input)) if (key !== "import" && key !== "export") fail(`has the unknown section "${key}"`, `use import and export`)
+  if (input.import === undefined && input.export === undefined) fail("declares neither import nor export", "add one of them")
 
   const known = (section: string, value: object, keys: readonly string[]): void => {
-    for (const key of Object.keys(value)) if (!keys.includes(key)) fail(`has the unknown ${section} option "${key}". Fix: use one of ${keys.join(", ")}.`)
+    for (const key of Object.keys(value)) if (!keys.includes(key)) fail(`has the unknown ${section} option "${key}"`, `use one of ${keys.join(", ")}`)
   }
   const fieldList = (name: string, value: unknown): readonly string[] => {
-    if (!Array.isArray(value) || value.length === 0) return fail(`needs ${name} as a non-empty list of field names. Fix: list the fields.`)
+    if (!Array.isArray(value) || value.length === 0) return fail(`needs ${name} as a non-empty list of field names`, `list the fields`)
     const list = value as readonly unknown[]
-    if (new Set(list).size !== list.length) fail(`lists a field twice in ${name}. Fix: list each field once.`)
-    for (const field of list) if (typeof field !== "string" || !Object.hasOwn(entity.fields, field)) fail(`names the unknown field "${String(field)}" in ${name}. Fix: use declared entity fields.`)
+    if (new Set(list).size !== list.length) fail(`lists a field twice in ${name}`, `list each field once`)
+    for (const field of list) if (typeof field !== "string" || !Object.hasOwn(entity.fields, field)) fail(`names the unknown field "${String(field)}" in ${name}`, `use declared entity fields`)
     return Object.freeze([...(list as readonly string[])])
   }
   const bounded = (name: string, value: unknown, max: number): number => {
-    if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > max) fail(`needs ${name} between 1 and ${max}. Fix: set a value in that range.`)
+    if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > max) fail(`needs ${name} between 1 and ${max}`, `set a value in that range`)
     return value as number
   }
 
@@ -118,20 +118,20 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
     const options = input.import
     assertEntityAllowsBulkImport(source.moduleKey, entity)
     known("import", options, ["mode", "key", "fields", "optional", "schema", "maxRows", "batchSize", "onError", "maxBytes", "maxRowBytes", "maxErrors", "uploadLifetimeMs"])
-    if (!["create", "update", "upsert"].includes(options.mode)) fail("needs import.mode. Fix: use create, update or upsert.")
-    if (options.onError !== "stop" && options.onError !== "continue") fail("needs import.onError. Fix: use stop or continue.")
+    if (!["create", "update", "upsert"].includes(options.mode)) fail("needs import.mode", "use create, update or upsert")
+    if (options.onError !== "stop" && options.onError !== "continue") fail("needs import.onError", "use stop or continue")
     const fields = fieldList("import.fields", options.fields)
     const primary = entity.primaryKey ?? "id"
     const reserved = new Set<string>([primary, entity.tenantField ?? "", entity.versionField ?? ""])
     const blocked = fields.filter((field) => reserved.has(field))
-    if (blocked.length > 0) fail(`cannot import ${blocked.join(", ")}: the framework sets them. Fix: remove them from import.fields.`)
+    if (blocked.length > 0) fail(`cannot import ${blocked.join(", ")}: the framework sets them`, `remove them from import.fields`)
     const key = options.key === undefined ? [] : typeof options.key === "string" ? [options.key] : [...options.key]
-    if (options.mode === "create" && options.key !== undefined) fail("has import.key in create mode, which never looks for a row. Fix: remove key, or use upsert.")
+    if (options.mode === "create" && options.key !== undefined) fail("has import.key in create mode, which never looks for a row", "remove key, or use upsert")
     if (options.mode !== "create") {
-      if (key.length === 0 || key.some((field) => !fields.includes(field))) fail(`needs import.key with fields from import.fields in ${options.mode} mode. Fix: name the columns that identify a row.`)
+      if (key.length === 0 || key.some((field) => !fields.includes(field))) fail(`needs import.key with fields from import.fields in ${options.mode} mode`, `name the columns that identify a row`)
     }
     const optional = options.optional === undefined ? [] : fieldList("import.optional", options.optional)
-    if (optional.some((field) => !fields.includes(field) || key.includes(field))) fail("has an import.optional field that is not an importable, non-key field. Fix: list only such fields.")
+    if (optional.some((field) => !fields.includes(field) || key.includes(field))) fail("has an import.optional field that is not an importable, non-key field", "list only such fields")
     const { body } = toValidationSchemas({ body: options.schema }) as { body?: ValidationSchema }
     importDefinition = Object.freeze({
       mode: options.mode,

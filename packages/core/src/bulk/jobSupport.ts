@@ -47,7 +47,7 @@ export async function openBulkClaim<TCheckpoint extends object>(stores: BulkJobS
   const read = (): Promise<StoredJob | null> => stores.jobs.getById({ id: context.jobId, requester })
   const job = await read()
   const fence = job?.fence
-  if (!job || !fence || job.currentAttempt !== context.attempt) throw new ConfigurationError("The bulk job has no live claim for this attempt, so it is not run")
+  if (!job || !fence || job.currentAttempt !== context.attempt) throw new ConfigurationError("The bulk job has no live claim for this attempt, so it is not run. Fix: run it through the job dispatcher.")
   const stored = await stores.progress.read(context.jobId)
   let sequence = stored?.sequence ?? 0
   const claim: BulkClaim<TCheckpoint> = {

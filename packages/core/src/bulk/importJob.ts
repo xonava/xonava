@@ -2,7 +2,7 @@ import type { JobDefinition, JobResult, JobScope } from "../execution"
 import type { ObjectStore } from "../object-store"
 import type { BulkDefinition } from "./definition"
 import { failed, openBulkClaim, toJobResult, type BulkJobStores } from "./jobSupport"
-import type { BulkRowPlan, BulkRowResult, BulkRowTarget } from "./ports"
+import type { BulkRowPlan, BulkRowResult, BulkRowTarget } from "./targets"
 import { addRowError, emptyImportCheckpoint, type BulkImportCheckpoint, type BulkImportCounts } from "./report"
 import { assertBulkFileOptions, BulkSourceChangedError, objectChunks, pinned, readBulkRows, type BulkFileOptions, type BulkObjectReference } from "./rows"
 

@@ -38,7 +38,7 @@ export function createItemBulk(items: CompiledEntityDefinition<Record<string, un
 
 | Field | What it is |
 | --- | --- |
-| `objects` | An [object store](object-storage.md) for the uploaded and exported files. |
+| `objects` | An [object store](../spec/object-store.md) for the uploaded and exported files. |
 | `jobs`, `progress` | The job store and job progress store of your database. No new table or migration is needed. |
 | `resolveSession(authority)` | The requester's session **as it is now**, or `null` when they may no longer act. It is asked before every batch, so read current roles. |
 | `reportError` | Optional; receives the unexpected errors of the job's writes. |

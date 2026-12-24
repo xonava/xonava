@@ -218,7 +218,7 @@ export function createBulkPorts(args: {
   const source: BulkPageSource<BulkSession> = {
     authorize: authorizeFor("export", "list"),
     async page(session, query, cursor) {
-      if (!listing) throw new ConfigurationError(`Export is not enabled for ${moduleKey}`)
+      if (!listing) throw new ConfigurationError(`Export is not enabled for ${moduleKey}. Fix: add an export section to its bulk definition.`)
       const parameters = new URLSearchParams(query)
       parameters.set("limit", String(pageSize))
       if (cursor !== null) parameters.set("cursor", cursor)

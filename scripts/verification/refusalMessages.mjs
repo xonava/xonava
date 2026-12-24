@@ -37,7 +37,7 @@ export const OUTCOME_CLASSES = new Set([
   "JobIdempotencyConflictError", "CanonicalJsonError", "ThreadJobError", "JobCapacityError", "CacheAdapterError", "CacheOverloadError", "OperationCommittedEffectError",
   "ReadModelCancelledError", "ReadModelDeadlineExceededError", "InvalidJsonError", "RequestBodyTooLargeError", "UnsupportedMediaTypeError",
   "RequestBodyNotAcceptedError", "IdempotencyPayloadTooLargeError", "CrudClientTransportError", "StaleCursorError", "ParseError", "GeneralError",
-  "InvalidContextError", "TypeMismatchError", "FlagNotFoundError",
+  "InvalidContextError", "TypeMismatchError", "FlagNotFoundError", "BulkFileError", "BulkJobError", "BulkSourceChangedError",
 ])
 
 const SECRET_WORDS = /tenant|secret|token|password|credential|authorization|cookie|apikey/i

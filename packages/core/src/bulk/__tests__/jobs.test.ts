@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { defineBulk, type BulkImportOptions } from "../definition"
 import { createBulkExportJob } from "../exportJob"
 import { createBulkImportJob, validateBulkImport, type BulkImportPayload } from "../importJob"
-import type { BulkPageSource, BulkRowPlan, BulkRowTarget } from "../ports"
+import type { BulkPageSource, BulkRowPlan, BulkRowTarget } from "../targets"
 import { addRowError, bulkErrorReport, bulkRowMessage, emptyImportCheckpoint, MAX_BULK_ERROR_BYTES, type BulkImportCheckpoint } from "../report"
 import { decode, failureCode, fakeJob, memoryObjects } from "./fakes"
 
