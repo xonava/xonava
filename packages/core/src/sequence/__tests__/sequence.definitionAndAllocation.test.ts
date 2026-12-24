@@ -76,16 +76,16 @@ describe("sequencePeriod", () => {
 
 describe("time zone formatter cache", () => {
   afterEach(() => vi.restoreAllMocks())
-  it("reuses formatters and evicts the oldest beyond 64 zones", () => {
-    const zones = Intl.supportedValuesOf("timeZone").filter(z => z !== "UTC").slice(0, 80)
+  it("reuses formatters and evicts the oldest beyond 256 zones", () => {
+    const zones = Intl.supportedValuesOf("timeZone").filter(z => z !== "UTC").slice(0, 300)
     const at = new Date("2026-01-01T00:00:00Z")
-    for (const z of zones.slice(0, 70)) sequencePeriod("day", at, z)
+    for (const z of zones.slice(0, 262)) sequencePeriod("day", at, z)
     const Original = Intl.DateTimeFormat
     const spy = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale?: string | string[], options?: Intl.DateTimeFormatOptions) { return new Original(locale, options) } as never)
     const built = (z: string) => spy.mock.calls.filter(call => (call[1] as { timeZone?: string } | undefined)?.timeZone === z).length
-    sequencePeriod("day", at, zones[69]!)
-    sequencePeriod("day", at, zones[69]!)
-    expect(built(zones[69]!)).toBe(0)
+    sequencePeriod("day", at, zones[261]!)
+    sequencePeriod("day", at, zones[261]!)
+    expect(built(zones[261]!)).toBe(0)
     sequencePeriod("day", at, zones[6]!)
     expect(built(zones[6]!)).toBe(0)
     sequencePeriod("day", at, zones[5]!)
