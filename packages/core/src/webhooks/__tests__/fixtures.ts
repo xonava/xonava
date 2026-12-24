@@ -45,6 +45,7 @@ export interface HarnessOptions {
   /** Run management in a transaction (a store that binds) instead of an atomic batch. */
   readonly transactional?: boolean
   readonly allow?: boolean
+  readonly urlPolicy?: CreateWebhooksOptions["urlPolicy"]
 }
 
 /** A semantic-batch provider that applies the webhook commands to `store`, all or none, as a database adapter would. */
@@ -125,6 +126,7 @@ export function harness(options: HarnessOptions = {}) {
       return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set<string>() }) }
     },
     ...(options.policy === undefined ? {} : { policy: options.policy }),
+    ...(options.urlPolicy === undefined ? {} : { urlPolicy: options.urlPolicy }),
     id: () => `u${(++counter).toString().padStart(6, "0")}`,
     random: () => 0,
   })
