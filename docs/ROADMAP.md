@@ -250,23 +250,43 @@ Status: 0.10 released (2026-12-22); 0.11 planned, not started. Each release is o
 - **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export,
   an optional worker-thread job adapter.
 
+## 0.12 and 0.13 — Complete the base, then live updates
+
+Status: agreed direction (2026-12-24), not planned in detail. Starts after 0.11.
+
+- **0.12, no gaps in the base.**
+  - **Observability.** One trace from the HTTP request through the outbox, jobs, workflows and schedules; metrics
+    (request time, queue depth, retries, cache hits, database time); query monitoring: duration, row count and calls per
+    statement shape, tied to the route or operation that ran it, with a slow-query threshold and detection of repeated
+    queries in one request. Parameter values are never recorded.
+  - **Index advice from real traffic.** `xonava explain` plans the statements a project declares. Feed it the slow
+    statements monitoring found, so a missing index is reported with the route that needs it. Advice only: it never
+    changes a schema.
+  - **Audit.** Cover the outbox, and close the window between writing a record and linking it.
+  - **Secrets without an external service.** An encrypted local file provider with key versions and rotation, equal in
+    behaviour to the Vault and AWS providers.
+  - **OpenAPI generator.** Array query parameters, empty responses, non-JSON bodies, `oneOf` and response headers.
+  - **Cache.** Fewer writes per cached value on every adapter, not only KV.
+- **0.13, live updates.**
+  - **Connections.** An authorized WebSocket layer with fan-out between processes, and a Cloudflare variant. A
+    connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
+  - **Calendar.** Date and working-time logic behind the `business-calendar` contract: UTC by default, an IANA time zone
+    where the caller gives one, working hours and holidays supplied by the application. No country data.
+  - **libSQL adapter,** last.
+
+Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
+hierarchy, tenant setup, future-dated changes, and a store for `rules`. The documentation site waits until `1.0` is near.
+
 ## After 0.8.1
 
 `0.x` minors continue after 0.9 (0.10, 0.11 and on) until the framework is stable; there is no jump to `1.0` after any
 particular minor. The order below is by value and can change; each item becomes a minor (or part of one) when it is
 planned in detail.
 
-- **Differentiators.** Authorized live queries fed by the outbox, and a libSQL adapter.
-- **Enterprise business features.** Approvals (maker-checker: a proposed change held unapplied, separation of duties
-  enforced by policy, re-authorization and an optimistic-concurrency check when it is applied, N-of-M rules, one audit
-  chain, and a gate that refuses direct writes to an entity that requires approval); business-data retention and legal
-  hold; data-subject erasure and export; implementations behind the `quota` and `business-calendar` contracts (database
-  quota stores; working hours, holidays and time zones); a money type (amount plus ISO currency); field-level encryption
-  through durable codecs; notifications fed by the outbox; localisation of messages.
-- **Closing known limitations.** End-to-end trace context through jobs, workflows, schedules and HTTP; certificate sets
+- **Enterprise features.** Database stores behind the `quota` contract, and localisation of messages.
+- **Closing known limitations.** Certificate sets
   for the temporal, sequence, delivery, job, schedule and workflow stores, and evidence from a deployed D1; session
-  tokens for replica reads; a wider route-contract subset (array query parameters, 204, non-JSON bodies, `oneOf`,
-  response headers); smaller items listed in [known limitations](KNOWN-LIMITATIONS.md).
+  tokens for replica reads; smaller items listed in [known limitations](KNOWN-LIMITATIONS.md).
 - **Documentation.** A guide for every capability that has only a specification, a documentation site with search and
   versions, a generated API reference, a security and architecture overview for evaluators, upgrade guides moved out of
   the known-limitations page, and cookbook scenarios.
