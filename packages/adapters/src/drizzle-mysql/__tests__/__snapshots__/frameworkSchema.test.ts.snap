@@ -137,6 +137,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column updated_at datetime(3) [MySqlDateTime] not null",
     "column expires_at datetime(3) [MySqlDateTime]",
     "primary key governance_requests_id_pk (id)",
+    "index governance_requests_subject_idx (tenant_id, subject_type, subject_id)",
   ],
   "governanceSubjectKeys": [
     "table governance_subject_keys",

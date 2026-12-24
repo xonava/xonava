@@ -25,6 +25,8 @@ export interface GovernanceRequestStore {
   insert(request: GovernanceRequest): Promise<void>
   /** `undefined` for an unknown id and for another tenant's request. */
   get(tenantId: string, id: string): Promise<GovernanceRequest | undefined>
+  /** Every request of the tenant about one subject, in id order: erasure uses it to find the subject's exports. */
+  ofSubject(tenantId: string, subjectType: string, subjectId: string): Promise<readonly GovernanceRequest[]>
   /** Writes `next` only when the stored revision is `next.revision - 1`; false otherwise. */
   update(next: GovernanceRequest): Promise<boolean>
 }

@@ -12,7 +12,7 @@ const request = s.object({
   /** Export only, once written. */
   files: s.object({ manifestKey: s.string().optional(), parts: s.array(s.object({ key: s.string(), rows: s.integer(), sha256: s.string() })) }).optional(),
   /** Erasure only: what was done, without row values. */
-  report: s.object({ entities: s.json(), framework: s.json(), keyDestroyed: s.boolean(), detail: s.string().optional() }).optional(),
+  report: s.object({ entities: s.json(), framework: s.json(), keyDestroyed: s.boolean(), frameworkScrubbed: s.boolean(), exportObjectsDeleted: s.integer(), detail: s.string().optional() }).optional(),
 })
 const subject = { subjectType: text, subjectId: id, reason: text }
 

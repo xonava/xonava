@@ -237,7 +237,7 @@ describe("erasure", () => {
     })
     const request = await t.management.requestErasure(caller, input)
     const done = await erasure.run("t1", request.id)
-    expect(done).toMatchObject({ state: "completed", updatedAt: new Date(5), progress: { keyDestroyed: true, framework: { audit: 5 }, entities: { orders: { anonymized: 1, deleted: 0, unchanged: 0 }, carts: { deleted: 1, anonymized: 1, unchanged: 0 } } } })
+    expect(done).toMatchObject({ state: "completed", updatedAt: new Date(5), progress: { keyDestroyed: true, frameworkScrubbed: true, exportObjectsDeleted: 0, framework: { audit: 5 }, entities: { orders: { anonymized: 1, deleted: 0, unchanged: 0 }, carts: { deleted: 1, anonymized: 1, unchanged: 0 } } } })
     expect(t.data.orders).toEqual([{ ...order("o1"), email: "removed", note: null }, order("o2", "c2")])
     expect(t.data.carts).toEqual([{ ...cart("k2"), note: null }])
     expect(t.calls[0]).toEqual({ method: "update", args: ["o1", { email: "removed", note: null }, { optimisticConcurrency: { expectedVersion: 3 } }] })
@@ -251,7 +251,7 @@ describe("erasure", () => {
 
   it("pages in batches and stops at the step limit", async () => {
     const t = setup({ orders: Array.from({ length: ERASURE_BATCH + 1 }, (_, index) => order(`o${String(index).padStart(3, "0")}`)) })
-    const erasure = createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, keys: createSubjectKeys(createInMemorySubjectKeyStore(), {} as never), audit: async () => {} })
+    const erasure = createSubjectErasure({ scrubber: null, entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, keys: createSubjectKeys(createInMemorySubjectKeyStore(), {} as never), audit: async () => {} })
     const request = await t.management.requestErasure(caller, input)
     expect(await erasure.run("t1", request.id, 1)).toMatchObject({ state: "running", progress: { step: 0, after: `o0${ERASURE_BATCH - 1}` } })
     expect((await erasure.step("t1", request.id)).progress).toMatchObject({ step: 1, entities: { orders: { anonymized: ERASURE_BATCH + 1 } } })
@@ -260,7 +260,7 @@ describe("erasure", () => {
 
   it("blocks on a hold that covers the subject or a row, and fails closed without keys for destroy-key", async () => {
     const t = setup({ orders: [order("o1")] })
-    const erasure = createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
+    const erasure = createSubjectErasure({ scrubber: null, entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
     const request = await t.management.requestErasure(caller, input)
     const subjectHold = await t.management.placeHold(caller, { target: { kind: "subject", subjectType: "customer", subjectId: "c1" }, reason: "case" })
     expect(await erasure.run("t1", request.id)).toMatchObject({ state: "blocked", progress: { detail: `hold ${subjectHold.id}` } })
@@ -288,7 +288,7 @@ describe("erasure", () => {
   it("leaves a referenced row with nothing to anonymize as a failure", async () => {
     const entity = { ...carts, governance: { subject, personalFields: { customerId: "delete" as const } } }
     const t = setup({ carts: [cart("k1")] }, new Set(["k1"]))
-    const erasure = createSubjectErasure({ entities: [{ entity }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
+    const erasure = createSubjectErasure({ scrubber: null, entities: [{ entity }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {} })
     const request = await t.management.requestErasure(caller, input)
     expect(await erasure.run("t1", request.id)).toMatchObject({ state: "failed", progress: { detail: "BusinessRuleError" } })
   })
@@ -296,7 +296,7 @@ describe("erasure", () => {
   it("does not return a stale result when another worker moved the request", async () => {
     const t = setup({})
     const requests = { ...t.requests, update: async () => false }
-    const erasure = createSubjectErasure({ entities: [], persistence: t.persistence, holds: t.holds, requests, audit: async () => { throw new Error("must not audit") } })
+    const erasure = createSubjectErasure({ scrubber: null, entities: [], persistence: t.persistence, holds: t.holds, requests, audit: async () => { throw new Error("must not audit") } })
     const request = await t.management.requestErasure(caller, input)
     expect(await erasure.step("t1", request.id)).toEqual(request)
     expect(request.progress).toEqual(emptyErasureProgress())
@@ -353,6 +353,49 @@ describe("a row that stops being due after the sweep read it", () => {
   })
 })
 
+describe("erasure and the subject's exports", () => {
+  const objects = () => {
+    const stored = new Set<string>()
+    return { stored, store: { put: async (o: { key: string }) => { stored.add(o.key); return o }, delete: async ({ key }: { key: string }) => stored.delete(key) } as never }
+  }
+  const make = (t: ReturnType<typeof setup>, store?: never) => createSubjectErasure({ entities: [{ entity: orders }], persistence: t.persistence, holds: t.holds, requests: t.requests, keys: createSubjectKeys(createInMemorySubjectKeyStore(), {} as never), scrubber: null, audit: async () => {}, ...(store ? { objects: store } : {}) })
+
+  it("requires the scrubber to be stated", () => {
+    expect(() => createSubjectErasure({} as never)).toThrow(ConfigurationError)
+  })
+
+  it("removes finished and unfinished exports, records it, and needs the object store to", async () => {
+    const t = setup({ orders: Array.from({ length: EXPORT_PAGE + 1 }, (_, index) => order(`o${String(index).padStart(3, "0")}`)) })
+    const o = objects()
+    const exporter = createSubjectExport({ entities: [{ entity: orders }], persistence: t.persistence, requests: t.requests, objects: o.store })
+    const done = await t.management.requestExport(caller, { ...input, full: true })
+    await exporter.run("t1", done.id)
+    const running = await t.management.requestExport(caller, { ...input, full: true })
+    await exporter.step("t1", running.id)
+    // A part written by a step that stopped before recording it.
+    o.stored.add(`governance-exports/t1/${running.id}/00001.ndjson`)
+    const request = await t.management.requestErasure(caller, input)
+    expect(await make(t).run("t1", request.id)).toMatchObject({ state: "failed", progress: { detail: "ValidationError" } })
+    const erased = await make(t, o.store).run("t1", request.id)
+    expect(erased).toMatchObject({ state: "completed", progress: { exportObjectsDeleted: 5, frameworkScrubbed: false } })
+    expect([...o.stored]).toEqual([])
+    expect(await t.requests.get("t1", done.id)).toMatchObject({ state: "completed", progress: { parts: [] } })
+    expect(await t.requests.get("t1", running.id)).toMatchObject({ state: "failed" })
+    expect(await exporter.step("t1", running.id)).toMatchObject({ state: "failed", progress: { detail: "subject erasure requested" } })
+    expect([...o.stored]).toEqual([])
+  })
+
+  it("removes what an export step wrote while the erasure was being requested", async () => {
+    const t = setup({ orders: [order("o1")] })
+    const o = objects()
+    const request = await t.management.requestExport(caller, { ...input, full: true })
+    const racing = { put: async (object: { key: string }) => { o.stored.add(object.key); await t.management.requestErasure(caller, input); return object }, delete: async ({ key }: { key: string }) => o.stored.delete(key) } as never
+    const exporter = createSubjectExport({ entities: [{ entity: orders }], persistence: t.persistence, requests: t.requests, objects: racing })
+    expect(await exporter.step("t1", request.id)).toMatchObject({ state: "failed" })
+    expect([...o.stored]).toEqual([])
+  })
+})
+
 describe("export", () => {
   const objects = () => {
     const stored = new Map<string, string>()
@@ -393,11 +436,11 @@ describe("export", () => {
     const done = await exporter.run("t1", request.id, async (_, row) => (row.id === "o1" ? null : { id: row.id }))
     expect([...o.stored.entries()].filter(([key]) => key.endsWith(".ndjson")).map(([, text]) => text)).toEqual(['{"id":"o2"}\n'])
     expect(done.state).toBe("completed")
-    const erasure = await t.management.requestErasure(caller, input)
-    await expect(exporter.step("t1", erasure.id)).rejects.toThrow(NotFoundError)
     const hidden = await t.management.requestExport(caller, input)
     await exporter.run("t1", hidden.id, () => null)
     expect([...o.stored.keys()].filter((key) => key.includes(hidden.id))).toHaveLength(1)
+    const erasure = await t.management.requestErasure(caller, input)
+    await expect(exporter.step("t1", erasure.id)).rejects.toThrow(NotFoundError)
   })
 })
 

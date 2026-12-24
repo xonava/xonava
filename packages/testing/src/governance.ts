@@ -56,6 +56,10 @@ export function createInMemoryGovernanceRequestStore(provider: SemanticAtomicBat
   return Object.freeze({
     async insert(request: GovernanceRequest) { await table().insert(governanceRequestRow(request)) },
     get: stored,
+    async ofSubject(tenantId: string, subjectType: string, subjectId: string) {
+      const found = await table().findMany({ filter: Predicate.and(Predicate.eq("tenantId", tenantId), Predicate.eq("subjectType", subjectType), Predicate.eq("subjectId", subjectId)), pagination: { page: 1, pageSize: 100_000 } })
+      return found.rows.map(governanceRequestFromRow).sort((a, b) => a.id.localeCompare(b.id))
+    },
     async update(next: GovernanceRequest) {
       const found = await stored(next.tenantId, next.id)
       if (found?.revision !== next.revision - 1) return false

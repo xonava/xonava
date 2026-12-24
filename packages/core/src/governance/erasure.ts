@@ -1,5 +1,7 @@
-import { ConflictError, NotFoundError, ValidationError } from "../domain"
+import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from "../domain"
 import { Predicate } from "../domain/predicate"
+import type { ObjectStore } from "../object-store/objectStore"
+import { exportObjectKeys, type ExportProgress } from "./export"
 import { governanceEntityKey, holdCovers, type LegalHold, type LegalHoldStore } from "./holds"
 import type { GovernanceRequest, GovernanceRequestStore } from "./requests"
 import { actOnRow, deletesRow, governedEntities, rowHeld, rowId, rowsAfter, type Governed, type GovernedEntity, type TenantPersistence } from "./rows"
@@ -33,6 +35,10 @@ export interface ErasureProgress {
   entities: Record<string, EntityErasureCounts>
   framework: Record<string, number>
   keyDestroyed: boolean
+  /** False when the erasure was configured with no scrubber: the framework's own tables were then not touched. */
+  frameworkScrubbed: boolean
+  /** Export objects of the subject that were removed. */
+  exportObjectsDeleted: number
   /** Why a request is `blocked` or `failed`: an error class or a hold id, never a value. */
   detail?: string
 }
@@ -42,7 +48,10 @@ export interface SubjectErasureOptions {
   readonly persistence: TenantPersistence
   readonly holds: LegalHoldStore
   readonly requests: GovernanceRequestStore
-  readonly scrubber?: FrameworkDataScrubber
+  /** `null` states that the framework's own tables are left as they are; the report records it. */
+  readonly scrubber: FrameworkDataScrubber | null
+  /** Where exports are written. Required once the subject has an export request: erasure removes its objects. */
+  readonly objects?: ObjectStore
   readonly keys?: SubjectKeys
   /** Retires cached reads of a changed row. */
   invalidate?(tenantId: string, entity: string, ids: readonly string[]): Promise<void>
@@ -58,13 +67,14 @@ export interface SubjectErasure {
   run(tenantId: string, requestId: string, maxSteps?: number): Promise<GovernanceRequest>
 }
 
-export const emptyErasureProgress = (): ErasureProgress => ({ step: 0, entities: {}, framework: {}, keyDestroyed: false })
+export const emptyErasureProgress = (): ErasureProgress => ({ step: 0, entities: {}, framework: {}, keyDestroyed: false, frameworkScrubbed: false, exportObjectsDeleted: 0 })
 
 const blocking = (holds: readonly LegalHold[], governed: readonly Governed[], subject: { type: string; id: string }): LegalHold | undefined =>
   // A hold on one row is checked against each row, so it blocks only the subject that row belongs to.
   holds.find((hold) => hold.target.kind !== "resource" && governed.some((entity) => holdCovers(hold.target, { entity: entity.key, subject })))
 
 export function createSubjectErasure(options: SubjectErasureOptions): SubjectErasure {
+  if (options.scrubber === undefined) throw new ConfigurationError("createSubjectErasure requires scrubber. Fix: pass the framework data scrubber, or null to leave the framework tables as they are.")
   const now = options.now ?? (() => new Date())
   const all = governedEntities(options.entities)
   const of = (subjectType: string) => all.filter((entity) => entity.governance.subject?.type === subjectType)
@@ -80,10 +90,24 @@ export function createSubjectErasure(options: SubjectErasureOptions): SubjectEra
   async function scrub(progress: ErasureProgress, request: FrameworkScrubRequest, covered: (active: readonly LegalHold[]) => boolean): Promise<boolean> {
     return options.holds.shield(request.tenantId, async (active) => {
       if (covered(active)) return false
-      if (options.scrubber === undefined) return true
+      if (options.scrubber === null) return true
+      progress.frameworkScrubbed = true
       for (const [table, count] of Object.entries(await options.scrubber.scrub(request))) progress.framework[table] = (progress.framework[table] ?? 0) + count
       return true
     })
+  }
+
+  /** Removes the objects of the subject's exports, then forgets their keys; an export still under way is failed with it. */
+  async function removeExports(request: GovernanceRequest, progress: ErasureProgress): Promise<void> {
+    const exports = (await options.requests.ofSubject(request.tenantId, request.subjectType, request.subjectId)).filter((other) => other.kind === "export")
+    if (exports.length === 0) return
+    if (options.objects === undefined) throw new ValidationError("The subject has export requests. Fix: pass the object store exports are written to as objects.")
+    for (const other of exports) {
+      for (const key of exportObjectKeys(other)) if (await options.objects.delete({ key })) progress.exportObjectsDeleted += 1
+      const { manifestKey: _manifest, after: _after, ...rest } = other.progress as unknown as ExportProgress
+      const next: GovernanceRequest = { ...other, state: other.state === "completed" ? "completed" : "failed", progress: { ...rest, parts: [] }, revision: other.revision + 1, updatedAt: now() }
+      if (!(await options.requests.update(next))) throw new ConflictError("An export of the subject moved while it was being removed. Fix: run the erasure again.")
+    }
   }
 
   async function step(tenantId: string, requestId: string): Promise<GovernanceRequest> {
@@ -100,6 +124,7 @@ export function createSubjectErasure(options: SubjectErasureOptions): SubjectEra
       const governed = entities[progress.step]
       if (governed === undefined) {
         // The subject's own id, after every row: then the key, so ciphertext anywhere becomes unreadable.
+        await removeExports(request, progress)
         const last = { tenantId, resources: [{ type: request.subjectType, id: request.subjectId }], terms: [request.subjectId] }
         if (!(await scrub(progress, last, (active) => blocking(active, entities, subject) !== undefined))) return save(request, "blocked", { ...progress, detail: "a hold covers the subject" })
         if (options.keys !== undefined) {

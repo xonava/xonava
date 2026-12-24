@@ -73,7 +73,7 @@ A request made through `management.requestExport` or `requestErasure` only recor
 - `createSubjectExport({ entities, persistence, requests, objects }).run(tenantId, requestId, view)` writes NDJSON parts and
   `manifest.json` (counts, SHA-256 per part, exclusions). `view(entity, row)` applies the caller's access rules and masking;
   only a request authorized with `governance.export.full` runs without it. Call `expire` after `expiresAt`.
-- `createSubjectErasure({ entities, persistence, holds, requests, scrubber, keys, invalidate, audit }).run(tenantId, requestId)`
+- `createSubjectErasure({ entities, persistence, holds, requests, scrubber, objects, keys, invalidate, audit }).run(tenantId, requestId)`
   works in batches of 20 and resumes after a crash. The request ends `completed`, `blocked` (a hold) or `failed`; run it
   again after releasing the hold or fixing the cause. Its progress holds counts only.
 

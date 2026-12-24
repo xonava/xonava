@@ -91,8 +91,9 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     provider: harness().provider(sealing) as never, holds: harness().holds, requests: harness().requests, environment: governanceEnvironment(), authorize: () => allow,
   })
   const caller = governanceRequestContext("officer", "t1")
+  const erasureObjects = memoryObjects()
   const erasure = (overrides: Partial<Parameters<typeof createSubjectErasure>[0]> = {}) => createSubjectErasure({
-    entities, persistence, holds: harness().holds, requests: harness().requests, scrubber: harness().scrubber(keyring), keys: subjectKeys(), audit: async () => {}, ...overrides,
+    entities, persistence, holds: harness().holds, requests: harness().requests, scrubber: harness().scrubber(keyring), objects: erasureObjects, keys: subjectKeys(), audit: async () => {}, ...overrides,
   })
 
   async function assertErased(): Promise<void> {
@@ -125,6 +126,17 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     expect(await exporter.expire("t1", request.id, harness().holds)).toBe(0)
     await expect(management(false).requestErasure(caller, { subjectType: "customer", subjectId: "c1", reason: "r" })).rejects.toThrow(/not allowed/i)
     await expect(management().getRequest(governanceRequestContext("x", "t2"), request.id)).rejects.toThrow(/not found/i)
+  })
+
+  it("removes the subject's export objects before completing", async () => {
+    await seed()
+    const exporter = createSubjectExport({ entities, persistence: keyed, requests: harness().requests, objects: erasureObjects })
+    const exported = await management().requestExport(caller, { subjectType: "customer", subjectId: "c1", reason: "asked", full: true })
+    await exporter.run("t1", exported.id)
+    expect(erasureObjects.keys().length).toBeGreaterThan(1)
+    const request = await management().requestErasure(caller, { subjectType: "customer", subjectId: "c1", reason: "asked" })
+    expect(await erasure().run("t1", request.id)).toMatchObject({ state: "completed", progress: { frameworkScrubbed: true } })
+    expect(erasureObjects.keys()).toEqual([])
   })
 
   it("is blocked by a hold, deletes nothing held, and completes after release leaving no marker anywhere", async () => {

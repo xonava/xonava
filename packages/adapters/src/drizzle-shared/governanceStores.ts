@@ -1,16 +1,16 @@
 import { governanceRequestFromRow, governanceRequestRow } from "@xonava/core/governance"
-import { and, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { AUDIT_ERASED_TEXT, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
 import type { FrameworkDataScrubber, FrameworkScrubRequest, GovernanceRequest, GovernanceRequestStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, PersistenceError } from "@xonava/core/domain"
 
 type Row = Record<string, unknown>
 type Table = Record<string, AnyColumn>
 
 /** The statements of a drizzle database these stores use. */
 interface Session {
-  select(): { from(table: unknown): { where(condition: unknown): { limit(count: number): PromiseLike<Row[]> } } }
+  select(): { from(table: unknown): { where(condition: unknown): { limit(count: number): PromiseLike<Row[]>; orderBy(...columns: unknown[]): { limit(count: number): PromiseLike<Row[]> } } } }
   insert(table: unknown): { values(row: Row): PromiseLike<unknown> }
   update(table: unknown): { set(values: Row): { where(condition: unknown): PromiseLike<unknown> } }
   delete(table: unknown): { where(condition: unknown): PromiseLike<unknown> }
@@ -22,6 +22,8 @@ export interface GovernanceDialect {
   asText(column: AnyColumn): SQL
 }
 
+const MAX_SUBJECT_REQUESTS = 1_000
+
 export function drizzleGovernanceRequestStore(db: unknown, table: unknown, dialect: GovernanceDialect): GovernanceRequestStore {
   const session = db as Session
   const t = table as Table
@@ -31,6 +33,11 @@ export function drizzleGovernanceRequestStore(db: unknown, table: unknown, diale
       const row = (await session.select().from(table).where(and(eq(t.tenantId!, tenantId), eq(t.id!, id))).limit(1))[0]
       if (row === undefined) return undefined
       return governanceRequestFromRow(row)
+    },
+    async ofSubject(tenantId: string, subjectType: string, subjectId: string) {
+      const rows = await session.select().from(table).where(and(eq(t.tenantId!, tenantId), eq(t.subjectType!, subjectType), eq(t.subjectId!, subjectId))).orderBy(asc(t.id!)).limit(MAX_SUBJECT_REQUESTS + 1)
+      if (rows.length > MAX_SUBJECT_REQUESTS) throw new PersistenceError("A subject has more governance requests than can be handled at once")
+      return rows.map(governanceRequestFromRow)
     },
     async update(next: GovernanceRequest) {
       const { id, tenantId, state, revision, progress, updatedAt } = governanceRequestRow(next)

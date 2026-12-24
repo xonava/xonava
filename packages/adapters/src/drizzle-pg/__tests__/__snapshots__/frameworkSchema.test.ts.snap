@@ -118,6 +118,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column created_at timestamp with time zone [PgTimestamp] not null",
     "column updated_at timestamp with time zone [PgTimestamp] not null",
     "column expires_at timestamp with time zone [PgTimestamp]",
+    "index governance_requests_subject_idx (tenant_id, subject_type, subject_id)",
   ],
   "governanceSubjectKeys": [
     "table governance_subject_keys",

@@ -602,6 +602,9 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   step. Deletes are guarded in the statement on all three databases.
 - `withSubjectKeys` offers only `findById`, `findMany`, `insert` and `update` for an entity with `destroy-key` fields.
 - Legal holds are not checked for objects in the object store other than export files.
+- **The record of an erasure keeps the subject id.** `governance_requests` and the destroyed row of `governance_subject_keys`
+  name the subject (type and id): they are how the erasure is proven and how a second key is refused. Do not use an id that is
+  itself personal data (an email address, a national number) as a subject id.
 
 ## Secrets providers (0.10)
 

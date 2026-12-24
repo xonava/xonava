@@ -61,3 +61,12 @@ the one row of `governance_gate`, and every guarded delete locks that row when `
 `read committed`, so such a transaction fails with a serialization error (retryable) and deletes nothing. It fails that way
 even for rows the hold does not cover. `READ COMMITTED` evaluates no lock. The database role that deletes needs `UPDATE` on
 `governance_gate` to lock it.
+
+## Erasure, exports and the framework tables
+
+`scrubber` is required: `null` states that the framework's own tables are left as they are, and the report then says
+`frameworkScrubbed: false`. Before completing, an erasure removes the export objects of every export request of the subject
+(recorded parts, the next part and the manifest) and needs `objects` when there is one. A finished export keeps its request
+without files; an unfinished one becomes `failed`. An export step refuses once any erasure request for the subject exists, and
+removes what it wrote if one appeared while it was writing. A process that dies between writing that object and removing it
+can leave it behind.

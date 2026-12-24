@@ -48,8 +48,8 @@ function view(request: GovernanceRequest): Record<string, unknown> {
     const { manifestKey, parts } = progress as unknown as ExportProgress
     return { ...rest, files: { ...(manifestKey === undefined ? {} : { manifestKey }), parts: parts.map(({ key, rows, sha256 }) => ({ key, rows, sha256 })) } }
   }
-  const { entities, framework, keyDestroyed, detail } = progress as unknown as ErasureProgress
-  return { ...rest, report: { entities, framework, keyDestroyed, ...(detail === undefined ? {} : { detail }) } }
+  const { entities, framework, keyDestroyed, frameworkScrubbed, exportObjectsDeleted, detail } = progress as unknown as ErasureProgress
+  return { ...rest, report: { entities, framework, keyDestroyed, frameworkScrubbed, exportObjectsDeleted, ...(detail === undefined ? {} : { detail }) } }
 }
 
 /** Ready-made handlers for holds and subject requests. Route them yourself; every answer is `Cache-Control: no-store`. */

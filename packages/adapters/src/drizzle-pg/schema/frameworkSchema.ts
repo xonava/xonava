@@ -473,7 +473,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     createdAt: timestamptz("created_at").notNull(),
     updatedAt: timestamptz("updated_at").notNull(),
     expiresAt: timestamptz("expires_at"),
-  })
+  }, (t) => [index(`${names.governanceRequests}_subject_idx`).on(t.tenantId, t.subjectType, t.subjectId)])
   const governanceSubjectKeys = table(names.governanceSubjectKeys, {
     tenantId: text("tenant_id").notNull(),
     subjectType: text("subject_type").notNull(),

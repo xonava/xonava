@@ -479,7 +479,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     createdAt: integer("created_at_ms", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at_ms", { mode: "timestamp_ms" }).notNull(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
-  })
+  }, (t) => [index(`${names.governanceRequests}_subject_idx`).on(t.tenantId, t.subjectType, t.subjectId)])
   const governanceSubjectKeys = sqliteTable(names.governanceSubjectKeys, {
     tenantId: text("tenant_id").notNull(),
     subjectType: text("subject_type").notNull(),

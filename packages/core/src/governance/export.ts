@@ -36,6 +36,19 @@ export interface SubjectExportOptions {
   readonly now?: () => Date
 }
 
+const prefixOf = (tenantId: string, requestId: string) => `governance-exports/${encodeURIComponent(tenantId)}/${encodeURIComponent(requestId)}`
+const partKey = (prefix: string, index: number) => `${prefix}/${String(index).padStart(5, "0")}.ndjson`
+
+/**
+ * Every object an export request may have written: the recorded parts, the next part (a step that stopped between writing and
+ * recording it) and the manifest.
+ */
+export function exportObjectKeys(request: GovernanceRequest): readonly string[] {
+  const { parts } = request.progress as unknown as ExportProgress
+  const prefix = prefixOf(request.tenantId, request.id)
+  return [...new Set([...parts.map((part) => part.key), partKey(prefix, parts.length), `${prefix}/manifest.json`])]
+}
+
 export interface SubjectExport {
   /** One bounded step; `view` is required unless the request was authorized as a full export. */
   step(tenantId: string, requestId: string, view?: ExportView): Promise<GovernanceRequest>
@@ -68,7 +81,14 @@ export function createSubjectExport(options: SubjectExportOptions): SubjectExpor
     const progress = structuredClone(request.progress) as unknown as ExportProgress
     if (!progress.full && view === undefined) throw new ForbiddenError("An export that was not authorized as full needs the caller's view")
     const entities = all.filter((entity) => entity.governance.subject?.type === request.subjectType)
-    const prefix = `governance-exports/${encodeURIComponent(tenantId)}/${encodeURIComponent(requestId)}`
+    const prefix = prefixOf(tenantId, requestId)
+    const erasing = async () => (await options.requests.ofSubject(tenantId, request.subjectType, request.subjectId)).some((other) => other.kind === "erasure")
+    const refuse = async () => {
+      const failed: GovernanceRequest = { ...request, state: "failed", progress: { ...request.progress, detail: "subject erasure requested" }, revision: request.revision + 1, updatedAt: now() }
+      return (await options.requests.update(failed)) ? failed : get(tenantId, requestId)
+    }
+    if (await erasing()) return refuse()
+    let written: string | undefined
     const governed = entities[progress.step]
     let state: GovernanceRequest["state"] = "running"
     if (governed === undefined) {
@@ -78,7 +98,8 @@ export function createSubjectExport(options: SubjectExportOptions): SubjectExpor
         parts: progress.parts, exclusions: options.exclusions ?? [],
       }
       progress.manifestKey = `${prefix}/manifest.json`
-      await write(progress.manifestKey, JSON.stringify(manifest), "application/json")
+      written = progress.manifestKey
+      await write(written, JSON.stringify(manifest), "application/json")
       state = "completed"
     } else {
       const rows = await rowsAfter(options.persistence(tenantId), governed, Predicate.eq(governed.governance.subject!.field, request.subjectId), progress.after, EXPORT_PAGE)
@@ -89,7 +110,8 @@ export function createSubjectExport(options: SubjectExportOptions): SubjectExpor
       }
       if (lines.length > 0) {
         // Named by position, so a repeated step overwrites its own part.
-        const key = `${prefix}/${String(progress.parts.length).padStart(5, "0")}.ndjson`
+        const key = partKey(prefix, progress.parts.length)
+        written = key
         const sha256 = await write(key, `${lines.join("\n")}\n`, "application/x-ndjson")
         progress.parts.push({ key, entity: governed.key, rows: lines.length, sha256 })
       }
@@ -99,6 +121,11 @@ export function createSubjectExport(options: SubjectExportOptions): SubjectExpor
       } else {
         progress.after = rowId(governed, rows[rows.length - 1]!)
       }
+    }
+    // An erasure requested while this step was writing: what it wrote is removed here, the rest by the erasure.
+    if (written !== undefined && (await erasing())) {
+      await options.objects.delete({ key: written })
+      return refuse()
     }
     const next: GovernanceRequest = { ...request, state, progress: progress as unknown as Record<string, unknown>, revision: request.revision + 1, updatedAt: now() }
     return (await options.requests.update(next)) ? next : get(tenantId, requestId)

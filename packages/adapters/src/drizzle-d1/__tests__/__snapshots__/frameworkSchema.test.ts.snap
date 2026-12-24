@@ -114,6 +114,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column created_at_ms integer [SQLiteTimestamp] not null",
     "column updated_at_ms integer [SQLiteTimestamp] not null",
     "column expires_at integer [SQLiteTimestamp]",
+    "index framework_governance_requests_subject_idx (tenant_id, subject_type, subject_id)",
   ],
   "governanceSubjectKeys": [
     "table framework_governance_subject_keys",

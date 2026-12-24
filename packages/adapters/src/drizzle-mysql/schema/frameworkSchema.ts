@@ -466,7 +466,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     createdAt: ms("created_at").notNull(),
     updatedAt: ms("updated_at").notNull(),
     expiresAt: ms("expires_at"),
-  }, (t) => [primaryKey({ columns: [t.id] })])
+  }, (t) => [primaryKey({ columns: [t.id] }), index("governance_requests_subject_idx").on(t.tenantId, t.subjectType, t.subjectId)])
   const governanceSubjectKeys = table(names.governanceSubjectKeys, {
     tenantId: id("tenant_id", 255).notNull(),
     subjectType: id("subject_type", 191).notNull(),
