@@ -94,6 +94,18 @@ describe("outbox seal", () => {
     await expect(activateOutboxSealing(store, keyring)).rejects.toThrow(/already activated/)
   })
 
+  it("can be run again after a crash before the record was written", async () => {
+    let marker: AuditPruneMarker | undefined
+    let crash = true
+    let left = 1
+    const store: OutboxActivationStore = { activation: async () => marker, writeActivation: async (next) => { if (crash) throw new Error("crash"); marker = next }, adoptRows: async () => { const adopted = left; left = 0; return adopted } }
+    await expect(activateOutboxSealing(store, keyring)).rejects.toThrow("crash")
+    expect(marker).toBeUndefined()
+    crash = false
+    expect(await activateOutboxSealing(store, keyring)).toMatchObject({ rows: 0 })
+    expect(marker).toBeDefined()
+  })
+
   function deliveryStore(envelope: EventEnvelope) {
     let current: OutboxDeliveryRecord = { envelope, scopeId, idempotencyKey: "key-1", state: "pending", attempt: 0, claim: null }
     const now = () => new Date("2026-09-10T00:00:00.000Z")
