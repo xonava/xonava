@@ -34,4 +34,27 @@ describe("job dispatcher spans", () => {
     const traced = await runOnce({ config: { tracing: throwing } })
     expect(traced.result).toEqual(plain.result)
   })
+
+  it("continues the trace stored on the job and hands the handler the run span's context", async () => {
+    const tracing = createRecordingTracing()
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    let seen: unknown
+    await runOnce({ job: { traceContext: { traceparent } }, definition: { execute: async (execution) => { seen = execution.traceContext; return { success: true } } }, config: { tracing } })
+    const span = tracing.byName(SPAN_NAMES.jobRun)[0]!
+    expect(span).toMatchObject({ kind: "consumer", traceId: "0af7651916cd43dd8448eb211c80319c", parentSpanId: "b7ad6b7169203331" })
+    expect(seen).toEqual({ traceparent: `00-${span.traceId}-${span.spanId}-01` })
+  })
+
+  it.each(["junk", { traceparent: "00-junk" }, { traceparent: `00-${"0".repeat(32)}-b7ad6b7169203331-01` }, 7])("starts a new trace for the stored context %j", async (traceContext) => {
+    const tracing = createRecordingTracing()
+    const run = await runOnce({ job: { traceContext: traceContext as never }, config: { tracing } })
+    expect(run.result).toMatchObject({ succeeded: 1 })
+    expect(tracing.byName(SPAN_NAMES.jobRun)[0]!.parentSpanId).toBeUndefined()
+  })
+
+  it("gives the handler no context without a tracing port", async () => {
+    let seen: unknown = "unset"
+    await runOnce({ job: { traceContext: { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" } }, definition: { execute: async (execution) => { seen = "traceContext" in execution; return { success: true } } } })
+    expect(seen).toBe(false)
+  })
 })

@@ -152,7 +152,8 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 
 ### Tracing
 
-- **Context stops at the outbox.** The W3C context travels with outbox records and envelopes (`traceContext`). Jobs, workflows, schedules and HTTP requests do not carry one in 0.6: a job or workflow span starts a new trace (or continues the active OpenTelemetry context) rather than the enqueuing operation's.
+- **A schedule's trace starts at its occurrence.** The job continues `xonava.schedule.run`, which is not linked to the request that created the schedule. Rows written before 0.12, and a custom store that drops `traceContext`, start new traces.
+- **Some handlers trace the request only.** Webhook, governance, machine identity and bulk handlers run operations through services with their own environment; those operations are not children of the request span.
 - **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
 - **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
 - **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.

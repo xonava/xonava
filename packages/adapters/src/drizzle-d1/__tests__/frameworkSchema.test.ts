@@ -93,7 +93,7 @@ describe("assertD1FrameworkSchemaVersion", () => {
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_assertion_retention, 0013_workflow_children, 0014_indexes_and_retention, 0015_dispatch_indexes, 0016_audit_chain, 0017_tenant_fairness, 0018_audit_reason, 0019_approvals, 0020_machine_identity, 0021_webhooks, 0022_data_governance (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_assertion_retention, 0013_workflow_children, 0014_indexes_and_retention, 0015_dispatch_indexes, 0016_audit_chain, 0017_tenant_fairness, 0018_audit_reason, 0019_approvals, 0020_machine_identity, 0021_webhooks, 0022_data_governance, 0023_trace_context (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
     await rejection(assertD1FrameworkSchemaVersion(scripted(true, all, () => ({}))), `D1 framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
   })
 
