@@ -3,6 +3,7 @@ import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain"
+import { waitForBestEffort } from "../resilience/bestEffort"
 import { exceedsEntryBytes } from "./entrySize"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 
@@ -409,7 +410,8 @@ export class CacheService {
    * A stored value or key nonce that cannot be read, and a value that cannot be stored, are reported and never fail the
    * call, also in a correctness-critical cache: the resolver has the answer. While the nonce cannot be read nothing is
    * stored, because a delete on another instance could not be told from it. A tag generation that cannot be read still
-   * fails a correctness-critical call, because it decides which value is valid.
+   * fails a correctness-critical call, because it decides which value is valid. A backend that does not answer counts as one
+   * that fails after `BEST_EFFORT_WAIT_MS`.
    */
   async getOrSet<T>(
     key: string,
@@ -458,8 +460,7 @@ export class CacheService {
     const stale = () => fence.invalidated || this.localClearEpoch !== clearEpoch
     // Defer resolver invocation until after `work` is installed below. This
     // makes the bound and same-key coalescing hold even for re-entrant resolvers.
-    const work = Promise.resolve().then(async () => {
-      const value = await resolver()
+    const keep = async (value: T): Promise<T> => {
       // `undefined` is how a miss reads back, so storing it would create an entry that can never be served (has() true,
       // every lookup re-running the resolver). It is returned to the caller and not cached.
       if (value === undefined) return value
@@ -515,6 +516,20 @@ export class CacheService {
       }
 
       return value
+    }
+    const work = Promise.resolve().then(async () => {
+      const value = await resolver()
+      let settled = false
+      try {
+        return await waitForBestEffort(keep(value).finally(() => { settled = true }))
+      } catch (error) {
+        if (settled) throw error
+        // The backend does not answer, and the caller has waited enough. The fence makes a write that still lands
+        // remove itself, because a later delete could no longer reach it.
+        fence.invalidated = true
+        this.reportError("set", key, error, telemetry)
+        return value
+      }
     })
 
     const lookup: InFlightLookup = { work, fence, inFlightKey }
@@ -553,7 +568,7 @@ export class CacheService {
   /** Reports a failure and leaves what follows from it to the caller. */
   private async read<T>(key: string, telemetry = this.telemetry): Promise<BackendRead<T>> {
     try {
-      return { readable: true, value: await this.adapter.get<T>(key) }
+      return { readable: true, value: await waitForBestEffort(this.adapter.get<T>(key)) }
     } catch (error) {
       this.reportError("get", key, error, telemetry)
       return { readable: false, error }
@@ -728,7 +743,7 @@ export class CacheService {
     }
     const epochAtStart = this.localFallbackEpoch
     try {
-      const generations = await this.readGenerations(tags)
+      const generations = await waitForBestEffort(this.readGenerations(tags))
       if (generations.length !== tags.length) throw new CacheAdapterError("getTagGenerations")
       for (const generation of generations) {
         if (generation !== undefined && (typeof generation !== "string" || utf8Bytes(generation) > MAX_CACHE_TAG_BYTES)) {
