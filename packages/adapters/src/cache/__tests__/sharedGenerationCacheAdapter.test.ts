@@ -34,7 +34,7 @@ describe("SharedGenerationCacheAdapter", () => {
     await expect(adapter.has("key")).resolves.toBe(false)
     await adapter.clear()
 
-    expect(adapter.capabilities).toEqual({ tagGenerationConsistency: "linearizable", coherenceScope: "shared" })
+    expect(adapter.capabilities).toEqual({ tagGenerationConsistency: "linearizable", coherenceScope: "shared", generationsDecideValidity: true })
     await expect(adapter.getTagGeneration("rows")).resolves.toBe("0")
     await expect(adapter.advanceTagGeneration("rows")).resolves.toBe("1")
     expect(store.getTagGeneration).toHaveBeenCalledWith("rows")

@@ -1,8 +1,11 @@
+import { createDrizzleOutboxSealing, outboxRowSeal, type DrizzleOutboxSealing } from "../drizzle-shared/outboxSeal"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql, type AnyColumn } from "drizzle-orm"
 import { pgHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import type { AuditKeyring } from "@xonava/core/events"
+import { lockedChainStep } from "../drizzle-shared/auditInline"
+import { pgAuditInlineDialect } from "./pgAuditInline"
 import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
 import type { DrizzleAuditChainDialect } from "../drizzle-shared/auditChainStore"
 import { getAffectedRows } from "./pgUtils"
@@ -24,10 +27,18 @@ export function pgAuditChainDialect(db: { transaction: (fn: (tx: never) => Promi
 }
 
 /**
+ * Pass `heads` (the `auditChainHeads` table) wherever any writer links in its transaction, so the two take turns.
+ *
  * The tamper-evident audit chain of a PostgreSQL audit table (docs/spec/audit-chain.md). `db` must be a Drizzle database (not a transaction),
  * `table` the framework `auditRecords` table and `markers` the `auditChainMarkers` table.
  */
-export function createDrizzlePgAuditChain(args: { readonly db: unknown; readonly table: AnyPgTable; readonly markers: AnyPgTable; readonly keyring: AuditKeyring }): DrizzleAuditChain {
-  return createDrizzleAuditChain({ dialect: pgAuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring })
+export function createDrizzlePgAuditChain(args: { readonly db: unknown; readonly table: AnyPgTable; readonly markers: AnyPgTable; readonly keyring: AuditKeyring; readonly heads?: AnyPgTable }): DrizzleAuditChain {
+  return createDrizzleAuditChain({ dialect: pgAuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring, ...(args.heads ? { exclusive: lockedChainStep(args.db, pgAuditInlineDialect, args.table, args.markers, args.heads) } : {}) })
 }
 export type { DrizzleAuditChain }
+
+/** The sealed outbox of a Pg outbox table (docs/spec/audit-chain.md, "Outbox rows"). The activation record lives in `markers`. */
+export function createDrizzlePgOutboxSealing(args: { readonly db: unknown; readonly table: AnyPgTable; readonly markers: AnyPgTable; readonly keyring: AuditKeyring; readonly required?: boolean }): DrizzleOutboxSealing {
+  return createDrizzleOutboxSealing({ ...args, dialect: pgAuditChainDialect(args.db as never) })
+}
+export { outboxRowSeal, type DrizzleOutboxSealing }

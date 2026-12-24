@@ -201,7 +201,7 @@ const APPLY_ENVIRONMENT = {
   persistence: "applier", runtimeCapabilities: "applier", services: "applier", signal: "applier", deadline: "applier",
   executionBudget: "applier", nestingDepth: "applier", auditSink: "applier", auditSinkFactory: "applier", outboxSinkFactory: "applier",
   auditSanitizer: "applier", maskingKey: "applier", requireMutationPlan: "applier", strictEffectTyping: "applier",
-  onCommittedEffectFailure: "applier", traceSpan: "applier", runWithin: "applier",
+  onCommittedEffectFailure: "applier", traceSpan: "applier", traceParent: "applier", runWithin: "applier",
   request: "proposer", enforceAbac: "proposer", authorizationFactRevalidator: "proposer",
   applyGrant: "service",
 } as const satisfies Record<keyof OperationEnvironment, "applier" | "proposer" | "service">

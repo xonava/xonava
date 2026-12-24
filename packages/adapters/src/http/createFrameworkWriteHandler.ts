@@ -1,3 +1,5 @@
+import type { SpanHandle } from "@xonava/core/telemetry"
+import { observeHttpRequest, operationTracing } from "./httpTelemetry"
 import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
 import { createOperationContext, guardIo, IO_PORT_SPECS } from "@xonava/core/operation"
 import { CanonicalJsonError } from "@xonava/core/serialization"
@@ -288,7 +290,8 @@ export function createFrameworkWriteHandler<
       `Idempotent write handler "${args.moduleKey}" requires a resource identity and recoverCommittedResponse`,
     )
   }
-  return async (request: Request, context?: { params?: Promise<unknown> }) => {
+  const spanRouteKey = args.requestNormalization.routeBindings[routeKey]!.routeKey
+  const handle = async (request: Request, context: { params?: Promise<unknown> } | undefined, traceParent: SpanHandle | undefined): Promise<Response> => {
     let requestMetadata = resolveRequestMetadata(request)
     const responseWithMetadata = (response: Response, metadata: ReturnType<typeof resolveRequestMetadata>): Response => {
       response.headers.set("x-request-id", metadata.requestId)
@@ -674,6 +677,7 @@ export function createFrameworkWriteHandler<
            ...(auditSinkFactory ? { auditSinkFactory } : {}),
            ...(outboxSinkFactory ? { outboxSinkFactory } : {}),
           ...(deps.telemetry ? { telemetry: deps.telemetry } : {}),
+          ...operationTracing(deps, traceParent),
          auditSanitizer: auditSanitizer,
          ...(enforceAbac ? { enforceAbac } : {}),
       })
@@ -744,4 +748,5 @@ export function createFrameworkWriteHandler<
        return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
+  return (request: Request, context?: { params?: Promise<unknown> }) => observeHttpRequest(args.adapterDeps, request, spanRouteKey, (traceParent) => handle(request, context, traceParent))
 }

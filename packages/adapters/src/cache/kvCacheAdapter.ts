@@ -44,6 +44,11 @@ interface Envelope {
   [ENVELOPE_MARKER]: 1
   v: unknown
   e?: number
+  /**
+   * Version of this write, so a tag list can tell whether the value was rewritten since it was tagged. It lives in the
+   * value (0.11 kept it under a second `__revision__:` key). Absent in entries written by 0.11.
+   */
+  r?: string
 }
 
 function isEnvelope(value: unknown): value is Envelope {
@@ -58,6 +63,7 @@ function generationKey(tag: string): string {
   return `${GENERATION_NS_PREFIX}${tag}`
 }
 
+/** The key 0.11 wrote next to every value. Nothing writes it now; it is only removed, and still reserved. */
 function revisionKey(raw: string): string {
   return cacheKey(`${REVISION_PREFIX}${raw}`)
 }
@@ -80,7 +86,13 @@ function logicalKey(key: string): string {
 
 type TagMember = {
   key: string
+  /**
+   * Always empty when written now: 0.11 deletes such a member unconditionally, which is what keeps it able to
+   * invalidate an entry that has no `__revision__:` key. A non-empty one was written by 0.11.
+   */
   revision: string
+  /** The {@link Envelope.r} the value had when it was tagged. */
+  r?: string
 }
 
 export class KvCacheAdapter implements CacheAdapter {
@@ -106,11 +118,9 @@ export class KvCacheAdapter implements CacheAdapter {
     const stored = await this.kv.get<unknown>(cacheKey(key), { type: "json" })
     if (stored === null) return undefined
     if (!isEnvelope(stored)) return { value: stored } // a plain JSON value not written by this adapter
-    if (stored.e !== undefined && stored.e <= Date.now()) {
-      // Best effort: KV's own TTL removes the entry eventually anyway.
-      await this.kv.delete(cacheKey(key)).catch(() => undefined)
-      return undefined
-    }
+    // No delete here: every entry with a logical expiry also has KV's expirationTtl, and this read may be an edge's
+    // stale copy of a key that already holds a newer value.
+    if (stored.e !== undefined && stored.e <= Date.now()) return undefined
     return { value: decodeCacheValue(stored.v) }
   }
 
@@ -128,14 +138,13 @@ export class KvCacheAdapter implements CacheAdapter {
     // Validation errors are caller configuration faults, not adapter failures.
     assertCallerKey(key)
     assertCacheTtl(ttlMs)
-    const envelope: Envelope = { [ENVELOPE_MARKER]: 1, v: encodeCacheValue(data) }
+    const envelope: Envelope = { [ENVELOPE_MARKER]: 1, v: encodeCacheValue(data), r: crypto.randomUUID() }
     if (ttlMs !== undefined) envelope.e = Date.now() + ttlMs
     const options = ttlMs !== undefined
       ? { expirationTtl: Math.max(KV_MIN_EXPIRATION_TTL_SECONDS, Math.ceil(ttlMs / 1000)) }
       : undefined
     try {
       await this.kv.put(cacheKey(key), JSON.stringify(envelope), options)
-      await this.kv.put(revisionKey(key), JSON.stringify(`${Date.now()}:${crypto.randomUUID()}`), options)
     } catch (error) {
       throw this.failure("set", error)
     }
@@ -144,9 +153,12 @@ export class KvCacheAdapter implements CacheAdapter {
   async delete(key: string): Promise<boolean> {
     assertCallerKey(key)
     try {
-      const existed = await this.has(key)
+      const stored = await this.kv.get<unknown>(cacheKey(key), { type: "json" })
+      const existed = stored !== null && !(isEnvelope(stored) && stored.e !== undefined && stored.e <= Date.now())
+      // Unconditional: a read that found nothing may be stale.
       await this.kv.delete(cacheKey(key))
-      await this.kv.delete(revisionKey(key))
+      // A 0.11 entry without a TTL has a revision key without one; with a TTL it expires on its own.
+      if (isEnvelope(stored) && stored.r === undefined && stored.e === undefined) await this.kv.delete(revisionKey(key))
       return existed
     } catch (error) {
       throw this.failure("delete", error)
@@ -187,21 +199,27 @@ export class KvCacheAdapter implements CacheAdapter {
   // Correctness-critical invalidation is generation-fenced
   // (advanceTagGeneration), which the CacheService uses exclusively for
   // correctness-critical mode; the membership list below may be lossy under
-  // concurrent writers and must never be relied on for security. Lists are
-  // deduped per key (latest revision wins) and capped at KV_MAX_TAG_MEMBERS,
-  // dropping the oldest members, so deleteTag on a large tag is best-effort.
+  // concurrent writers and must never be relied on for security. It is kept
+  // for this adapter because its generations are only eventual and their
+  // advance can be refused (KV allows one write per key and second). Lists are
+  // deduped per key and capped at KV_MAX_TAG_MEMBERS, dropping the oldest
+  // members, so deleteTag on a large tag is best-effort.
   async addToTag(tag: string, key: string): Promise<void> {
     assertCallerKey(key)
     try {
       const tagKey = cacheKey(`${TAG_PREFIX}:${tag}`)
-      const existing = await this.kv.get<Array<string | TagMember>>(tagKey, { type: "json" })
-      const revision = await this.kv.get<string>(revisionKey(key), { type: "json" })
+      const [existing, stored] = await Promise.all([
+        this.kv.get<Array<string | TagMember>>(tagKey, { type: "json" }),
+        this.kv.get<unknown>(cacheKey(key), { type: "json" }),
+      ])
       const canonicalKey = cacheKey(key)
       const members = (existing ?? []).map((member) => typeof member === "string" ? { key: cacheKey(member), revision: "" } : member)
-      const current = revision ?? ""
-      if (members.some((member) => member.key === canonicalKey && member.revision === current)) return
-      const next = members.filter((member) => member.key !== canonicalKey)
-      next.push({ key: canonicalKey, revision: current })
+      const version = isEnvelope(stored) ? stored.r : undefined
+      // Skip only when this very write of the value is already listed. A list that merely holds the key may be an
+      // edge's copy from before a deleteTag, and skipping then would leave the new value out of the real list.
+      if (version !== undefined && members.some((member) => member.key === canonicalKey && member.revision === "" && member.r === version)) return
+      const next: TagMember[] = members.filter((member) => member.key !== canonicalKey)
+      next.push(version === undefined ? { key: canonicalKey, revision: "" } : { key: canonicalKey, revision: "", r: version })
       await this.kv.put(tagKey, JSON.stringify(next.slice(-this.maxTagMembers)))
     } catch (error) {
       throw this.failure("addToTag", error)
@@ -218,19 +236,21 @@ export class KvCacheAdapter implements CacheAdapter {
     }
   }
 
+  /** Deletes the listed values, except one that shows it was rewritten since it was tagged. */
   async deleteTag(tag: string): Promise<void> {
     try {
       const tagKey = cacheKey(`${TAG_PREFIX}:${tag}`)
       const members = await this.kv.get<Array<string | TagMember>>(tagKey, { type: "json" })
-      if (members) {
-        for (const member of members) {
-          const tagged = typeof member === "string" ? { key: cacheKey(member), revision: "" } : member
-          const currentRevision = await this.kv.get<string>(revisionKey(logicalKey(tagged.key)), { type: "json" })
-          if (tagged.revision === "" || tagged.revision === currentRevision) {
-            await this.kv.delete(tagged.key)
-            if (tagged.revision !== "") await this.kv.delete(revisionKey(logicalKey(tagged.key)))
-          }
+      if (!members) return
+      for (const member of members) {
+        const tagged = typeof member === "string" ? { key: cacheKey(member), revision: "" } : member
+        if (tagged.r !== undefined) {
+          const stored = await this.kv.get<unknown>(tagged.key, { type: "json" })
+          if (isEnvelope(stored) && stored.r !== undefined && stored.r !== tagged.r) continue
         }
+        await this.kv.delete(tagged.key)
+        // Written by 0.11, whose revision key may have no TTL.
+        if (tagged.revision !== "") await this.kv.delete(revisionKey(logicalKey(tagged.key)))
       }
       await this.kv.delete(tagKey)
     } catch (error) {

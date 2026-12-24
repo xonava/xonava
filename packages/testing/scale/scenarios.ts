@@ -56,14 +56,14 @@ export interface ScaleStores {
   provider(): PersistenceProvider
   /** A provider with the approval entities registered. */
   approvals(): PersistenceProvider
-  jobs: { claimDue(args: unknown): Promise<unknown>; list(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
+  jobs: { queueStats(args: unknown): Promise<unknown>; claimDue(args: unknown): Promise<unknown>; list(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   schedules: { claimDueSchedules(args: unknown): Promise<unknown> }
-  workflows: { list(args: unknown): Promise<unknown>; pruneInstances(request: unknown): Promise<unknown> }
+  workflows: { queueStats(args: unknown): Promise<unknown>; list(args: unknown): Promise<unknown>; pruneInstances(request: unknown): Promise<unknown> }
   outbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   inbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   auditRetention: { prune(request: unknown): Promise<unknown> }
   /** The tamper-evident audit chain: `seal` writes sealed records through the real sink, `link` is the chainer, `prune` the chain-aware retention. */
-  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
+  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown>; inline(count: number): Promise<void> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
   webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
@@ -112,9 +112,12 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "prefix search on the list", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${search("nm0004200")}&pageSize=25`) },
     { name: "full-text search", touches: /scale_docs/i, rowsReadBudget: 2000, run: () => stores.fullText.search({ scope: { kind: "tenant", tenantId: "t1" }, text: "word0042", fields: ["title", "body"], limit: 20, consistency: "strong" }) },
     { name: "job claim", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.claimDue({ limit: 10, workerId: "scale-worker", leaseDurationMs: 60_000, requester: { scope: "system" }, now: now() }) },
+    // collectQueueMetrics, at its default limit: each status is one range of an index, stopping at the limit.
+    { name: "job queue statistics", touches: /\bjobs\b/i, rowsReadBudget: 3000, run: () => stores.jobs.queueStats({ requester: { scope: "system" }, limit: 1000, now: now() }) },
+    { name: "workflow queue statistics", touches: /workflows/i, rowsReadBudget: 4000, run: () => stores.workflows.queueStats({ limit: 1000 }) },
     { name: "job admin list by status", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.list({ requester: tenant, status: "failed", limit: 50 }) },
     { name: "job admin list, newest first", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.list({ requester: tenant, limit: 50 }) },
-    { name: "job retention prune", touches: /\bjobs\b/i, rowsReadBudget: 4000, run: () => stores.jobs.prune({ completedTtlMs: 30 * DAY, limit: 50 }) },
+    { name: "job retention prune", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.prune({ completedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "schedule claim", touches: /\bschedules\b/i, rowsReadBudget: 600, run: () => stores.schedules.claimDueSchedules({ workerId: "scale-worker", limit: 10, leaseDurationMs: 60_000, now: now() }) },
     { name: "workflow admin list by status", touches: /workflows/i, rowsReadBudget: 600, run: () => stores.workflows.list({ status: "failed", limit: 50 }) },
     { name: "workflow instance prune", touches: /workflows/i, rowsReadBudget: 4000, run: () => stores.workflows.pruneInstances({ olderThanMs: 30 * DAY, limit: 50 }) },
@@ -132,6 +135,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "approval retention prune", touches: /approval_/i, rowsReadBudget: 4000, run: () => approvalRetentionPrune(stores.approvals(), { olderThanMs: 30 * DAY }).run(50) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
+    { name: "audit link in the transaction: the head lock or read, the pending rows and the link updates", touches: /audit/i, rowsReadBudget: 600, run: () => stores.auditChain.inline(5) },
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]

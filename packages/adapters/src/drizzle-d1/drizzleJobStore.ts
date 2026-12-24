@@ -1,3 +1,5 @@
+import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
+import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
@@ -124,6 +126,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
     metadata: row.metadata ? parseMetadata(row.metadata) : null,
     partitionKey: (row.partitionKey as string | null) ?? null,
     authority: readStoredAuthority(row.authority),
+    ...(row.traceContext == null ? {} : { traceContext: decodeStoredTraceContext(row.traceContext) }),
     createdAt: new Date(row.createdAt as number),
     startedAt: row.startedAt ? new Date(row.startedAt as number) : null,
     completedAt: row.completedAt ? new Date(row.completedAt as number) : null,
@@ -216,6 +219,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     return { authority: authorityJson }
   }
 
+  /** The trace column value for an insert. Tracing is observational: a column map without the column stores none. */
+  private traceValue(traceJson: string | null): { traceContext?: string } {
+    return traceJson === null || !this.jobs.traceContext ? {} : { traceContext: traceJson }
+  }
+
   private tenantFilter(tenantId: string | null) {
      return tenantId === null ? isNull(this.jobs.tenantId!) : eq(this.jobs.tenantId!, tenantId)
   }
@@ -239,6 +247,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const runAt = job.runAt ?? new Date()
     assertDurableJob(job, runAt)
     const authorityValue = this.authorityValue(encodeEnqueueAuthority(args.authority, job))
+    const traceValue = this.traceValue(encodeStoredTraceContext(job.traceContext, args.authority))
     assertRequesterCanEnqueueScope(args.requester, scope, tenantId)
     assertJobScopeCanEnqueue(scope, tenantId)
     const now = new Date()
@@ -248,7 +257,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     if (job.idempotencyKey) {
       const id = uuidv7()
       const insertion = this.db.insert(this.jobsTable).values({
-        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue,
+        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue, ...traceValue,
         payload: JSON.stringify(job.payload), status: "pending", priority: job.priority ?? 0,
         attempts: 0, maxAttempts: encodeStoredJobMaxAttempts(job.maxAttempts), runAt, nextAttemptAt: runAt,
         idempotencyKey: job.idempotencyKey, idempotencyScope, ...(this.jobs.fingerprint ? { fingerprint } : {}), correlationId: job.correlationId ?? null,
@@ -281,7 +290,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const id = uuidv7()
     try {
     await this.db.insert(this.jobsTable).values({
-      id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue,
+      id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue, ...traceValue,
       payload: JSON.stringify(job.payload), status: "pending", priority: job.priority ?? 0,
       attempts: 0, maxAttempts: encodeStoredJobMaxAttempts(job.maxAttempts), runAt, nextAttemptAt: runAt,
       idempotencyKey: job.idempotencyKey ?? null, idempotencyScope, ...(this.jobs.fingerprint ? { fingerprint } : {}), correlationId: job.correlationId ?? null,
@@ -545,7 +554,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const id = this.jobs.id!
     const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < ${d1ColumnCutoff(this.jobs.completedAt!, completedTtlMs, "D1 job retention requires an integer or timestamp completedAt column")}`)
     const unheld = tenantNotHeld(D1_HOLD_TABLES, (this.jobs as Record<string, AnyColumn | undefined>).tenantId)
-    const selected = (await this.db.select({ id }).from(this.jobsTable).where(and(expired, unheld)).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
+    // In the order of the `(status, completed_at)` index, so the read stops after `limit` rows however large the backlog is
+    // (an order by id reads and sorts all of it, and D1 bills by rows read).
+    const selected = (await this.db.select({ id }).from(this.jobsTable).where(and(expired, unheld)).orderBy(sql`${this.jobs.status!}, ${this.jobs.completedAt!}, ${id}`).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
     // The orphan sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash leaves orphans).
     if (selected.length === 0) return { deleted: 0 }
     // D1 binds at most 100 values in one statement, so the ids are deleted in groups that leave room for the window's own values.
@@ -663,6 +674,18 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       .set({ status: "pending", attempts: 0, nextAttemptAt: new Date(), startedAt: null, completedAt: null, resultPayload: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
       .where(and(eq(this.jobs.id!, args.jobId), inArray(this.jobs.status!, [...REQUEUEABLE_JOB_STATUSES]), ...this.requesterFilters(args.requester)))
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "INVALID_STATE" }
+  }
+
+  async queueStats(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants"; limit: number; now?: Date }): Promise<QueueStats> {
+    assertQueueStatsLimit(args.limit)
+    const reach = args.reach === undefined ? undefined : validateJobClaimFairness({ reach: args.reach }, args.requester).reach
+    const j = this.jobs
+    const due = sql`COALESCE(${j.nextAttemptAt ?? j.runAt!}, ${j.runAt!})`
+    const now = sql.param(args.now ?? new Date(), j.runAt!)
+    // The literal status list is the predicate of jobs_waiting_idx: one range of that index, in due order.
+    const rows = await this.db.select({ due: due.mapWith(j.runAt!) }).from(this.jobsTable).where(and(sql`${j.status!} IN ('pending', 'retrying')`, sql`${due} <= ${now}`, this.claimScope(args.requester, reach))).orderBy(sql`${due}`).limit(args.limit).offset(0)
+    const times = (rows as { due: Date }[]).map((row) => row.due)
+    return summarizeQueue(times, args.limit)
   }
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants" }): Promise<number> {

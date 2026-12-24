@@ -1,3 +1,5 @@
+import type { SpanHandle } from "@xonava/core/telemetry"
+import { jobTracing, observeHttpRequest } from "../http/httpTelemetry"
 import { uuidv7 } from "uuidv7"
 import { z } from "zod"
 import {
@@ -46,6 +48,9 @@ export interface BulkHandlerDeps {
 
 type Operation = "import" | "export"
 
+/** The session of one request and its span, for the job a start enqueues. */
+type RequestSession = BulkSession & { readonly span?: SpanHandle }
+
 const uploadRef = z.object({ uploadId: z.string().uuid() }).strict()
 const jobRef = z.object({ jobId: z.string().uuid() }).strict()
 const exportRequest = z.object({
@@ -89,7 +94,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   const moduleKey = definition.moduleKey
 
   /** Session, CSRF and the module action, as for every other request of the entity. */
-  const handle = (operation: Operation, writes: boolean, work: (request: Request, session: BulkSession) => Promise<Response>) => async (request: Request): Promise<Response> => {
+  const handle = (operation: Operation, writes: boolean, work: (request: Request, session: RequestSession) => Promise<Response>) => (request: Request): Promise<Response> => observeHttpRequest(runtime.adapterDeps, request, `${moduleKey}.bulk.${operation}`, async (span) => {
     const metadata = resolveRequestMetadata(request, runtime.adapterDeps.resolveClientIp, runtime.adapterDeps.resolveHttpMetadata?.(request))
     try {
       const trusted: { session?: BulkSession["trusted"] } = {}
@@ -112,14 +117,15 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       if (context.identity.actor.kind === "anonymous" || !trusted.session) throw new UnauthorizedError()
       if (context.scope.kind === "application") throw new ConfigurationError("Bulk operations need a tenant, platform or system scope")
       await ports.assertModuleAction(context, operation)
-      const response = await work(request, { context, trusted: trusted.session })
+      const response = await work(request, { context, trusted: trusted.session, ...(span === undefined ? {} : { span }) })
       response.headers.set("x-request-id", metadata.requestId)
+      response.headers.set("x-correlation-id", metadata.correlationId)
       response.headers.set("cache-control", "no-store")
       return response
     } catch (error) {
       return frameworkErrorResponse(error, request, metadata)
     }
-  }
+  })
 
   const audit = async (context: RequestContext, action: string, resourceId: string): Promise<void> => {
     if (!runtime.auditSinkFactory) return
@@ -185,7 +191,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     })
   }
 
-  const enqueue = async (session: BulkSession, request: Request, operation: Operation, payload: (key: string) => object, prefixOfFiles: (content: Record<string, unknown>) => string) => {
+  const enqueue = async (session: RequestSession, request: Request, operation: Operation, payload: (key: string) => object, prefixOfFiles: (content: Record<string, unknown>) => string) => {
     const clientKey = request.headers.get("idempotency-key")?.trim()
     if (!clientKey) throw new RequiredHeaderMissingError("Idempotency-Key")
     if (clientKey.length > 200) throw new ValidationError("Idempotency-Key is too long")
@@ -208,7 +214,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     if (operation === "export") await manageFiles(context, "export", prefix, definition.export!.lifetimeMs + jobTimeoutMs)
     const job = await jobs.enqueue({
       requester,
-      job: { executionScope: scope, jobType, jobVersion: 1, payload: content, idempotencyKey, correlationId: bulkFilesCorrelation(prefix) },
+      job: { executionScope: scope, jobType, jobVersion: 1, payload: content, idempotencyKey, correlationId: bulkFilesCorrelation(prefix), ...jobTracing(runtime.adapterDeps, session.span) },
       authority: createDurableExecutionAuthority({
         from: { request: context },
         causation: { kind: "operation", operationId: context.requestId, operationKey: `${moduleKey}.${operation}` },
@@ -352,9 +358,12 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   })
 
   const exportDownload = handle("export", false, async (request, session) => {
-    const job = await ownJob(session.context, queryId(request), "export")
+    const id = queryId(request)
+    const asked = new URL(request.url).searchParams.get("part")
+    if (asked === null) throw new ValidationError("part is required")
+    const job = await ownJob(session.context, id, "export")
     const checkpoint = await checkpointOf<BulkExportCheckpoint>(job.id)
-    const number = Number(new URL(request.url).searchParams.get("part"))
+    const number = Number(asked)
     const part = job.status === "succeeded" && Number.isSafeInteger(number) ? checkpoint?.parts[number - 1] : undefined
     if (!part || checkpoint?.expiresAt === undefined) throw new NotFoundError("Export part not found")
     const payload = JSON.parse(job.payload) as BulkExportPayload

@@ -1,3 +1,5 @@
+import type { SpanHandle } from "@xonava/core/telemetry"
+import { observeHttpRequest, operationTracing } from "../httpTelemetry"
 import { buildBoundedKey, serializeCacheKeyPart } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
@@ -147,7 +149,7 @@ export function createListHandler<
   const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   let routeHashOfHandler: Promise<string> | undefined
-  return async (request: Request): Promise<Response> => {
+  const handle = async (request: Request, traceParent: SpanHandle | undefined): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
       if (!shared.routes.list)
@@ -265,6 +267,7 @@ export function createListHandler<
         runtimeCapabilities: shared.writeRuntimeCapabilities,
         request: requestContext,
         signal: request.signal,
+        ...operationTracing(shared.deps, traceParent),
       })
 
       const definition: OperationDefinition<
@@ -664,6 +667,7 @@ export function createListHandler<
       return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
+  return (request: Request) => observeHttpRequest(shared.deps, request, options.requestNormalization.routeBindings.list?.routeKey ?? `${options.moduleKey}.list`, (traceParent) => handle(request, traceParent))
 }
 
 function withReadMetadata(

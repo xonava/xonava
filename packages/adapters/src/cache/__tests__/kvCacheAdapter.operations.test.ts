@@ -130,7 +130,7 @@ describe("KvCacheAdapter reads", () => {
     expect(await cache.get("k")).toBe("v")
   })
 
-  it("expires an envelope exactly at its logical expiry and best-effort deletes it", async () => {
+  it("expires an envelope exactly at its logical expiry and leaves the removal to KV", async () => {
     const { kv, cache } = setup()
     await cache.set("k", "v", 5_000)
     vi.setSystemTime(1_000_000 + 4_999)
@@ -138,16 +138,11 @@ describe("KvCacheAdapter reads", () => {
     expect(kv.deletes).toEqual([])
     vi.setSystemTime(1_000_000 + 5_000)
     expect(await cache.get("k")).toBeUndefined()
-    expect(kv.deletes).toEqual(["__cache__:k"])
-  })
-
-  it("still reports a miss when deleting the expired entry fails", async () => {
-    const { kv, cache } = setup()
-    await cache.set("k", "v", 1_000)
-    vi.setSystemTime(1_000_000 + 1_000)
-    kv.failOn = "delete"
-    expect(await cache.get("k")).toBeUndefined()
     expect(await cache.has("k")).toBe(false)
+    expect(kv.deletes).toEqual([])
+    // Deleting it reports that there was nothing to delete, and still deletes.
+    expect(await cache.delete("k")).toBe(false)
+    expect(kv.deletes).toEqual(["__cache__:k"])
   })
 
   it("wraps read failures with the operation and the cause", async () => {
@@ -158,8 +153,7 @@ describe("KvCacheAdapter reads", () => {
       expect(failure).toBeInstanceOf(CacheAdapterError)
       expect((failure as CacheAdapterError).operation).toBe(`kv.${op}`)
       const cause = (failure as CacheAdapterError).cause
-      // delete reads through has(), so its cause is the wrapped has failure.
-      expect(op === "delete" ? (cause as CacheAdapterError).cause : cause).toBe(kv.boom)
+      expect(cause).toBe(kv.boom)
     }
   })
 })
@@ -188,14 +182,11 @@ describe("KvCacheAdapter reserved keys", () => {
 })
 
 describe("KvCacheAdapter writes", () => {
-  it("stores an envelope plus a revision, without options when no ttl is given", async () => {
+  it("stores one envelope with its version, without options when no ttl is given", async () => {
     const { kv, cache } = setup()
     await cache.set("k", { a: 1 })
-    expect(kv.puts).toHaveLength(2)
-    expect(kv.puts[0]).toEqual({ key: "__cache__:k", value: JSON.stringify({ $cacheEnvelope: 1, v: { a: 1 } }), options: undefined })
-    expect(kv.puts[1]?.key).toBe("__cache__:__revision__:k")
-    expect(kv.puts[1]?.options).toBeUndefined()
-    expect(kv.json("__cache__:__revision__:k")).toMatch(/^1000000:[0-9a-f-]{36}$/)
+    expect(kv.puts.map((p) => [p.key, p.options])).toEqual([["__cache__:k", undefined]])
+    expect(kv.json("__cache__:k")).toEqual({ $cacheEnvelope: 1, v: { a: 1 }, r: expect.stringMatching(/^[0-9a-f-]{36}$/) as string })
   })
 
   it.each([
@@ -204,10 +195,10 @@ describe("KvCacheAdapter writes", () => {
     [60_001, 61],
     [120_000, 120],
     [125_001, 126],
-  ])("maps ttl %i ms to expirationTtl %i s for both entries", async (ttlMs, seconds) => {
+  ])("maps ttl %i ms to expirationTtl %i s for the entry", async (ttlMs, seconds) => {
     const { kv, cache } = setup()
     await cache.set("k", 1, ttlMs)
-    expect(kv.puts.map((p) => p.options)).toEqual([{ expirationTtl: seconds }, { expirationTtl: seconds }])
+    expect(kv.puts.map((p) => p.options)).toEqual([{ expirationTtl: seconds }])
     expect((kv.json("__cache__:k") as { e: number }).e).toBe(1_000_000 + ttlMs)
     expect(KV_MIN_EXPIRATION_TTL_SECONDS).toBe(60)
   })
@@ -223,23 +214,32 @@ describe("KvCacheAdapter writes", () => {
     await expect(cache.set("k", () => 1)).rejects.not.toBeInstanceOf(CacheAdapterError)
   })
 
-  it.each(["k", "revision"] as const)("wraps a failing %s put", async (which) => {
+  it("wraps a failing put", async () => {
     const { kv, cache } = setup()
     kv.failOn = "put"
-    kv.failKey = which === "k" ? "__cache__:k" : "__cache__:__revision__:k"
     const failure = await cache.set("k", 1).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(CacheAdapterError)
     expect((failure as CacheAdapterError).operation).toBe("kv.set")
     expect((failure as CacheAdapterError).cause).toBe(kv.boom)
   })
 
-  it("delete removes value and revision and reports prior existence", async () => {
+  it("delete removes the value and reports prior existence; a miss is still deleted", async () => {
     const { kv, cache } = setup()
     await cache.set("k", 1)
     expect(await cache.delete("k")).toBe(true)
-    expect(kv.deletes).toEqual(["__cache__:k", "__cache__:__revision__:k"])
+    expect(kv.deletes).toEqual(["__cache__:k"])
     expect(kv.store.size).toBe(0)
     expect(await cache.delete("k")).toBe(false)
+    expect(kv.deletes).toEqual(["__cache__:k", "__cache__:k"])
+  })
+
+  it("delete removes the revision key of a 0.11 entry only where that key has no TTL", async () => {
+    const { kv, cache } = setup()
+    kv.seed("__cache__:forever", { $cacheEnvelope: 1, v: 1 })
+    kv.seed("__cache__:timed", { $cacheEnvelope: 1, v: 1, e: 2_000_000 })
+    kv.seed("__cache__:plain", "not an envelope")
+    for (const key of ["forever", "timed", "plain"]) expect(await cache.delete(key)).toBe(true)
+    expect(kv.deletes).toEqual(["__cache__:forever", "__cache__:__revision__:forever", "__cache__:timed", "__cache__:plain"])
   })
 
   it("wraps a failing delete", async () => {
@@ -288,42 +288,47 @@ describe("KvCacheAdapter clear", () => {
 })
 
 describe("KvCacheAdapter tags", () => {
-  it("records tag members with the current revision and dedupes by key", async () => {
+  const versionOf = (kv: FakeKv, key: string) => (kv.json(`__cache__:${key}`) as { r: string }).r
+
+  it("lists a value once per write, with the version it had", async () => {
     const { kv, cache } = setup()
     await cache.set("a", 1)
     await cache.addToTag("t", "a")
-    const revision = kv.json("__cache__:__revision__:a") as string
-    expect(kv.json("__cache__:__tag__:t")).toEqual([{ key: "__cache__:a", revision }])
+    const first = versionOf(kv, "a")
+    expect(kv.json("__cache__:__tag__:t")).toEqual([{ key: "__cache__:a", revision: "", r: first }])
     const putsBefore = kv.puts.length
     await cache.addToTag("t", "a")
     expect(kv.puts).toHaveLength(putsBefore)
-    vi.setSystemTime(1_000_500)
     await cache.set("a", 2)
-    const newRevision = kv.json("__cache__:__revision__:a") as string
-    expect(newRevision).not.toBe(revision)
+    expect(versionOf(kv, "a")).not.toBe(first)
     await cache.set("b", 1)
     await cache.addToTag("t", "b")
     await cache.addToTag("t", "a")
     expect(kv.json("__cache__:__tag__:t")).toEqual([
-      { key: "__cache__:b", revision: kv.json("__cache__:__revision__:b") },
-      { key: "__cache__:a", revision: newRevision },
+      { key: "__cache__:b", revision: "", r: versionOf(kv, "b") },
+      { key: "__cache__:a", revision: "", r: versionOf(kv, "a") },
     ])
     expect((await cache.getTagKeys("t")).sort()).toEqual(["a", "b"])
   })
 
-  it("upgrades plain-string tag members and treats a missing revision as empty", async () => {
+  it("rewrites the list for a value without a version, so a stale list cannot leave it out", async () => {
     const { kv, cache } = setup()
     kv.seed("__cache__:__tag__:t", ["old"])
     await cache.addToTag("t", "fresh")
-    expect(kv.json("__cache__:__tag__:t")).toEqual([
-      { key: "__cache__:old", revision: "" },
-      { key: "__cache__:fresh", revision: "" },
-    ])
-    // The same key with the same (empty) revision is a no-op, a plain-string member is matched by canonical key.
+    expect(kv.json("__cache__:__tag__:t")).toEqual([{ key: "__cache__:old", revision: "" }, { key: "__cache__:fresh", revision: "" }])
     const before = kv.puts.length
     await cache.addToTag("t", "old")
-    expect(kv.puts).toHaveLength(before)
-    expect((await cache.getTagKeys("t")).sort()).toEqual(["fresh", "old"])
+    expect(kv.puts).toHaveLength(before + 1)
+    expect(kv.json("__cache__:__tag__:t")).toEqual([{ key: "__cache__:fresh", revision: "" }, { key: "__cache__:old", revision: "" }])
+  })
+
+  it("rewrites a member that 0.11 wrote for the same key, so that 0.11 will delete it", async () => {
+    const { kv, cache } = setup()
+    await cache.set("a", 1)
+    const r = versionOf(kv, "a")
+    kv.seed("__cache__:__tag__:t", [{ key: "__cache__:a", revision: "x", r }])
+    await cache.addToTag("t", "a")
+    expect(kv.json("__cache__:__tag__:t")).toEqual([{ key: "__cache__:a", revision: "", r }])
   })
 
   it("keeps only the newest KV_MAX_TAG_MEMBERS members", async () => {
@@ -350,33 +355,25 @@ describe("KvCacheAdapter tags", () => {
     expect(await cache.getTagKeys("t")).toEqual(["plain", "ns", "bare"])
   })
 
-  it("deleteTag removes members whose revision still matches (and their revision) and the tag list", async () => {
+  it("deleteTag removes the listed values but not one rewritten since it was tagged, then the list", async () => {
     const { kv, cache } = setup()
-    await cache.set("same", 1)
-    await cache.set("moved", 1)
+    for (const key of ["same", "moved", "old011"]) await cache.set(key, 1)
     await cache.addToTag("t", "same")
     await cache.addToTag("t", "moved")
-    vi.setSystemTime(1_000_900)
     await cache.set("moved", 2)
     kv.seed("__cache__:plainmember", "x")
-    kv.seed("__cache__:__tag__:t", [...(kv.json("__cache__:__tag__:t") as unknown[]), "plainmember"])
+    kv.seed("__cache__:__tag__:t", [...(kv.json("__cache__:__tag__:t") as unknown[]), "plainmember", { key: "__cache__:old011", revision: "x" }])
     kv.deletes.length = 0
     await cache.deleteTag("t")
-    expect(kv.store.has("__cache__:same")).toBe(false)
-    expect(kv.store.has("__cache__:__revision__:same")).toBe(false)
     expect(kv.store.has("__cache__:moved")).toBe(true)
-    expect(kv.store.has("__cache__:__revision__:moved")).toBe(true)
-    expect(kv.store.has("__cache__:plainmember")).toBe(false)
-    expect(kv.store.has("__cache__:__tag__:t")).toBe(false)
-    // A plain-string member has no revision to remove.
-    expect(kv.deletes).not.toContain("__cache__:__revision__:plainmember")
-    expect(kv.deletes.at(-1)).toBe("__cache__:__tag__:t")
+    // A member 0.11 wrote also has a revision key, which may have no TTL.
+    expect(kv.deletes).toEqual(["__cache__:same", "__cache__:plainmember", "__cache__:old011", "__cache__:__revision__:old011", "__cache__:__tag__:t"])
   })
 
-  it("deleteTag on an unknown tag still clears the tag key", async () => {
+  it("deleteTag on an unknown tag writes nothing", async () => {
     const { kv, cache } = setup()
     await cache.deleteTag("none")
-    expect(kv.deletes).toEqual(["__cache__:__tag__:none"])
+    expect(kv.deletes).toEqual([])
   })
 
   it.each(["addToTag", "getTagKeys", "deleteTag"] as const)("%s wraps store failures", async (op) => {

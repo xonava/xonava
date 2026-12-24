@@ -25,8 +25,8 @@ export class RequestBodyTooLargeError extends Error {
 export class UnsupportedMediaTypeError extends Error {
   readonly code = "UNSUPPORTED_MEDIA_TYPE"
 
-  constructor() {
-    super("Request content type must be JSON encoded as UTF-8")
+  constructor(message = "Request content type must be JSON encoded as UTF-8") {
+    super(message)
     this.name = "UnsupportedMediaTypeError"
   }
 }
@@ -56,13 +56,13 @@ function declaredLength(request: Request): number {
   return contentLength ? Number(contentLength) : NaN
 }
 
-function assertDeclaredLength(request: Request, maxBytes: number): void {
+export function assertDeclaredLength(request: Request, maxBytes: number, tooLarge: () => Error = () => new RequestBodyTooLargeError(maxBytes)): void {
   const declared = declaredLength(request)
-  if (Number.isFinite(declared) && declared > maxBytes) throw new RequestBodyTooLargeError(maxBytes)
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge()
 }
 
 /** Passes `source` through, failing once it exceeds `maxBytes`. Nothing is pulled from `source` until it is read. */
-function boundedStream(source: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+export function boundedStream(source: ReadableStream<Uint8Array>, maxBytes: number, tooLarge: () => Error = () => new RequestBodyTooLargeError(maxBytes)): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let totalBytes = 0
   return new ReadableStream<Uint8Array>({
@@ -72,7 +72,7 @@ function boundedStream(source: ReadableStream<Uint8Array>, maxBytes: number): Re
       if (done) return controller.close()
       totalBytes += value.byteLength
       if (totalBytes <= maxBytes) return controller.enqueue(value)
-      controller.error(new RequestBodyTooLargeError(maxBytes))
+      controller.error(tooLarge())
       void reader.cancel().catch(() => undefined)
     },
     cancel: (reason) => reader ? reader.cancel(reason) : source.cancel(reason),
@@ -109,18 +109,8 @@ export function limitRequestBody(request: Request, maxBytes: number): void {
   })
 }
 
-/**
- * The request body as text, read from a clone and bounded by `maxBytes`. The only reader of a client body in the HTTP layer:
- * the handler calls it after the caller is admitted, so it also refuses a request whose body an earlier step already consumed.
- */
-export async function readRequestBodyText(request: Request, maxBytes: number): Promise<string> {
-  assertDeclaredLength(request, maxBytes)
-  if (request.bodyUsed) {
-    throw new ConfigurationError("The request body was consumed before the handler read it. Fix: declare the step that reads it (normalization.readsRequestBody for session and admission resolvers, adapterDeps.csrfReadsRequestBody for assertValidCsrf) and read it through request.clone().")
-  }
-  const body = request.clone().body
-  if (!body) return ""
-
+/** Every byte of `body`, failing as soon as there are more than `maxBytes`. */
+export async function readStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number, tooLarge: () => Error = () => new RequestBodyTooLargeError(maxBytes)): Promise<Uint8Array> {
   const reader = body.getReader()
   const chunks: Uint8Array[] = []
   let totalBytes = 0
@@ -131,7 +121,7 @@ export async function readRequestBodyText(request: Request, maxBytes: number): P
       if (done) break
       totalBytes += value.byteLength
       if (totalBytes > maxBytes) {
-        throw new RequestBodyTooLargeError(maxBytes)
+        throw tooLarge()
       }
       chunks.push(value)
     }
@@ -145,6 +135,27 @@ export async function readRequestBodyText(request: Request, maxBytes: number): P
     bytes.set(chunk, offset)
     offset += chunk.byteLength
   }
+  return bytes
+}
+
+/** Refuses a body that an earlier step already consumed: the handler reads it after the caller is admitted. */
+export function assertBodyUnread(request: Request): void {
+  if (request.bodyUsed) {
+    throw new ConfigurationError("The request body was consumed before the handler read it. Fix: declare the step that reads it (normalization.readsRequestBody for session and admission resolvers, adapterDeps.csrfReadsRequestBody for assertValidCsrf) and read it through request.clone().")
+  }
+}
+
+/**
+ * The request body as text, read from a clone and bounded by `maxBytes`. The only reader of a client body in the HTTP layer:
+ * the handler calls it after the caller is admitted, so it also refuses a request whose body an earlier step already consumed.
+ */
+export async function readRequestBodyText(request: Request, maxBytes: number): Promise<string> {
+  assertDeclaredLength(request, maxBytes)
+  assertBodyUnread(request)
+  const body = request.clone().body
+  if (!body) return ""
+
+  const bytes = await readStreamBytes(body, maxBytes)
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
   } catch {
@@ -199,13 +210,24 @@ export type TrustedClientIpResolver = (request: Request, metadata?: HttpRequestM
 export const DEFAULT_MAX_QUERY_PARAMETER_BYTES = 64 * 1024
 
 export function parseUniqueQueryParameters(request: Request): Record<string, string> {
-  const query: Record<string, string> = Object.create(null) as Record<string, string>
+  return parseQueryParameters(request, new Set()) as Record<string, string>
+}
+
+/**
+ * The query parameters of a request. A name in `arrays` may be repeated and is always an array, a single value being an array of
+ * one; any other name that is repeated is refused. Each value is bounded.
+ */
+export function parseQueryParameters(request: Request, arrays: ReadonlySet<string>): Record<string, string | string[]> {
+  const query = Object.create(null) as Record<string, string | string[]>
   for (const [key, value] of new URL(request.url).searchParams.entries()) {
-    if (Object.hasOwn(query, key)) throw new ValidationError(`Duplicate query parameter: ${key}`)
+    const array = arrays.has(key)
+    if (!array && Object.hasOwn(query, key)) throw new ValidationError(`Duplicate query parameter: ${key}`)
     if (new TextEncoder().encode(value).byteLength > DEFAULT_MAX_QUERY_PARAMETER_BYTES) {
       throw new ValidationError(`Query parameter "${key}" exceeds the maximum of ${DEFAULT_MAX_QUERY_PARAMETER_BYTES} UTF-8 bytes`)
     }
-    query[key] = value
+    if (!array) query[key] = value
+    else if (Object.hasOwn(query, key)) (query[key] as string[]).push(value)
+    else query[key] = [value]
   }
   return query
 }

@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -98,6 +98,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     createdAtMs: number("created_at_ms").notNull(),
     updatedAtMs: number("updated_at_ms").notNull(),
     resumeSignalId: text("resume_signal_id"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     parentId: text("parent_id"),
     childKey: text("child_key"),
@@ -160,6 +161,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     resultPayload: text("result_payload"),
     metadata: text("metadata"),
     partitionKey: text("partition_key"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     createdAt: ms("created_at").notNull(),
     startedAt: ms("started_at"),
@@ -167,6 +169,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     uniqueIndex(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_waiting_idx`).on(sql`COALESCE(next_attempt_at, run_at)`).where(sql.raw("status IN ('pending', 'retrying')")),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
     index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
@@ -309,6 +312,9 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     aggregateId: text("aggregate_id").notNull(),
     payload: text("payload", { mode: "json" }).notNull(),
     provenance: text("provenance", { mode: "json" }),
+    // Sealed outbox rows (0024, opt-in): null on a row written without a sealer.
+    seal: text("seal"),
+    sealKid: text("seal_kid"),
     occurredAt: ms("occurred_at").notNull(),
     createdAt: ms("created_at").notNull().default(sql`CAST(unixepoch('subsec')*1000 AS INTEGER)`),
   }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey), index(`${names.outboxEvents}_created_idx`).on(t.createdAt, t.id)])

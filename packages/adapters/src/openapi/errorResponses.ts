@@ -72,7 +72,7 @@ const KNOWN_SHAPES: readonly ErrorShape[] = [
   shape("VersionConflict", 409, "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.", ["CONFLICT", "OPTIMISTIC_CONCURRENCY_FAILED"]),
   shape("PayloadTooLarge", 413, "The request body is too large.", ["REQUEST_BODY_TOO_LARGE"]),
   shape("BodyNotAccepted", 415, "The request has a body, which a delete does not accept.", ["BODY_NOT_ACCEPTED"]),
-  shape("UnsupportedMediaType", 415, "The request body is not UTF-8 JSON.", ["UNSUPPORTED_MEDIA_TYPE"]),
+  shape("UnsupportedMediaType", 415, "The content type of the request body is not accepted (JSON and text must be UTF-8).", ["UNSUPPORTED_MEDIA_TYPE"]),
   shape("PreconditionRequired", 428, "The If-Match header is required.", ["PRECONDITION_REQUIRED"]),
   shape("TooManyRequests", 429, "The rate limit is exceeded.", ["RATE_LIMIT_EXCEEDED"], "sometimes"),
   shape("InternalServerError", 500, "The server failed.", ["INTERNAL_SERVER_ERROR"]),
@@ -115,6 +115,8 @@ export interface RouteErrorContext {
   readonly hasInput: boolean
   /** The route takes a JSON body: it can answer 400 `INVALID_JSON` and `BAD_REQUEST`, 413 and 415. */
   readonly hasBody: boolean
+  /** The route takes a `binary()` or `text()` body: 415 when it names media types, 413 unless it answers 400 for a large one. */
+  readonly rawBody?: { readonly checksMediaType: boolean; readonly tooLarge: 400 | 413 }
   readonly idempotencyRequired: boolean
   /** The route needs `If-Match`: 428 without it, 409 `OPTIMISTIC_CONCURRENCY_FAILED` for a stale version. */
   readonly versioned: boolean
@@ -141,6 +143,8 @@ export function routeErrorShapes(context: RouteErrorContext): readonly ErrorShap
   }
   if (context.hasInput) add(400, knownShape("ValidationFailed").codes)
   if (context.hasBody) { add(400, ["BAD_REQUEST", "INVALID_JSON"]); add(413, knownShape("PayloadTooLarge").codes); add(415, knownShape("UnsupportedMediaType").codes) }
+  if (context.rawBody?.tooLarge === 413) add(413, knownShape("PayloadTooLarge").codes)
+  if (context.rawBody?.checksMediaType === true) add(415, knownShape("UnsupportedMediaType").codes)
   if (context.idempotencyRequired) add(400, ["REQUIRED_HEADER_MISSING"])
   if (context.authenticated) { add(401, knownShape("Unauthorized").codes); add(403, knownShape("Forbidden").codes) }
   if (context.versioned) { add(409, knownShape("VersionConflict").codes); add(428, knownShape("PreconditionRequired").codes) }

@@ -109,7 +109,7 @@ export function createFieldEncryption(options: { readonly keys: FieldKeySource }
       const info = utf8(canonicalJsonString([prefix, ...context]))
       try {
         const plain = await open(await deriveCipherKey(stored.key, info), nonce!, ciphertext!, utf8(canonicalJsonString([prefix, ...context, keyId])))
-        return new TextDecoder("utf-8", { fatal: true }).decode(plain)
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(plain)
       } catch {
         throw new PersistenceError("A stored encrypted value does not authenticate: the key is wrong, or the value was changed or moved from another entity, field, tenant or record")
       }

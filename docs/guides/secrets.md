@@ -23,13 +23,14 @@ another one.
 | Cloudflare Workers | Environment (secret bindings); Vault or AWS over HTTPS when secrets must be shared or rotated without a deploy | A Worker secret holding the Vault token or AWS keys |
 | Node on AWS (ECS, EKS, EC2, Lambda) | AWS Secrets Manager | The SDK's credential chain, passed as a function |
 | Node elsewhere, Bun, Deno | Vault, or AWS; environment where the platform injects secrets | A token from your Vault agent or login |
-| Local development and tests | Environment | None |
+| Local development, or one Node host without a vault | Encrypted file | A master key file, or the keys in an environment variable |
+| Tests | Environment | None |
 
 The environment provider is the simplest: no network, but a new value needs a restart or deploy, and every process that
 has the variable holds the secret. A vault gives access control, an audit log and versions, and adds a dependency on the
 request path, which the cache softens.
 
-All providers use only `fetch` and Web Crypto. None needs a vendor SDK.
+No provider needs a vendor SDK. All use Web Crypto and `fetch` only, except the encrypted file, which needs Node.js.
 
 ## Environment variables and Worker bindings
 
@@ -49,6 +50,70 @@ await secrets.resolve(secretReference("env", "audit-key"))
 
 An unlisted key, and an unset or empty variable, are `NotFoundError`. Make a binary key with
 `openssl rand -base64 32`.
+
+## Encrypted file (Node.js)
+
+Secrets in one local file, each value sealed with AES-256-GCM under a master key you hold. Keys of a `.env` file sit in
+plain text; here a copy of the secrets file alone discloses names, versions and dates, but no value.
+
+```sh
+export XONAVA_SECRETS_FILE=./secrets.xonava.json
+export XONAVA_MASTER_KEY_FILE="$HOME/.config/myapp/master.key"   # outside the repository
+
+npx xonava secrets generate-key            # creates the key file, mode 0600
+npx xonava secrets set billing/signing-key # asks for the value, without echo
+npx xonava secrets set tls/key < key.pem   # or reads it from a pipe
+npx xonava secrets list
+```
+
+```ts
+import { createEncryptedFileSecretProvider } from "@xonava/adapters/secrets/file"
+import { secretReference } from "@xonava/core/secrets"
+
+const secrets = createEncryptedFileSecretProvider({
+  path: "secrets.xonava.json",
+  masterKeys: { file: process.env.XONAVA_MASTER_KEY_FILE! }, // or process.env.XONAVA_MASTER_KEYS
+})
+await secrets.resolve(secretReference("file", "billing/signing-key"))
+```
+
+It suits local development and a single host. It gives no access control beyond the file's owner and no audit log, and
+every process that has a master key can read every value: use a vault when those matter. To run the starter or an
+example this way, resolve its secrets (`AUTH_SECRET`, the database URL) from this provider in the composition root
+instead of from `process.env`.
+
+**Master keys** are 32 random bytes each, never a passphrase: this release has no key derivation from one. The key file
+and `XONAVA_MASTER_KEYS` hold the same JSON: `{"active":"k1","keys":{"k1":"<base64>"}}`. New writes use `active`; readers
+use whichever listed key the file names. Do not commit the key file, and back it up apart from the secrets file: without
+it the values are gone.
+
+**Files** must be regular files that only their owner can read or write (`chmod 600`); a symbolic link, a group or
+other permission bit, or an oversized file (secrets 4 MiB, keys 64 KiB, one value 64 KiB) is refused. Modes are not
+checked on Windows. Git does not keep mode 600, so set it after a checkout.
+
+**Changes** are picked up by a running application: the file and the key file are read again when they change. A writer
+takes `<file>.lock`, writes a new file beside the old one, syncs it and renames it over, so a reader or a crash sees the
+old or the new file. A lock left by a dead process on the same host is taken over. A lock it cannot judge (another host
+on a shared volume, or a process id in use again) is not: delete it once you know no writer runs. Keep the file on a
+local file system.
+
+**A value** is rotated with `set`, which adds a version; readers without a version get the newest, and older versions
+stay readable until `xonava secrets prune [name] --keep <n> --yes`.
+
+**The master key** is rotated in this order:
+
+1. `xonava secrets generate-key` adds a key and makes it active. Until step 3 nothing is written under it.
+2. Give every running process the new key file (a key file is read again by itself; `XONAVA_MASTER_KEYS` needs a
+   restart). Do not `set` anything before this: the file would be authenticated under a key they lack.
+3. `xonava secrets rekey` re-encrypts every version in one write.
+4. Remove the old key from the key file when no copy of the old secrets file is still needed. If the old key leaked,
+   also change the values: whoever has it can read any copy made before.
+
+**Damage.** The whole file is authenticated: an entry that was changed, swapped, renamed, removed or added by someone
+without the master key makes every read fail. Putting back an older complete file is not detected. The provider answers
+nothing from a file it cannot read or verify (`UnavailableError`; a refused permission or an unknown key or format is
+`ConfigurationError`); wrap it in the cache with `staleIfUnavailableMs` to keep serving values already read while the
+file is missing or damaged, as during a vault outage. A damaged file is never written over: restore a copy.
 
 ## HashiCorp Vault (KV version 2)
 

@@ -57,6 +57,8 @@ export interface WorkflowInstance {
    * an instance started before 0.4.3 or without one: it fails closed and is never run.
    */
   readonly authority?: DurableExecutionAuthorityV1 | null | undefined
+  /** The W3C trace context captured at start. Absent for an untraced start, or for a store without the column. */
+  readonly traceContext?: import("../telemetry/tracing").TraceContext | undefined
   /**
    * Child workflows (docs/spec/workflow.md, "Child workflows"). A child carries the id of the parent whose fenced commit started it
    * (`parentId`), the key that step gave it (`childKey`), and its depth below a root instance (`depth`, 0 for a root). Only core
@@ -125,6 +127,8 @@ export interface WorkflowStepContext {
   readonly executionScope: ExecutionScope
   /** The authority this step runs under, derived only from the instance's stored authority. */
   readonly authority: ExecutionAuthorityContext
+  /** The context of this step's span when tracing is configured: pass it to `createOperationContext` as `traceParent`, or to a new job. */
+  readonly traceContext?: import("../telemetry/tracing").TraceContext
   readonly attempt: number
   readonly variables: Readonly<Record<string, unknown>>
   /**

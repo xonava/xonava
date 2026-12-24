@@ -7,6 +7,18 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.11.1] — 2026-12-24
+
+A patch release. No default changes and no migration.
+
+### Fixed
+
+- **MySQL: parallel deliveries of new messages.** Many relays or workers that recorded new inbox or outbox messages, or took a
+  new lease, at the same time could deadlock until the retries ran out, and the call failed. New rows are now inserted without
+  a gap lock, and a retry waits a short random time. With 32 parallel workers most new messages failed before; none does now.
+- **Encrypted text that starts with a byte order mark** (U+FEFF) came back without it from an encrypted field, an encrypted
+  document and a subject-encrypted value. The stored values were complete, so they read correctly after the upgrade.
+
 ## [0.11.0] — 2026-12-24
 
 Governance and integrations: approvals, data governance, machine identity, webhooks, bulk import and export, access through
@@ -53,6 +65,8 @@ The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0110-from-010x) has th
   third slower.
 - Generated create, update and delete on an entity with a `durable` audit guarantee answered 500. They now work on PostgreSQL
   and MySQL. On D1, which cannot honour that guarantee, the refusal names the fix (use `atomic`).
+- D1: the job clean-up reads a fixed number of rows per batch, not the whole backlog of expired jobs (359 rows for a batch of 50,
+  whatever the backlog). The operator clean-up of jobs and outbox deliveries has the same fix. D1 bills by rows read.
 - Redacting email addresses in a very large text with many `@` signs is up to 11 times faster and uses less memory.
 
 ## [0.10.2] — 2026-12-23

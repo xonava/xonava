@@ -488,6 +488,57 @@ export interface AuditChainWriter {
    * (scope, seq) constraint); nothing is written then.
    */
   append(scope: string, links: readonly AuditChainLink[]): Promise<"ok" | "conflict">
+  /**
+   * Runs one chain step while nothing else links `scope`: a writer bound to a transaction that holds the scope's head lock, which
+   * writers that link in their own transaction (`audit.link: "transaction"`) also take. Omitted: no such writer exists.
+   */
+  exclusive?<T>(scope: string, step: (locked: AuditChainWriter) => Promise<T>): Promise<T>
+}
+
+/** The newest link of a chain, as `AuditChainWriter.head` returns it. */
+export type AuditChainHead = NonNullable<Awaited<ReturnType<AuditChainWriter["head"]>>>
+
+/** Refuses to extend a chain whose newest link or prune marker no longer verifies. */
+export async function assertAuditChainHead(keyring: AuditKeyring, scope: string, head: AuditChainHead | undefined): Promise<void> {
+  if (head?.row) {
+    const check = await checkRecord(head.row, keyring, scope, false)
+    const headKey = head.row.chainKid === null ? undefined : await keyring.key(head.row.chainKid)
+    const intact = check.findings.length === 0 && headKey !== undefined && head.row.seal !== null && head.row.chainPrev !== null && head.row.chainMac === computeAuditLink(headKey, head.row.chainKid!, { scope, seq: head.seq, id: head.row.id, seal: head.row.seal, prev: head.row.chainPrev })
+    if (!intact) throw new ConfigurationError(`Audit chain of scope ${scope} is not extended: its newest link (sequence ${head.seq}) fails verification. Fix: run the verify command and investigate before chaining again.`)
+  }
+  if (head?.marker && !(await verifyAuditPruneMarker(head.marker, keyring))) throw new ConfigurationError(`Audit chain of scope ${scope} is not extended: its prune marker fails verification. Fix: run the verify command and investigate before chaining again.`)
+}
+
+/**
+ * The links that put `rows` after `after`, in the order given. A record that fails its own seal is left out: the chain must not vouch
+ * for it, and the verifier reports it as forged. The chainer and the in-transaction writers both link through this.
+ */
+export async function buildAuditChainLinks(keyring: AuditKeyring, scope: string, after: { readonly seq: number; readonly mac: string } | undefined, rows: readonly AuditChainRow[]): Promise<readonly AuditChainLink[]> {
+  const sound: { id: string; seal: string }[] = []
+  for (const row of rows) {
+    if (row.seal === null) continue
+    if ((await checkRecord(row, keyring, scope, true)).findings.length === 0) sound.push({ id: row.id, seal: row.seal })
+  }
+  return linkAuditSeals(keyring, scope, after, sound)
+}
+
+/**
+ * The link formula over seals, in the order given, continuing after `after`. For records sealed by this process and not stored yet (a
+ * D1 batch inserts them already linked); stored records go through {@link buildAuditChainLinks}, which checks each seal first.
+ */
+export async function linkAuditSeals(keyring: AuditKeyring, scope: string, after: { readonly seq: number; readonly mac: string } | undefined, seals: readonly { readonly id: string; readonly seal: string }[]): Promise<readonly AuditChainLink[]> {
+  const keyId = keyring.activeKeyId
+  const key = await keyring.key(keyId)
+  if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
+  let prev = after?.mac ?? AUDIT_CHAIN_GENESIS
+  let seq = after?.seq ?? 0
+  return seals.map(({ id, seal }) => {
+    seq += 1
+    const link = computeAuditLink(key, keyId, { scope, seq, id, seal, prev })
+    const entry = { id, seq, prev, mac: link, kid: keyId }
+    prev = link
+    return entry
+  })
 }
 
 export interface AuditChainerOptions {
@@ -512,9 +563,7 @@ export async function chainAuditRecords(writer: AuditChainWriter, keyring: Audit
   const retries = options.conflictRetries ?? 5
   if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000) throw new ConfigurationError("Audit chainer batchSize must be an integer from 1 to 1000.")
   if (!Number.isSafeInteger(limit) || limit < 1) throw new ConfigurationError("Audit chainer limit must be a positive integer.")
-  const keyId = keyring.activeKeyId
-  const key = await keyring.key(keyId)
-  if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
+  if (!(await keyring.key(keyring.activeKeyId))) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
   let linked = 0
   let conflicts = 0
   const scopes = await writer.pendingScopes(1000)
@@ -522,38 +571,25 @@ export async function chainAuditRecords(writer: AuditChainWriter, keyring: Audit
     let failures = 0
     while (linked < limit) {
       options.signal?.throwIfAborted()
-      const head = await writer.head(scope)
-      if (head?.row) {
-        const check = await checkRecord(head.row, keyring, scope, false)
-        const headKey = head.row.chainKid === null ? undefined : await keyring.key(head.row.chainKid)
-        const intact = check.findings.length === 0 && headKey !== undefined && head.row.seal !== null && head.row.chainPrev !== null && head.row.chainMac === computeAuditLink(headKey, head.row.chainKid!, { scope, seq: head.seq, id: head.row.id, seal: head.row.seal, prev: head.row.chainPrev })
-        if (!intact) throw new ConfigurationError(`Audit chain of scope ${scope} is not extended: its newest link (sequence ${head.seq}) fails verification. Fix: run the verify command and investigate before chaining again.`)
+      const size = Math.min(batchSize, limit - linked)
+      const step = async (target: AuditChainWriter): Promise<number | "conflict"> => {
+        const head = await target.head(scope)
+        await assertAuditChainHead(keyring, scope, head)
+        const rows = await target.pendingOf(scope, size)
+        const links = rows.length === 0 ? [] : await buildAuditChainLinks(keyring, scope, head, rows)
+        if (links.length === 0) return 0
+        return (await target.append(scope, links)) === "conflict" ? "conflict" : links.length
       }
-      if (head?.marker && !(await verifyAuditPruneMarker(head.marker, keyring))) throw new ConfigurationError(`Audit chain of scope ${scope} is not extended: its prune marker fails verification. Fix: run the verify command and investigate before chaining again.`)
-      const rows = await writer.pendingOf(scope, Math.min(batchSize, limit - linked))
-      if (rows.length === 0) break
-      let prev = head?.mac ?? AUDIT_CHAIN_GENESIS
-      let seq = head?.seq ?? 0
-      const links: AuditChainLink[] = []
-      for (const row of rows) {
-        if (row.seal === null) continue
-        // A record that fails its own seal is never linked: the chain must not vouch for it. The verifier reports it as forged.
-        const check = await checkRecord(row, keyring, scope, true)
-        if (check.findings.length > 0) continue
-        seq += 1
-        const link = computeAuditLink(key, keyId, { scope, seq, id: row.id, seal: row.seal, prev })
-        links.push({ id: row.id, seq, prev, mac: link, kid: keyId })
-        prev = link
-      }
-      if (links.length === 0) break
-      if ((await writer.append(scope, links)) === "conflict") {
+      const done = writer.exclusive ? await writer.exclusive(scope, step) : await step(writer)
+      if (done === "conflict") {
         conflicts += 1
         failures += 1
         if (failures > retries) break
         continue
       }
+      if (done === 0) break
       failures = 0
-      linked += links.length
+      linked += done
     }
   }
   return Object.freeze({ linked, scopes: scopes.length, conflicts })
