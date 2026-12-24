@@ -1,5 +1,5 @@
 {
-  "note": "Median time per operation (ms) of each hot-path benchmark, the median of 3 runs. Regenerate with `npm run bench:update-baseline` after an intentional performance change and review the diff. Numbers are only comparable on a similar machine; the gate allows a 25 % regression.",
+  "note": "Median time per operation (ms) of each hot-path benchmark, the median of 3 runs. Regenerate with `npm run bench:update-baseline` after an intentional performance change and review the diff. Numbers are only comparable on a similar machine; the gate allows a 25 % regression. The SQLite text operators entry was raised on 2026-12-24 from the nightly run: 0.9 matches bytes exactly past a NUL and adds a prefix range.",
   "statistic": "median of per-run medians, milliseconds per operation",
   "thresholdFraction": 0.25,
   "recordedAt": "2026-10-30T08:14:32.855Z",
@@ -215,7 +215,7 @@
       "file": "src/__tests__/bench/predicateCompiler.bench.ts"
     },
     "@xonava/adapters > src/__tests__/bench/predicateCompiler.bench.ts > predicate compiler (sqlite) > compile text operators": {
-      "medianMs": 0.005212000000028638,
+      "medianMs": 0.00652,
       "meanMs": 0.007006192066248114,
       "rmePercent": 2.3172807989331528,
       "samples": 58707,
