@@ -3,6 +3,7 @@
  * binding, the handler and the contract (OpenAPI and typed client) made from one declaration so they cannot disagree. Sessions, scope and CSRF
  * are those of every other write handler; authorization and audit are the operation's.
  */
+import { observeHttpHandlers, type HttpObservability } from "./httpTelemetry"
 import { UnauthorizedError, ValidationError } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolutionPlan } from "@xonava/core/bootstrap"
 import { webhookOperationKey, type WebhookAction } from "@xonava/core/webhooks"
@@ -87,7 +88,7 @@ export interface WebhookHttpHandlersOptions extends FrameworkErrorHandlerOptions
   readonly webhooks: { run(action: WebhookAction, input: unknown, options: { readonly request: Awaited<ReturnType<typeof resolveEndpointRequestContext>>; readonly signal?: AbortSignal }): Promise<unknown> }
   /** Includes the bindings of {@link webhookRouteBindings}. */
   readonly normalization: FrameworkRequestNormalization
-  readonly adapterDeps: Pick<FrameworkAdapterDeps, "assertValidCsrf" | "csrfReadsRequestBody" | "resolveClientIp" | "resolveHttpMetadata">
+  readonly adapterDeps: Pick<FrameworkAdapterDeps, "assertValidCsrf" | "csrfReadsRequestBody" | "resolveClientIp" | "resolveHttpMetadata" | keyof HttpObservability>
 }
 
 export type WebhookHttpHandlers = { readonly [K in WebhookAction]: (request: Request, params?: { readonly id?: string }) => Promise<Response> }
@@ -134,5 +135,5 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
       return errors(error, metadata)
     }
   }
-  return Object.freeze(Object.fromEntries(actions.map((action) => [action, handler(action)]))) as WebhookHttpHandlers
+  return observeHttpHandlers(deps, "webhooks", Object.freeze(Object.fromEntries(actions.map((action) => [action, handler(action)]))) as WebhookHttpHandlers)
 }

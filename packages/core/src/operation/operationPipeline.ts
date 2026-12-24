@@ -110,7 +110,7 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   // One span per run; a nested run is a child of its parent's span. Tracing is observational: startSpan never throws.
   const span = startSpan(args.operation.services.tracing, SPAN_NAMES.operation, {
     kind: "internal",
-    ...(parent?.traceSpan !== undefined ? { parent: parent.traceSpan } : {}),
+    ...(parent?.traceSpan !== undefined ? { parent: parent.traceSpan } : args.operation.traceParent !== undefined ? { parent: args.operation.traceParent } : {}),
     attributes: {
       [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key),
       [SPAN_ATTRIBUTES.operationKind]: args.definition.kind ?? "read",

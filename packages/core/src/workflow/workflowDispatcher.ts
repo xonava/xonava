@@ -9,7 +9,7 @@ import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, Wo
 import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowChildResult, WorkflowChildStart, WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
-import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, injectTraceContext, parseTraceContext, type TraceContext, type TracingPort } from "../telemetry/tracing"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, reportUnsettled } from "../execution/release"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
@@ -265,7 +265,7 @@ async function releaseUnstartedClaim(store: WorkflowStore, instance: WorkflowIns
   }
 }
 
-async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstance, fence: WorkflowFence, clock: WorkflowDispatcherClock, now: () => Date): Promise<ClaimOutcome> {
+async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstance, fence: WorkflowFence, clock: WorkflowDispatcherClock, now: () => Date, stepTrace?: TraceContext): Promise<ClaimOutcome> {
   const controller = new AbortController()
   // The signal that interrupts a running step. With a releaseSignal, the stop signal only keeps unstarted steps from starting.
   const parent = args.releaseSignal ?? args.signal
@@ -349,7 +349,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
     if (!supportsWorkflowChildren(store) || parentAuthority === undefined) return await failOrRetry(false, "CHILD_WORKFLOWS_UNSUPPORTED", "The workflow store does not support child workflows")
     let plans: readonly WorkflowChildStartPlan[]
     try {
-      plans = planWorkflowChildren({ parent: instance, parentAuthority: parentAuthority.authority, children: requested, limits: resolveWorkflowChildLimits(args.childWorkflows), definition: (type, version) => args.registry.get(type, version), now: validNow(now) })
+      plans = planWorkflowChildren({ parent: instance, parentAuthority: parentAuthority.authority, children: requested, limits: resolveWorkflowChildLimits(args.childWorkflows), definition: (type, version) => args.registry.get(type, version), now: validNow(now), ...(stepTrace !== undefined ? { traceContext: stepTrace } : {}) })
     } catch (error) {
       if (error instanceof WorkflowStateError) return await failOrRetry(false, "INVALID_STEP_RESULT", error.message)
       throw error
@@ -445,6 +445,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
     }
     const context = createWorkflowContext({
       instanceId: instance.id, executionScope: instance.executionScope, authority: runAuthority, attempt, variables,
+      ...(stepTrace !== undefined ? { traceContext: stepTrace } : {}),
       ...(signal !== undefined ? { signal } : {}),
       ...(childResult !== undefined ? { childResult } : {}),
       datasource: step.datasource, executionSignal: controller.signal, deadline: validNow(now).getTime() + timeoutMs, assertLease: lifecycle.assertHeld,
@@ -559,8 +560,10 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       const instance = claim.instance
       const fence: WorkflowFence = { instanceId: instance.id, revision: instance.revision, fence: claim.fence }
       let outcome: ClaimOutcome
-      const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
-      try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {
+      const startedIn = parseTraceContext(instance.traceContext)
+      const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", ...(startedIn !== undefined ? { parent: startedIn } : {}), attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
+      const stepTrace = args.tracing === undefined ? undefined : injectTraceContext(args.tracing, stepSpan)
+      try { outcome = await runClaim(args, instance, fence, clock, now, stepTrace) } catch (error) {
         endSpanError(stepSpan, error)
         // Counted as failed, and reported: a bare count hides what went wrong.
         outcome = "failed"

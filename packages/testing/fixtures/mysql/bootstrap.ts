@@ -3,7 +3,7 @@ import {dirname,join} from "node:path"
 import {fileURLToPath} from "node:url"
 import type {Pool} from "mysql2/promise"
 
-export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql","0012_quarantine_and_retention.sql","0013_idempotency_scope_width.sql","0014_workflow_children.sql","0015_indexes_and_retention.sql","0016_dispatch_indexes.sql","0017_audit_chain.sql","0018_tenant_fairness.sql","0019_audit_reason.sql","0020_approvals.sql","0021_machine_identity.sql", "0022_webhooks.sql", "0023_data_governance.sql"] as const
+export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql","0012_quarantine_and_retention.sql","0013_idempotency_scope_width.sql","0014_workflow_children.sql","0015_indexes_and_retention.sql","0016_dispatch_indexes.sql","0017_audit_chain.sql","0018_tenant_fairness.sql","0019_audit_reason.sql","0020_approvals.sql","0021_machine_identity.sql", "0022_webhooks.sql", "0023_data_governance.sql","0024_trace_context.sql"] as const
 
 /** The statements of one fixture migration (`;`-separated, comment lines dropped). */
 export async function readMySqlMigrationStatements(name:(typeof MYSQL_FIXTURE_MIGRATIONS)[number]):Promise<string[]>{
@@ -238,3 +238,5 @@ export async function applyMySqlMachineIdentityMigration(pool:Pool):Promise<bool
 export async function applyMySqlAuditReasonMigration(pool:Pool):Promise<boolean>{return applyGuardedMySqlMigration(pool,"0019_audit_reason.sql","audit")}
 /** Applies 0023 (legal holds and the gate row), which every delete of the framework reads. */
 export async function applyMySqlDataGovernanceMigration(pool:Pool):Promise<boolean>{return applyGuardedMySqlMigration(pool,"0023_data_governance.sql")}
+/** Applies 0024 (the trace context columns of jobs and workflows). */
+export async function applyMySqlTraceContextMigration(pool:Pool):Promise<boolean>{return applyGuardedMySqlMigration(pool,"0024_trace_context.sql")}

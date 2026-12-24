@@ -9,7 +9,7 @@ import { FrameworkCoreError } from "../domain/errors"
  * and raw error messages never reach a span.
  */
 
-export type SpanKind = "internal" | "producer" | "consumer"
+export type SpanKind = "internal" | "server" | "producer" | "consumer"
 export type SpanAttributeValue = string | number | boolean
 export type SpanStatus = "ok" | "error"
 
@@ -66,6 +66,8 @@ export const SPAN_NAMES = Object.freeze({
   jobRun: "xonava.job.run",
   workflowClaim: "xonava.workflow.claim",
   workflowStep: "xonava.workflow.step",
+  httpRequest: "xonava.http.request",
+  scheduleRun: "xonava.schedule.run",
 } as const)
 
 /** Span attribute names, defined once. This is the complete allowlist: any other key is dropped by `guardTracing`. */
@@ -81,6 +83,9 @@ export const SPAN_ATTRIBUTES = Object.freeze({
   workflowType: "xonava.workflow.type",
   workflowVersion: "xonava.workflow.version",
   outboxEventType: "xonava.outbox.event_type",
+  httpMethod: "xonava.http.method",
+  routeKey: "xonava.http.route",
+  statusCode: "xonava.http.status_code",
 } as const)
 
 const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(Object.values(SPAN_ATTRIBUTES))
@@ -293,4 +298,36 @@ export function injectTraceContext(tracing: TracingPort | undefined, span: SpanH
   const carrier: TraceContextCarrier = {}
   guardTracing(tracing).inject(carrier, span)
   return parseTraceContext(carrier)
+}
+
+/** The longest stored trace context that is read back: both W3C fields at their bounds, fully escaped. */
+export const MAX_STORED_TRACE_CONTEXT_LENGTH = 1200
+
+const authorityContexts = new WeakMap<object, TraceContext>()
+
+/**
+ * Remembers the trace of the operation that captured a deferred-work authority, in this process only: the context is never part
+ * of the authority itself, so it is neither stored in it nor compared.
+ */
+export function bindAuthorityTraceContext(authority: object, context: TraceContext | undefined): void {
+  if (context !== undefined) authorityContexts.set(authority, context)
+}
+
+/**
+ * The column value a store writes for a new job or workflow instance: the explicit context, or the one of the operation that
+ * captured `authority`. `null` when there is none or it is not a valid W3C context.
+ */
+export function encodeStoredTraceContext(explicit: TraceContext | undefined, authority?: object): string | null {
+  const context = parseTraceContext(explicit ?? (authority === undefined ? undefined : authorityContexts.get(authority)))
+  return context === undefined ? null : JSON.stringify(context)
+}
+
+/** Reads a stored column: anything that is absent, over-long or not a valid W3C context is `undefined`. Never throws. */
+export function decodeStoredTraceContext(value: unknown): TraceContext | undefined {
+  if (typeof value !== "string" || value.length > MAX_STORED_TRACE_CONTEXT_LENGTH) return undefined
+  try {
+    return parseTraceContext(JSON.parse(value))
+  } catch {
+    return undefined
+  }
 }

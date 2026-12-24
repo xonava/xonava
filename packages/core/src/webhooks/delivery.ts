@@ -96,7 +96,7 @@ export function newWebhookDelivery(runtime: WebhookRuntime, endpoint: WebhookEnd
 }
 
 /** Enqueues the next attempt. The key makes a repeat of this call, after a crash or a redelivery, add nothing. */
-export async function enqueueWebhookAttempt(runtime: WebhookRuntime, delivery: WebhookDeliveryRecord, runAt?: Date): Promise<void> {
+export async function enqueueWebhookAttempt(runtime: WebhookRuntime, delivery: WebhookDeliveryRecord, runAt?: Date, traceContext?: import("../telemetry/tracing").TraceContext): Promise<void> {
   const attempt = delivery.attempts + 1
   const key = `xwh:${delivery.id}:${delivery.generation}:${attempt}`
   const request = runtime.system({ tenantId: delivery.tenantId, operationKey: WEBHOOK_DELIVERY_JOB_TYPE, correlationId: key })
@@ -106,7 +106,7 @@ export async function enqueueWebhookAttempt(runtime: WebhookRuntime, delivery: W
       requester: { scope: "system" },
       job: {
         executionScope: request.scope, jobType: WEBHOOK_DELIVERY_JOB_TYPE, jobVersion: 1, idempotencyKey: key, partitionKey: delivery.id,
-        payload: { deliveryId: delivery.id, generation: delivery.generation, attempt }, ...(runAt === undefined ? {} : { runAt }),
+        payload: { deliveryId: delivery.id, generation: delivery.generation, attempt }, ...(runAt === undefined ? {} : { runAt }), ...(traceContext === undefined ? {} : { traceContext }),
       },
       authority: createDurableExecutionAuthority({ from: { request }, causation: { kind: "operation", operationId: key }, basis: { kind: "system", reason: "webhook delivery" }, definitionVersion: 1, now: runtime.now() }),
     })
@@ -138,7 +138,7 @@ export function createWebhookPublisher(runtime: WebhookRuntime): EventPublisher 
       if (new TextEncoder().encode(body).byteLength > MAX_WEBHOOK_BODY_BYTES) throw new ValidationError(`The webhook body projected for ${envelope.eventType} exceeds ${MAX_WEBHOOK_BODY_BYTES} bytes. Fix: project fewer fields.`)
       for (const endpoint of endpoints) {
         const { delivery } = await runtime.store.insertDelivery(newWebhookDelivery(runtime, endpoint, { eventId: envelope.messageId, eventType: envelope.eventType, body }))
-        if (delivery.status === "pending" && delivery.attempts === 0 && delivery.generation === 1) await enqueueWebhookAttempt(runtime, delivery)
+        if (delivery.status === "pending" && delivery.attempts === 0 && delivery.generation === 1) await enqueueWebhookAttempt(runtime, delivery, undefined, envelope.traceContext)
       }
     },
   }
@@ -217,14 +217,14 @@ export function createWebhookDeliveryJob(runtime: WebhookRuntime): JobDefinition
     retryDelayMs: 30_000,
     retryBackoffMultiplier: 2,
     decodePayload,
-    async execute({ payload, executionScope, signal }) {
+    async execute({ payload, executionScope, signal, traceContext }) {
       if (executionScope.kind !== "tenant") throw new PermanentJobError("Webhook delivery runs in a tenant scope only")
       const tenantId = executionScope.tenantId
       const delivery = await runtime.store.getDelivery(tenantId, payload.deliveryId)
       if (delivery === null || delivery.generation !== payload.generation || delivery.status !== "pending") return { success: true }
       // Recorded already: only the next job may be missing, after a crash between the write and the enqueue.
       if (delivery.attempts >= payload.attempt) {
-        await enqueueWebhookAttempt(runtime, delivery)
+        await enqueueWebhookAttempt(runtime, delivery, undefined, traceContext)
         return { success: true }
       }
       const expected = { attempts: delivery.attempts, generation: delivery.generation }
@@ -250,7 +250,7 @@ export function createWebhookDeliveryJob(runtime: WebhookRuntime): JobDefinition
       const failures = await runtime.store.recordEndpointOutcome(tenantId, endpoint.id, outcome.success)
       if (outcome.errorClass === "gone") await runtime.stopEndpoint(tenantId, endpoint.id, "disabled", "the receiver answered 410 Gone")
       else if (!outcome.success && failures !== null && failures >= runtime.policy.autoPauseAfter) await runtime.stopEndpoint(tenantId, endpoint.id, "paused", `${failures} consecutive attempts failed`)
-      if (updated.status === "pending") await enqueueWebhookAttempt(runtime, updated, next!)
+      if (updated.status === "pending") await enqueueWebhookAttempt(runtime, updated, next!, traceContext)
       return { success: true }
     },
   }

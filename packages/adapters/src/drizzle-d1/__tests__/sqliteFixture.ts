@@ -127,7 +127,9 @@ export function applyFrameworkMigrations(d1: FakeD1): void {
   // 0013 (child workflows) alters only the framework-owned workflows table; its schema version row has no table here.
   only["0013_workflow_children.sql"] = (statement) => !statement.includes("xonava_schema_version")
   only["0022_data_governance.sql"] = only["0013_workflow_children.sql"]!
-  for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql", "0013_workflow_children.sql", "0022_data_governance.sql"]) {
+  // 0023 alters the framework-owned workflows table and the deployment-owned jobs table.
+  only["0023_trace_context.sql"] = (statement) => statement.includes("framework_workflows")
+  for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql", "0013_workflow_children.sql", "0022_data_governance.sql", "0023_trace_context.sql"]) {
     const source = readFileSync(fileURLToPath(new URL(name, MIGRATIONS_DIRECTORY)), "utf8")
     for (const line of source.split("\n")) {
       const statement = line.trim()

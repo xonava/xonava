@@ -15,6 +15,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
   readonly runtimeCapabilities: import("../bootstrap/runtimeCapabilities").RuntimeCapabilities
   readonly request?: RequestContext
   readonly services: OperationServices
+  /** The span or context every operation run of this environment is a child of (see `CreateOperationContextArgs.traceParent`). */
+  readonly traceParent?: import("../telemetry/tracing").SpanHandle | import("../telemetry/tracing").TraceContext
   readonly signal?: AbortSignal
   readonly deadline?: ExecutionDeadline
   readonly executionBudget?: ExecutionBudget

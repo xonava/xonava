@@ -24,7 +24,7 @@ import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
 import { ConfigurationError, type FencingToken } from "../domain"
 import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
-import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, injectTraceContext, parseTraceContext, type TraceContext, type TracingPort } from "../telemetry/tracing"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -312,8 +312,10 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
       const job = jobs[nextJob++]!
       // One job's failure outside executeJob's own error paths (a throwing idGenerator or clock, a context that cannot be
       // built) must stay with that job: rejecting here would strand the other claimed jobs until their leases lapse.
-      const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
-      const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
+      const enqueuedIn = parseTraceContext(job.traceContext)
+      const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "consumer", ...(enqueuedIn !== undefined ? { parent: enqueuedIn } : {}), attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
+      const runTrace = config.tracing === undefined ? undefined : injectTraceContext(config.tracing, runSpan)
+      const outcome = await executeJob({ ...config, job, log, clock, ...(runTrace !== undefined ? { runTrace } : {}) }).catch(async (error: unknown): Promise<JobOutcome> => {
         endSpanError(runSpan, error)
         log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
         return handBack({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`, "Job released: setup failed")
@@ -437,7 +439,7 @@ async function handBack(args: DispatcherConfig & { job: StoredJob; log: Dispatch
 /** Wins the execution race when the shutdown deadline arrives. */
 const RELEASE = Symbol("release")
 
-async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
+async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock; runTrace?: TraceContext }): Promise<JobOutcome> {
   const { store, registry, workerId, leaseDurationMs, log, clock } = args
   // Calls before the handler runs honour the stop signal; the handler's own outcome transitions use `store` and always land.
   const gated = stopGatedStore(args, clock)
@@ -650,6 +652,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       clock,
       assertLease: renewCurrentLease,
      }),
+    ...(args.runTrace !== undefined ? { traceContext: args.runTrace } : {}),
     payload,
   }
   let heartbeatPromise: Promise<void> | undefined

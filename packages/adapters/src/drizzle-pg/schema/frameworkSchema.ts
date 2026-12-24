@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -98,6 +98,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     updatedAt: timestamptz("updated_at").notNull().default(sql`clock_timestamp()`),
     resumeSignalId: text("resume_signal_id"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     parentId: text("parent_id"),
     childKey: text("child_key"),
@@ -162,6 +163,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     resultPayload: text("result_payload"),
     metadata: text("metadata"),
     partitionKey: text("partition_key"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     startedAt: timestamptz("started_at"),

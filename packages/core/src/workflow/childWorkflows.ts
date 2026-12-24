@@ -144,6 +144,8 @@ export interface WorkflowChildStartPlan {
   readonly variables: Readonly<Record<string, unknown>>
   readonly authority: DurableExecutionAuthorityV1
   readonly limits: WorkflowChildLimits
+  /** The starting step's trace context, so the child's steps are children of that step. */
+  readonly traceContext?: import("../telemetry/tracing").TraceContext
 }
 
 const issuedChildPlans = new WeakSet<object>()
@@ -168,6 +170,7 @@ export function planWorkflowChildren(args: {
   readonly limits: WorkflowChildLimits
   readonly definition: (type: string, version: number) => WorkflowDefinition | undefined
   readonly now: Date
+  readonly traceContext?: import("../telemetry/tracing").TraceContext
 }): readonly WorkflowChildStartPlan[] {
   return Object.freeze(args.children.map((child) => {
     const definition = args.definition(child.workflowType, child.workflowVersion)
@@ -185,6 +188,7 @@ export function planWorkflowChildren(args: {
     const plan: WorkflowChildStartPlan = Object.freeze({
       parentId: args.parent.id, key: child.key, childId, workflowType: definition.type, workflowVersion: definition.version, initialStep: definition.initialStep,
       executionScope: cloneAndFreezeDefinition(args.parent.executionScope, true), variables: cloneAndFreezeDefinition(variables, true), authority, limits: args.limits,
+      ...(args.traceContext !== undefined ? { traceContext: args.traceContext } : {}),
     })
     issuedChildPlans.add(plan)
     return plan

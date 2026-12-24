@@ -20,6 +20,8 @@ export interface StartWorkflowInput {
    * instance then fails closed when a worker claims it.
    */
   readonly authority?: DurableExecutionAuthorityV1
+  /** The trace every step of the instance continues. Stores default it to the trace of the operation that captured `authority`. */
+  readonly traceContext?: import("../telemetry/tracing").TraceContext
 }
 
 /**
