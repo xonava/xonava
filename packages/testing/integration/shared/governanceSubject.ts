@@ -195,6 +195,23 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     expect(await harness().dump()).not.toContain("asked")
   })
 
+  it("leaves a row whose retention date moved after the sweep read it", async () => {
+    await seed()
+    const carts = persistence("t1").repository<Row>(CARTS as never)
+    await carts.insert({ id: "cart-old", tenantId: "t1", customerId: "c2", createdAt: old })
+    await carts.insert({ id: "cart-scrubbed", tenantId: "t1", customerId: "c2", createdAt: old })
+    const moving = harness().holds
+    let moved = false
+    const holds: LegalHoldStore = { ...moving, active: async (tenantId) => {
+      if (!moved) { moved = true; await carts.update("cart-old", { createdAt: new Date() } as never, {} as never) }
+      return moving.active(tenantId)
+    } }
+    const [prune] = createBusinessRetentionPrunes({ entities, persistence, holds, tenants: async () => ["t1"], audit: async () => {} })
+    expect(await prune!.run(10)).toEqual({ deleted: 1 })
+    expect(await carts.findById("cart-old")).not.toBeNull()
+    expect(await carts.findById("cart-scrubbed")).toBeNull()
+  })
+
   for (const isolationLevel of ["repeatable read", "serializable"] as const) {
     it(`never deletes past a hold placed after a ${isolationLevel} transaction took its snapshot`, async ({ skip }) => {
       if (harness().dialect === "d1") skip()

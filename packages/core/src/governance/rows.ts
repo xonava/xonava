@@ -84,13 +84,26 @@ export type RowOutcome = "deleted" | "anonymized" | "unchanged" | "held"
 const versionOptions = (governed: Governed, row: Row): object =>
   governed.descriptor.versionField === undefined ? {} : { optimisticConcurrency: { expectedVersion: row[governed.descriptor.versionField] } }
 
-async function anonymize(persistence: PersistenceProvider, holds: LegalHoldStore, tenantId: string, governed: Governed, row: Row): Promise<RowOutcome> {
+/** The row by its key, while `still` holds for it: what made it due is decided by the statement that writes. */
+const rowWhere = (governed: Governed, row: Row, still: PredicateNode): PredicateNode => ({ kind: "and", filters: [Predicate.eq(governed.primaryKey, rowId(governed, row)), still] })
+
+async function anonymize(persistence: PersistenceProvider, holds: LegalHoldStore, tenantId: string, governed: Governed, row: Row, still: PredicateNode | undefined): Promise<RowOutcome> {
   return holds.shield(tenantId, async (active) => {
     if (rowHeld(active, governed, row)) return "held"
     const patch = anonymizingPatch(governed, row)
     if (Object.keys(patch).length === 0) return "unchanged"
-    await repositoryOf(persistence, governed).update(rowId(governed, row), patch, versionOptions(governed, row))
-    return "anonymized"
+    const repository = repositoryOf(persistence, governed)
+    if (still === undefined) {
+      await repository.update(rowId(governed, row), patch, versionOptions(governed, row))
+      return "anonymized"
+    }
+    try {
+      const { updatedCount } = await repository.updateOneWhere(rowWhere(governed, row, still), patch, versionOptions(governed, row))
+      return updatedCount === 0 ? "unchanged" : "anonymized"
+    } catch (error) {
+      if (error instanceof NotFoundError) return "unchanged"
+      throw error
+    }
   })
 }
 
@@ -105,13 +118,16 @@ function isReferenced(error: unknown): boolean {
 
 /**
  * Deletes or anonymizes one row. A delete carries the hold guard in its own statement. A row the database refuses to delete
- * because something references it is anonymized instead.
+ * because something references it is anonymized instead. With `still`, the write applies only while the row matches it, so a
+ * row that stopped being due after it was read is left alone.
  */
-export async function actOnRow(persistence: PersistenceProvider, holds: LegalHoldStore, tenantId: string, governed: Governed, row: Row, action: "delete" | "anonymize"): Promise<RowOutcome> {
-  if (action === "anonymize") return anonymize(persistence, holds, tenantId, governed, row)
+export async function actOnRow(persistence: PersistenceProvider, holds: LegalHoldStore, tenantId: string, governed: Governed, row: Row, action: "delete" | "anonymize", still?: PredicateNode): Promise<RowOutcome> {
+  if (action === "anonymize") return anonymize(persistence, holds, tenantId, governed, row, still)
   if (rowHeld(await holds.active(tenantId), governed, row)) return "held"
   try {
-    await repositoryOf(persistence, governed).delete(rowId(governed, row), versionOptions(governed, row))
+    const repository = repositoryOf(persistence, governed)
+    if (still === undefined) await repository.delete(rowId(governed, row), versionOptions(governed, row))
+    else if ((await repository.deleteWhere(rowWhere(governed, row, still), versionOptions(governed, row))).deletedCount === 0) return "unchanged"
     return "deleted"
   } catch (error) {
     if (error instanceof LegalHoldError) return "held"
@@ -120,6 +136,6 @@ export async function actOnRow(persistence: PersistenceProvider, holds: LegalHol
     // Nothing to anonymize with means the row would keep what it had: the failure stands. (A row an earlier run already
     // anonymized reads as unchanged.)
     if (!Object.values(governed.governance.personalFields ?? {}).some((rule) => rule === "null" || typeof rule === "object")) throw error
-    return anonymize(persistence, holds, tenantId, governed, row)
+    return anonymize(persistence, holds, tenantId, governed, row, still)
   }
 }

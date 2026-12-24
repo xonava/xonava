@@ -78,7 +78,8 @@ async function sweep(options: BusinessRetentionOptions, governed: Governed, tena
     const rows = await rowsAfter(persistence, governed, due, after, PAGE)
     for (const row of rows) {
       if (tally.deleted + tally.anonymized >= budget) break
-      const outcome = await actOnRow(persistence, options.holds, tenantId, governed, row, action)
+      // The due condition goes into the write too: a row whose date moved since it was read stays.
+      const outcome = await actOnRow(persistence, options.holds, tenantId, governed, row, action, due)
       if (outcome !== "unchanged") tally[outcome] += 1
       after = rowId(governed, row)
     }

@@ -145,6 +145,20 @@ function memory(data: Record<string, Row[]>, referenced: ReadonlySet<string> = n
           return { rows: rows().filter((row) => match(row, options.filter)).sort((a, b) => String(a.id).localeCompare(String(b.id))).slice(0, options.pagination?.pageSize ?? 100).map((row) => ({ ...row })) }
         },
         async insert(row: Row) { rows().push({ ...row }); return { ...row } },
+        async deleteWhere(filter: PredicateNode) {
+          const before = rows().length
+          for (let index = before - 1; index >= 0; index -= 1) {
+            if (!match(rows()[index]!, filter)) continue
+            if (referenced.has(rows()[index]!.id as string)) throw new BusinessRuleError("Referenced record not found")
+            rows().splice(index, 1)
+          }
+          return { deletedCount: before - rows().length }
+        },
+        async updateOneWhere(filter: PredicateNode, patch: Row) {
+          const row = rows().find((candidate) => match(candidate, filter))
+          if (row) Object.assign(row, patch)
+          return { updatedCount: row ? 1 : 0 }
+        },
         async update(id: string, patch: Row, options?: unknown) { calls.push({ method: "update", args: [id, patch, options] }); Object.assign(byId(id)!, patch); return { ...byId(id)! } },
         async delete(id: string, options?: unknown) {
           calls.push({ method: "delete", args: [id, options] })
@@ -323,6 +337,19 @@ describe("business retention", () => {
     expect(summaries).toEqual([{ tenantId: "t1", entity: "carts", deleted: 0, anonymized: 5, held: 55 }])
     expect(await prune!.count!(100)).toMatchObject({ count: 5 })
     for (const limit of [0, 1.5]) expect(() => createBusinessRetentionPrunes({} as never, limit)).toThrow(/positive integer/)
+  })
+})
+
+describe("a row that stops being due after the sweep read it", () => {
+  it.each(["delete", "erase"] as const)("is left alone by the %s action", async (action) => {
+    const entity = { ...carts, governance: { subject, retention: { after: "closedAt", days: 30, action }, personalFields: { note: "null" as const } } }
+    const t = setup({ carts: [cart("k1")] })
+    // The hold read sits between the sweep's read and its write: the date moves there.
+    const move = () => { t.data.carts![0]!.closedAt = "2099-01-01T00:00:00.000Z" }
+    const holds = { ...t.holds, active: async (tenantId: string) => { move(); return t.holds.active(tenantId) }, shield: (tenantId: string, work: never) => { move(); return t.holds.shield(tenantId, work) } }
+    const [prune] = createBusinessRetentionPrunes({ entities: [{ entity }], persistence: t.persistence, holds, tenants: async () => ["t1"], audit: async () => {} })
+    expect(await prune!.run(10)).toEqual({ deleted: 0 })
+    expect(t.data.carts).toEqual([{ ...cart("k1"), closedAt: "2099-01-01T00:00:00.000Z" }])
   })
 })
 
