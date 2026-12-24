@@ -24,6 +24,36 @@ describe("metric definitions", () => {
   })
 })
 
+describe("the metric list", () => {
+  it("is exactly this: names, kinds, units and labels are a public contract", () => {
+    expect(Object.values(METRIC_NAMES).map((metric) => `${metric.name} ${metric.kind} ${metric.unit} ${metric.labels.join(",")}`)).toEqual([
+      "xonava.http.request.duration histogram s xonava.http.route,xonava.http.method,xonava.http.status_class",
+      "xonava.operation.duration histogram s xonava.operation.key,xonava.outcome",
+      "xonava.job.run.duration histogram s xonava.job.type,xonava.outcome",
+      "xonava.job.attempts histogram {attempt} xonava.job.type,xonava.outcome",
+      "xonava.job.wait.duration histogram s xonava.job.type,xonava.outcome",
+      "xonava.outbox.delivery.attempts histogram {attempt} xonava.event.type,xonava.outcome",
+      "xonava.outbox.delivery.lag histogram s xonava.event.type,xonava.outcome",
+      "xonava.workflow.step.duration histogram s xonava.workflow.type,xonava.outcome",
+      "xonava.cache.lookups counter {lookup} xonava.cache.result",
+      "xonava.queue.depth gauge {item} xonava.queue",
+      "xonava.queue.oldest_age gauge s xonava.queue",
+      "xonava.db.duration histogram s ",
+    ])
+  })
+
+  it("accepts a label value of the longest length and one made of every allowed character, and only whole values", () => {
+    const { records, port } = recording()
+    const metrics = guardMetrics(port)
+    const put = (value: string) => { records.length = 0; metrics.record(METRIC_NAMES.queueDepth, 0, { "xonava.queue": value }); return records[0]![2]["xonava.queue"] }
+    expect(put("x".repeat(MAX_METRIC_LABEL_LENGTH))).toHaveLength(MAX_METRIC_LABEL_LENGTH)
+    expect(put("Az09_.:/-")).toBe("Az09_.:/-")
+    expect(put("ab c")).toBeUndefined()
+    expect(put("c ab")).toBeUndefined()
+    expect(createNoopMetrics().record(METRIC_NAMES.queueDepth, 1, {})).toBeUndefined()
+  })
+})
+
 describe("guardMetrics", () => {
   const lookups = METRIC_NAMES.cacheLookups
 
@@ -102,6 +132,24 @@ describe("queue metrics", () => {
 
   it.each([0, -1, 1.5, 10_001, Number.NaN])("refuses the limit %s", (limit) => {
     expect(() => assertQueueStatsLimit(limit)).toThrow(ConfigurationError)
+    expect(() => assertQueueStatsLimit(limit)).toThrow(/from 1 to 10000/)
+  })
+
+  it("accepts both ends of the range, and keeps the first of two equally old items", () => {
+    expect(() => assertQueueStatsLimit(1)).not.toThrow()
+    expect(() => assertQueueStatsLimit(10_000)).not.toThrow()
+    const first = at(5)
+    expect(summarizeQueue([first, at(5)], 5).oldestDueAt).toBe(first)
+  })
+
+  it("refuses a bad limit before it reads anything, reads nothing it was not given, and omits an absent reach", async () => {
+    const jobs = vi.fn(async () => ({ depth: 0, oldestDueAt: null }))
+    const requester = { scope: "platform", actorId: "worker" } as const
+    await expect(collectQueueMetrics({ metrics: recording().port, limit: 0, jobs: { store: { queueStats: jobs }, requester } })).rejects.toThrow(ConfigurationError)
+    expect(jobs).not.toHaveBeenCalled()
+    await expect(collectQueueMetrics({ metrics: recording().port, now, jobs: { store: { queueStats: jobs }, requester } })).resolves.toEqual({ jobs: { depth: 0, oldestDueAt: null } })
+    expect(Object.keys((jobs.mock.calls[0] as unknown as [object])[0])).toEqual(["requester", "limit", "now"])
+    await expect(collectQueueMetrics({ metrics: recording().port })).resolves.toEqual({})
   })
 
   it("records depth and age for each queue given", async () => {
@@ -123,9 +171,9 @@ describe("queue metrics", () => {
   })
 
   it.each([
-    ["jobs", { jobs: { store: {}, requester: { scope: "platform", actorId: "w" } } }, /queueStats/],
-    ["workflows", { workflows: { store: {} } }, /queueStats/],
-    ["outbox", { outbox: { store: {} } }, /listDue/],
+    ["jobs", { jobs: { store: {}, requester: { scope: "platform", actorId: "w" } } }, /job store that implements queueStats/],
+    ["workflows", { workflows: { store: {} } }, /workflow store that implements queueStats/],
+    ["outbox", { outbox: { store: {} } }, /delivery store that implements listDue/],
   ])("refuses a %s store that cannot answer", async (_queue, args, message) => {
     await expect(collectQueueMetrics({ metrics: recording().port, ...args } as never)).rejects.toThrow(message)
   })

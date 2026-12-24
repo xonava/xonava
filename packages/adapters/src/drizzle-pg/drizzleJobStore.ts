@@ -732,12 +732,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const j = this.jobs
     const due = sql`COALESCE(${j.nextAttemptAt ?? j.runAt!}, ${j.runAt!})`
     const now = sql.param(args.now ?? new Date(), j.runAt!)
-    const times: Date[] = []
-    // One read per status, so each is a range of the (status, due) index in due order.
-    for (const status of ["pending", "retrying"]) {
-      const rows = await this.db.select({ due: due.mapWith(j.runAt!) }).from(this.jobsTable).where(and(eq(j.status!, status), sql`${due} <= ${now}`, this.claimScope(args.requester, reach))).orderBy(sql`${due}`).limit(args.limit).offset(0)
-      for (const row of rows as { due: Date }[]) times.push(row.due)
-    }
+    // The literal status list is the predicate of jobs_waiting_idx: one range of that index, in due order.
+    const rows = await this.db.select({ due: due.mapWith(j.runAt!) }).from(this.jobsTable).where(and(sql`${j.status!} IN ('pending', 'retrying')`, sql`${due} <= ${now}`, this.claimScope(args.requester, reach))).orderBy(sql`${due}`).limit(args.limit).offset(0)
+    const times = (rows as { due: Date }[]).map((row) => row.due)
     return summarizeQueue(times, args.limit)
   }
 

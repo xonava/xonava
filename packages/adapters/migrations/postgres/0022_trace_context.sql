@@ -9,7 +9,7 @@ BEGIN
   IF to_regclass('framework_test.jobs') IS NOT NULL THEN
     ALTER TABLE framework_test.jobs ADD COLUMN IF NOT EXISTS trace_context text;
     -- Queue metrics read the jobs that wait, in the order they became due (collectQueueMetrics).
-    CREATE INDEX IF NOT EXISTS jobs_waiting_idx ON framework_test.jobs (status, (COALESCE(next_attempt_at, run_at)));
+    CREATE INDEX IF NOT EXISTS jobs_waiting_idx ON framework_test.jobs ((COALESCE(next_attempt_at, run_at))) WHERE status IN ('pending', 'retrying');
   END IF;
   IF to_regclass('framework_test.workflows') IS NOT NULL THEN
     ALTER TABLE framework_test.workflows ADD COLUMN IF NOT EXISTS trace_context text;
