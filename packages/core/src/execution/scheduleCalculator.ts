@@ -6,6 +6,7 @@ import type {
   ScheduleDefinition,
 } from "./types"
 import { ConfigurationError, ValidationError } from "../domain"
+import { instantsOfLocalTime, utcMs, zonedFields, zonedFormatter } from "../kernel/zonedTime"
 
 const MAX_ITERATIONS = 5256000
 
@@ -92,17 +93,6 @@ export function matchesCron(date: Date, cron: ParsedCron): boolean {
   }, cron)
 }
 
-/**
- * Date.UTC, except that years 0-99 are the years themselves (Date.UTC maps them to 1900-1999). Field overflow carries
- * like Date.UTC.
- */
-function utcMs(year: number, monthIndex: number, day = 1, hour = 0, minute = 0): number {
-  const date = new Date(0)
-  date.setUTCFullYear(year, monthIndex, day)
-  date.setUTCHours(hour, minute, 0, 0)
-  return date.getTime()
-}
-
 function localDateIsValid(local: LocalDateTime): boolean {
   const date = new Date(utcMs(local.year, local.month - 1, local.day))
   return date.getUTCFullYear() === local.year && date.getUTCMonth() + 1 === local.month && date.getUTCDate() === local.day
@@ -121,19 +111,11 @@ function hasPossibleCalendarDate(cron: ParsedCron): boolean {
 }
 
 function nextLocalMinute(local: LocalDateTime): LocalDateTime {
-  const date = new Date(utcMs(local.year, local.month - 1, local.day, local.hour, local.minute + 1))
-  return {
-    year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
-    hour: date.getUTCHours(), minute: date.getUTCMinutes(), dayOfWeek: date.getUTCDay(),
-  }
+  return utcFields(new Date(utcMs(local.year, local.month - 1, local.day, local.hour, local.minute + 1)))
 }
 
 function previousLocalMinute(local: LocalDateTime): LocalDateTime {
-  const date = new Date(utcMs(local.year, local.month - 1, local.day, local.hour, local.minute - 1))
-  return {
-    year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
-    hour: date.getUTCHours(), minute: date.getUTCMinutes(), dayOfWeek: date.getUTCDay(),
-  }
+  return utcFields(new Date(utcMs(local.year, local.month - 1, local.day, local.hour, local.minute - 1)))
 }
 
 /**
@@ -179,65 +161,52 @@ function sameLocal(a: LocalDateTime, b: LocalDateTime): boolean {
   return a.year === b.year && a.month === b.month && a.day === b.day && a.hour === b.hour && a.minute === b.minute
 }
 
-function getOffset(date: Date, timezone: string, parts: (date: Date) => LocalDateTime): number {
-  const local = parts(date)
-  return utcMs(local.year, local.month - 1, local.day, local.hour, local.minute) - date.getTime()
-}
-
-// Constructing an Intl.DateTimeFormat is far more expensive than formatting with one, and every
-// occurrence search formats many instants; cache one formatter per zone name (invalid zones are
-// never cached; the cache is bounded because zone names come from callers).
-const MAX_CACHED_FORMATTERS = 256
-const formatters = new Map<string, Intl.DateTimeFormat>()
-
 export function createIntlCronTimezoneAdapter(): CronTimezoneAdapter {
   function toLocalDateTimeParts(utcDate: Date, timezone: string): LocalDateTime {
-    let formatter = formatters.get(timezone)
-    if (formatter === undefined) {
-      try {
-        formatter = new Intl.DateTimeFormat("en-US", {
-          timeZone: timezone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
-          weekday: "short", hourCycle: "h23",
-        })
-      } catch (error) {
-        throw new ValidationError(`Invalid timezone: ${timezone}`, { timezone, cause: error })
-      }
-      if (formatters.size >= MAX_CACHED_FORMATTERS) formatters.clear()
-      formatters.set(timezone, formatter)
+    try {
+      zonedFormatter(timezone)
+    } catch (error) {
+      throw new ValidationError(`Invalid timezone: ${timezone}`, { timezone, cause: error })
     }
-    const parts = Object.fromEntries(formatter.formatToParts(utcDate).map((part) => [part.type, part.value]))
-    const dayOfWeek = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }[parts.weekday?.toLowerCase().slice(0, 3) ?? ""] ?? 0
-    return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour), minute: Number(parts.minute), dayOfWeek }
+    const { year, month, day, hour, minute, weekday } = zonedFields(utcDate, timezone)
+    return { year, month, day, hour, minute, dayOfWeek: weekday }
   }
 
   function localToUtc(local: LocalDateTime, timezone: string, disambiguation: CronDisambiguation = "skip"): Date {
     const localMs = utcMs(local.year, local.month - 1, local.day, local.hour, local.minute)
+    // Schedules have minute precision, so the clock is read to the minute.
+    const localMinuteAt = (instant: number): number => {
+      const at = toLocalDateTimeParts(new Date(instant), timezone)
+      return utcMs(at.year, at.month - 1, at.day, at.hour, at.minute)
+    }
     const offsets = new Set<number>()
-    for (const delta of [-2, -1, 0, 1, 2]) offsets.add(getOffset(new Date(localMs + delta * 86400000), timezone, (date) => toLocalDateTimeParts(date, timezone)))
-
-    const candidates = [...offsets]
-      .map((offset) => new Date(localMs - offset))
-      .filter((date) => sameLocal(toLocalDateTimeParts(date, timezone), local))
-      .sort((a, b) => a.getTime() - b.getTime())
-
+    for (const delta of [-2, -1, 0, 1, 2]) {
+      const probe = localMs + delta * 86400000
+      offsets.add(localMinuteAt(probe) - probe)
+    }
+    // Fields that only name a time by carrying over (30 February) exist nowhere.
+    const candidates = sameLocal(utcFields(new Date(localMs)), local) ? instantsOfLocalTime(localMs, offsets, localMinuteAt) : []
     if (candidates.length === 0) {
       if (disambiguation === "reject") throw new Error(`Local time does not exist in ${timezone}`)
       return new Date(Number.NaN)
     }
     if (candidates.length > 1 && disambiguation === "reject") throw new Error(`Local time is ambiguous in ${timezone}`)
-    return disambiguation === "later" ? candidates[candidates.length - 1]! : candidates[0]!
+    return new Date(disambiguation === "later" ? candidates[candidates.length - 1]! : candidates[0]!)
   }
 
   return { toLocalDateTimeParts, localToUtc }
 }
 
-function createUtcCronTimezoneAdapter(): CronTimezoneAdapter {
-  const toLocalDateTimeParts = (date: Date): LocalDateTime => ({
+function utcFields(date: Date): LocalDateTime {
+  return {
     year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
     hour: date.getUTCHours(), minute: date.getUTCMinutes(), dayOfWeek: date.getUTCDay(),
-  })
+  }
+}
+
+function createUtcCronTimezoneAdapter(): CronTimezoneAdapter {
   return {
-    toLocalDateTimeParts,
+    toLocalDateTimeParts: utcFields,
     localToUtc: (local) => new Date(utcMs(local.year, local.month - 1, local.day, local.hour, local.minute)),
   }
 }
