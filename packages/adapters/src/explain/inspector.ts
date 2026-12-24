@@ -46,7 +46,7 @@ export function createPgInspector(pool: PgInspectorPool): DatabaseInspector {
   }
   return {
     dialect: "postgres",
-    explain: (sql, params) => readOnly(async (query) => readPgPlan(await query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]))),
+    explain: (sql, params) => readOnly(async (query) => readPgPlan(await query(`EXPLAIN (VERBOSE, FORMAT JSON) ${sql}`, [...params]))),
     explainGeneric: async (sql, parameters) => {
       const client = await pool.connect()
       const query = async (text: string) => (await client.query(text)).rows

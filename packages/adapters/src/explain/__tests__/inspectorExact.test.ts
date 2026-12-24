@@ -13,12 +13,12 @@ describe("PostgreSQL inspector", () => {
     const { pool, log } = pgPool(() => plan as never)
     const result = await createPgInspector(pool).explain("SELECT * FROM t WHERE a = $1", [7])
     expect(result.accesses).toHaveLength(1)
-    expect(log).toEqual(["connect", "BEGIN READ ONLY", 'EXPLAIN (FORMAT JSON) SELECT * FROM t WHERE a = $1 [7]', "ROLLBACK", "release"])
+    expect(log).toEqual(["connect", "BEGIN READ ONLY", 'EXPLAIN (VERBOSE, FORMAT JSON) SELECT * FROM t WHERE a = $1 [7]', "ROLLBACK", "release"])
   })
   it("rolls back and releases when the plan fails, and rethrows the failure", async () => {
     const { pool, log } = pgPool(() => [], "EXPLAIN")
     await expect(createPgInspector(pool).explain("SELECT 1", [])).rejects.toThrow("boom")
-    expect(log).toEqual(["connect", "BEGIN READ ONLY", "EXPLAIN (FORMAT JSON) SELECT 1 []", "ROLLBACK", "release"])
+    expect(log).toEqual(["connect", "BEGIN READ ONLY", "EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1 []", "ROLLBACK", "release"])
   })
   it("counts a bounded number of rows, quoting the table and schema", async () => {
     const { pool, log } = pgPool(() => [{ n: "1234" }])
