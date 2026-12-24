@@ -1,6 +1,10 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import type { OperationsConfig } from "@xonava/core/admin"
 import { EXIT, parseCommandLine, runCli, UsageError, type DoctorProject, type LoadedOperations } from ".."
+import { renderExplainShapes } from "../render"
 import type { DatabaseInspector } from "../../explain"
 import type { PlanDialect, ReadPlan } from "../../explain/planReaders"
 import type { QueryShapeFile, RecordedShape } from "../../query-monitor/shapeFile"
@@ -102,5 +106,71 @@ describe("xonava explain --from", () => {
 
   it("needs an inspector", async () => {
     expect((await run(file([]), {})).code).toBe(EXIT.configuration)
+  })
+})
+
+describe("xonava explain --from, its output and refusals", () => {
+  it("renders a report line for line", () => {
+    const suggestion = { columns: ["a", "b", "c"], filterColumns: ["a", "b"], orderColumns: ["c", "d"], statement: "CREATE INDEX x;", notes: ["n1", "n2"] }
+    const bare = { ...suggestion, filterColumns: [], orderColumns: [], notes: [] }
+    const scope = { kind: "job" as const, key: "j" }
+    const finding = { table: "t", access: "full-scan" as const, meaningful: true, detail: "reads t" }
+    expect(renderExplainShapes({
+      dialect: "postgres", minRows: 10, slowMs: 5, caveat: "caveat.", skipped: 2, fullScans: 1, notMeaningful: 0, errors: 1,
+      queries: [
+        { scope, shape: "select 1", calls: 3, maxMs: 7.6, meanMs: 1, status: "full-scan", findings: [{ ...finding, suggestion }, { ...finding, suggestion: bare }, finding] },
+        { scope, shape: "select 2", calls: 1, maxMs: 1, meanMs: 1, status: "error", findings: [], message: "not planned" },
+      ],
+    })).toBe([
+      "xonava explain --from (postgres; statements from 5 ms; a table is meaningful from 10 rows)", "caveat.",
+      "", "FULL-SCAN job j: 3 calls, max 8 ms", "  select 1",
+      "  reads t", "  table t; filter columns: a, b; order columns: c, d", "  suggested index (not applied): CREATE INDEX x;", "  note: n1", "  note: n2",
+      "  reads t", "  table t; filter columns: none; order columns: none", "  suggested index (not applied): CREATE INDEX x;",
+      "  reads t",
+      "", "ERROR job j: 1 calls, max 1 ms", "  select 2", "  not planned",
+      "", "2 planned, 2 below the threshold, 1 full scans, 1 not planned.",
+    ].join("\n"))
+  })
+
+  it("reads the file from disk, up to the size limit and not beyond", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "shapes-"))
+    try {
+      const path = join(directory, "shapes.json")
+      const text = file([])
+      await writeFile(path, `${text}${" ".repeat(8 * 1024 * 1024 - text.length)}`)
+      const world = io(undefined, { inspector: inspectorOf("postgres").inspector })
+      const { readText: _unused, ...disk } = world.io
+      expect(await runCli(["--config", "c", "explain", "--from", path], disk)).toBe(EXIT.ok)
+      await writeFile(path, `${text}${" ".repeat(8 * 1024 * 1024 - text.length + 1)}`)
+      expect(await runCli(["--config", "c", "explain", "--from", path], disk)).toBe(EXIT.usage)
+      expect(world.err.join("")).toContain("is larger than 8388608 bytes")
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it("says why it refused or could not start", async () => {
+    const { inspector } = inspectorOf("postgres")
+    expect((await run(undefined, { inspector })).err).toContain('file "shapes.json" could not be read')
+    expect((await run(file([]), {})).err).toContain("has no `inspector`")
+    const none = io(file([]), {})
+    expect(await runCli(["--config", "c", "explain", "--from", "f"], { ...none.io, loadConfig: async () => ({ config }) as LoadedOperations })).toBe(EXIT.configuration)
+    expect(none.err.join("")).toContain("has no `inspector`")
+    const broken = io(file([]), { inspector })
+    expect(await runCli(["--config", "c", "explain", "--from", "f"], { ...broken.io, loadConfig: async () => ({ config: {} as OperationsConfig, project: { inspector } }) })).toBe(EXIT.configuration)
+    expect(broken.err.join("")).not.toBe("")
+  })
+
+  it("passes the row threshold on, and reports a full scan as not ok in JSON", async () => {
+    const shapes = file([entry("select a from t where b = ?")])
+    const small = await run(shapes, { inspector: inspectorOf("postgres").inspector }, "--min-rows", "6000", "--json")
+    expect(JSON.parse(small.out)).toMatchObject({ ok: true, result: { minRows: 6000, fullScans: 0, notMeaningful: 1 } })
+    const found = await run(shapes, { inspector: inspectorOf("postgres").inspector }, "--json")
+    expect(JSON.parse(found.out)).toMatchObject({ ok: false, exitCode: EXIT.findings })
+  })
+
+  it("names the flag it refuses", () => {
+    expect(() => parseCommandLine(["--config", "c", "explain", "--yes"])).toThrow("--yes does not apply to explain, which only reads")
+    expect(() => parseCommandLine(["--config", "c", "explain", "--slow-ms", "5"])).toThrow("--slow-ms selects recorded statements, so it needs --from")
+    expect(() => parseCommandLine(["--config", "c", "explain", "--from", "f", "--min-rows", "x"])).toThrow("min-rows")
+    expect(() => parseCommandLine(["--config", "c", "explain", "--from", "f", "--slow-ms", "x"])).toThrow("slow-ms")
   })
 })
