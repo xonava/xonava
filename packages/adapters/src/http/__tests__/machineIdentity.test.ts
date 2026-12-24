@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 import { createOperationServices, runOperation, type OperationDefinition } from "@xonava/core/operation"
 import { createMachineIdentity } from "@xonava/core/machine-identity"
 import { createPlanIncludeReader } from "@xonava/core/operation"
+import { createOperationClient } from "../../client/createOperationClient"
+import { createMachineIdentityRouteContracts } from "../../openapi"
 import { createCrudHandlersInternal as createCrudHandlers } from "../createCrudHandlers"
 import { API_KEY_SECURITY_SCHEME, createApiKeySessionResolver, createMachineIdentityHandlers } from "../machineIdentity"
 import { resolveEndpointRequestContext } from "../customEndpoint"
@@ -177,5 +179,35 @@ describe("management handlers", () => {
     // A bad key is refused before its body is judged.
     expect(await status(t.handlers.createAccount(t.post("{not json", t.bearer(`sk_${"a".repeat(24)}_${"A".repeat(43)}`))))).toBe(401)
     expect(() => createMachineIdentityHandlers({ machineIdentity: t.machineIdentity } as never)).toThrow()
+  })
+})
+
+describe("the typed client over the handlers", () => {
+  it("creates, lists, rotates and revokes through the route contracts", async () => {
+    const t = setup()
+    const contracts = createMachineIdentityRouteContracts()
+    const client = createOperationClient(contracts, {
+      baseUrl: "https://example.test",
+      fetch: async (input, init) => {
+        const request = new Request(input as string, init)
+        const [, , first, firstId, second] = new URL(request.url).pathname.split("/")
+        if (first === "accounts" && firstId === undefined) return request.method === "GET" ? t.handlers.listAccounts(request) : t.handlers.createAccount(request)
+        if (first === "accounts" && second === "keys") return request.method === "GET" ? t.handlers.listKeys(request, { accountId: firstId! }) : t.handlers.createKey(request, { accountId: firstId! })
+        if (first === "accounts") return t.handlers.setAccountStatus(request, { accountId: firstId! })
+        return second === "rotate" ? t.handlers.rotateKey(request, { keyId: firstId! }) : t.handlers.revokeKey(request, { keyId: firstId! })
+      },
+    })
+    const account = await client.createAccount({ body: { name: "typed", owner: "o" } })
+    if (!account.ok) throw new Error(account.error.code)
+    const params = { accountId: account.data.id }
+    const created = await client.createKey({ params, body: { scopes: [] } })
+    if (!created.ok) throw new Error(created.error.code)
+    const rotated = await client.rotateKey({ params: { keyId: created.data.key.keyId }, body: {} })
+    if (!rotated.ok) throw new Error(rotated.error.code)
+    const revoked = await client.revokeKey({ params: { keyId: rotated.data.key.keyId }, body: { includeSuccessors: true } })
+    expect(revoked.ok).toBe(true)
+    expect((await client.listKeys({ params })).ok).toBe(true)
+    expect((await client.listAccounts()).ok).toBe(true)
+    expect((await client.setAccountStatus({ params, body: { status: "disabled" } })).ok).toBe(true)
   })
 })
