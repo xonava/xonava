@@ -61,19 +61,22 @@ const LIST_WORDS = new Set([",", "(", ")", "null", "true", "false", "default"])
 const listPart = (item: Item): boolean => item.value || LIST_WORDS.has(item.text.toLowerCase())
 
 /** The index of the bracket that closes the one at `open`, or -1. */
-function closing(items: readonly Item[], open: number): number {
-  let depth = 0
-  for (let i = open; i < items.length; i += 1) {
+/** Each opening bracket's closing one, found in one pass so that a text of unclosed brackets costs no more than any other. */
+function closings(items: readonly Item[]): Map<number, number> {
+  const open: number[] = []
+  const found = new Map<number, number>()
+  for (let i = 0; i < items.length; i += 1) {
     const text = items[i]!.text
-    if (text === "(" || text === "[") depth += 1
-    else if (text === ")" || text === "]") { depth -= 1; if (depth === 0) return i }
+    if (text === "(" || text === "[") open.push(i)
+    else if (text === ")" || text === "]") { const start = open.pop(); if (start !== undefined) found.set(start, i) }
   }
-  return -1
+  return found
 }
 
 /** IN lists, ARRAY lists and VALUES rows of values only read the same whatever their length; further VALUES rows are dropped. */
 function collapse(items: readonly Item[]): Item[] {
   const out: Item[] = []
+  const closing = closings(items)
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!
     out.push(item)
@@ -81,14 +84,14 @@ function collapse(items: readonly Item[]): Item[] {
     const next = items[i + 1]
     const list = (word === "in" || word === "values") ? next?.text === "(" : word === "array" && next?.text === "["
     if (!list) continue
-    let end = closing(items, i + 1)
-    if (end === -1) continue
+    let end = closing.get(i + 1)
+    if (end === undefined) continue
     let onlyValues = end > i + 2
     for (let j = i + 2; j < end && onlyValues; j += 1) onlyValues = listPart(items[j]!)
     if (onlyValues) out.push(next!, { text: "?+", gap: false, value: true }, { ...items[end]!, gap: false })
-    else if (word === "values") out.push(...items.slice(i + 1, end + 1))
+    else if (word === "values") { for (let j = i + 1; j <= end; j += 1) out.push(items[j]!) }
     else continue
-    if (word === "values") while (items[end + 1]?.text === "," && items[end + 2]?.text === "(") { const row = closing(items, end + 2); if (row === -1) break; end = row }
+    if (word === "values") while (items[end + 1]?.text === "," && items[end + 2]?.text === "(") { const row = closing.get(end + 2); if (row === undefined) break; end = row }
     i = end
   }
   return out

@@ -62,8 +62,11 @@ describe("normaliseSql", () => {
   })
 
   it("lexes in one pass over hostile input", () => {
+    // Small under mutation instrumentation, which is many times slower and runs this once for nearly every mutant of the lexer.
+    const scale = process.env.XONAVA_MUTATION_RUN === "1" ? 0.02 : 1
     const started = performance.now()
-    for (const unit of ["/*", "'", "$a$ ", "-", "\\", "1e", "(", "in (", "values (1),"]) shape(unit.repeat(20_000))
+    for (const unit of ["/*", "'", "$a$ ", "-", "\\", "1e", "(", "in (", "values (1),"]) shape(unit.repeat(20_000 * scale))
+    expect(normaliseSql(`insert into t values (${"a,".repeat(Math.max(2_000, 100_000 * scale))}a)`, "postgres").truncated).toBe(true)
     expect(performance.now() - started).toBeLessThan(10_000)
   })
 
