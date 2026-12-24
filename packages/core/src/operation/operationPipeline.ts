@@ -210,6 +210,7 @@ function childEnvironment(parent: InternalOperationRunContext, nestingDepth: num
     requireMutationPlan: parent.requireMutationPlan,
     strictEffectTyping: parent.strictEffectTyping,
     ...(parent.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: parent.onCommittedEffectFailure } : {}),
+    ...(parent.runWithin !== undefined ? { runWithin: parent.runWithin } : {}),
   }
 }
 

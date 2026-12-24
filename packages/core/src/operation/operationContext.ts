@@ -168,6 +168,8 @@ export interface CreateOperationContextArgs {
   signal?: AbortSignal
   deadline?: ExecutionDeadline
   executionBudget?: ExecutionBudget
+  /** Runs each operation inside a labelled scope, for an observer such as the query monitor. */
+  runWithin?: import("../execution/runWithin").RunWithin
 }
 
 /** Create reusable services and persistence configuration. Effects are run-scoped only. */
@@ -208,6 +210,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.outboxSinkFactory !== undefined ? { outboxSinkFactory: args.outboxSinkFactory } : {}),
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
+    ...(args.runWithin !== undefined ? { runWithin: args.runWithin } : {}),
     requireMutationPlan: args.requireMutationPlan !== false,
     strictEffectTyping: args.strictEffectTyping !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
