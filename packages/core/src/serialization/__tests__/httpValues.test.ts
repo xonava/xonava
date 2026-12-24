@@ -8,9 +8,10 @@ describe("scalarFromText", () => {
   it.each<[string, string, unknown]>([
     ["integer", "5", 5], ["integer", "-0", -0], ["number", "1.5", 1.5], ["number", "1e+21", 1e21], ["number", "2E-2", 0.02], ["integer", "10", 10],
     ["boolean", "true", true], ["boolean", "false", false], ["string", "5", "5"],
+    ["integer", "12", 12], ["integer", "-12", -12], ["number", "0.25", 0.25], ["number", "10.25", 10.25], ["number", "1e10", 1e10], ["number", "5E12", 5e12], ["number", "5e-12", 5e-12], ["number", "12.5e+12", 12.5e12],
     // Not such a value: the text stays, and the schema refuses it.
     ["integer", "", ""], ["integer", "05", "05"], ["integer", " 5", " 5"], ["integer", "5 ", "5 "], ["number", "0x10", "0x10"], ["number", "Infinity", "Infinity"],
-    ["number", "1e400", "1e400"], ["number", ".5", ".5"], ["number", "1.", "1."], ["boolean", "1", "1"], ["boolean", "TRUE", "TRUE"],
+    ["number", "1e400", "1e400"], ["number", ".5", ".5"], ["number", "1.", "1."], ["number", "x1", "x1"], ["number", "1x", "1x"], ["number", "-", "-"], ["number", "1e", "1e"], ["number", "1.5x", "1.5x"], ["boolean", "1", "1"], ["boolean", "TRUE", "TRUE"],
   ])("reads a %s from %j", (type, text, value) => {
     expect(Object.is(scalarFromText({ type }, text), value)).toBe(true)
   })

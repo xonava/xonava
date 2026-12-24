@@ -5,15 +5,15 @@ import type { JsonSchema } from "./jsonSchemaSubset"
  * the handlers and the OpenAPI behaviour check.
  */
 
-const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+const jsonNumber = (): RegExp => /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 
 /**
  * The value a scalar schema reads from `text`: a number for `integer` and `number`, a boolean for `boolean`, else the text.
  * Text that is not such a value is returned as it is, so that validating it against the schema refuses it.
  */
 export function scalarFromText(schema: JsonSchema, text: string): unknown {
-  const type = typeof schema === "boolean" ? undefined : schema.type
-  if ((type === "integer" || type === "number") && JSON_NUMBER.test(text)) {
+  const { type } = schema as { readonly type?: unknown }
+  if ((type === "integer" || type === "number") && jsonNumber().test(text)) {
     const number = Number(text)
     return Number.isFinite(number) ? number : text
   }
