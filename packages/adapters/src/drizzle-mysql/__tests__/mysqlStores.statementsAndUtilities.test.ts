@@ -321,19 +321,20 @@ describe("MySQL atomic record backend", () => {
     expect(current).toBeNull()
   })
 
-  it("re-inserts and re-locks when a prune deletes the row before the lock, and gives up after three rounds", async () => {
+  it("gives the gap lock of a missing row back before it inserts the placeholder, and gives up after three rounds", async () => {
     let missing = 1
     const recovered = createScriptedMySqlPool((call) => (call.sql.startsWith("SELECT record") && missing-- > 0 ? [] : responder(null)(call)))
     let current: unknown = "unset"
     expect(await new MySqlAtomicRecordBackend(recovered.pool as never, "atomic_records", () => "k").transact(key, ((value: unknown) => { current = value; return { record: {}, result: 7 } }) as never)).toBe(7)
     expect(current).toBeNull()
-    expect(recovered.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(1)
+    expect(recovered.calls.filter((call) => call.sql.startsWith("INSERT INTO `atomic_records`(record_key,record,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE"))).toHaveLength(1)
     const gone = createScriptedMySqlPool(responder(undefined))
     const transition = vi.fn()
     await expect(new MySqlAtomicRecordBackend(gone.pool as never, "atomic_records", () => "k").transact(key, transition as never)).rejects.toThrow("Atomic-record row could not be locked")
     expect(transition).not.toHaveBeenCalled()
-    expect(gone.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(3)
-    expect(gone.events).toEqual(["begin", "rollback", "release"])
+    expect(gone.calls.filter((call) => call.sql.startsWith("INSERT INTO `atomic_records`(record_key,record,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE"))).toHaveLength(3)
+    expect(recovered.events).toEqual(["begin", "rollback", "begin", "commit", "release"])
+    expect(gone.events).toEqual(["begin", "rollback", "begin", "rollback", "begin", "rollback", "begin", "rollback", "release"])
   })
 
   it("refuses to commit when the locked row's update changes nothing", async () => {
@@ -397,7 +398,7 @@ describe("MySQL atomic lease backend", () => {
     expect(result).toBe("changed")
     const key = `${SCOPE}:ns:r1`
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
-      ["INSERT IGNORE INTO `app`.`app_leases`(resource_key,lease,revision) VALUES(?,NULL,0)", [key]],
+      ["INSERT INTO `app`.`app_leases`(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key", [key]],
       ["SELECT lease FROM `app`.`app_leases` WHERE resource_key=? FOR UPDATE", [key]],
       ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["UPDATE `app`.`app_leases` SET lease=?,revision=revision+1 WHERE resource_key=?", ['{"owner":"b"}', key]],
@@ -413,7 +414,7 @@ describe("MySQL atomic lease backend", () => {
     let current: unknown = "unset"
     await new MySqlAtomicLeaseBackend(scripted.pool as never).transition(resourceKey as never, ((value: unknown) => { current = value; return { lease: null, result: 1 } }) as never)
     expect(current).toBeNull()
-    expect(scripted.calls[0]!.sql).toBe("INSERT IGNORE INTO `leases`(resource_key,lease,revision) VALUES(?,NULL,0)")
+    expect(scripted.calls[0]!.sql).toBe("INSERT INTO `leases`(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key")
     expect(scripted.calls[3]!.params).toEqual([null, `${SCOPE}:ns:r1`])
   })
 

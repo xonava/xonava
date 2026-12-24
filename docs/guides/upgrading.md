@@ -17,6 +17,7 @@ sections first, then the notes for every version between your current release an
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
   - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
+  - [Upgrading to 0.11.1: from 0.11.0](#upgrading-to-0111-from-0110)
   - [Upgrading to 0.11.0: from 0.10.x](#upgrading-to-0110-from-010x)
   - [Upgrading to 0.10.2: from 0.10.1](#upgrading-to-0102-from-0101)
   - [Upgrading to 0.10.1: from 0.10.0](#upgrading-to-0101-from-0100)
@@ -297,6 +298,10 @@ table (`seal`, `seal_kid`; on MySQL also `sealed_provenance`). Before an operati
 upgrade every process, the chainer included: see [linking in the transaction](../spec/audit-chain.md#linking-in-the-transaction-012).
 Before activating sealed outbox rows, run a sealer on every writer and a verifier on every relay: see
 [outbox rows](../spec/audit-chain.md#outbox-rows).
+
+### Upgrading to 0.11.1: from 0.11.0
+
+Nothing to change: no default, migration or API differs.
 
 ### Upgrading to 0.11.0: from 0.10.x
 
