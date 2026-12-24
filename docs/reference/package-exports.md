@@ -12,6 +12,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
 | `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars, relations and include planning and execution (`prepareIncludes`, `resolveIncludePlan`, `structuralScopeFor`), the HTTP read-consistency route policy (`EntityReadConsistencyConfig`, `resolveReadConsistencyRoute`), opt-in public reads (`EntityPublicReadConfig`, `publicReadPolicyScope`, `assertEntityPublicRead`, `assertPublicReadIncludes`) |
+| `@xonava/core/bulk` | Bulk import and export: file parsers, definition and job definitions ([guide](../guides/bulk-import-export.md)) |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
@@ -46,6 +47,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose |
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
+| `@xonava/adapters/bulk` | `createBulk`: bulk jobs over the generated CRUD handlers, HTTP handlers and OpenAPI paths |
 | `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |

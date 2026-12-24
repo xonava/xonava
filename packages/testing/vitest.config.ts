@@ -8,6 +8,7 @@ export default defineConfig({
     // The adapters package depends on zod 4; a nested zod 3 here would make its ZodError checks miss schemas built by tests.
     "zod": path.resolve(import.meta.dirname, "../../node_modules/zod"),
     "@xonava/core/approval": path.resolve(import.meta.dirname, "../core/src/approval/index.ts"),
+    "@xonava/core/bulk": path.resolve(import.meta.dirname, "../core/src/bulk/index.ts"),
     "@xonava/core/domain": path.resolve(import.meta.dirname, "../core/src/domain/index.ts"),
     "@xonava/core/entity": path.resolve(import.meta.dirname, "../core/src/entity/index.ts"),
     "@xonava/core/execution": path.resolve(import.meta.dirname, "../core/src/execution/index.ts"),
@@ -35,6 +36,7 @@ export default defineConfig({
     "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption/index.ts"),
     "@xonava/core/webhooks": path.resolve(import.meta.dirname, "../core/src/webhooks/index.ts"),
     "@xonava/core": path.resolve(import.meta.dirname, "../core/src/index.ts"),
+    "@xonava/adapters/bulk": path.resolve(import.meta.dirname, "../adapters/src/bulk/index.ts"),
     "@xonava/adapters/http": path.resolve(import.meta.dirname, "../adapters/src/http/index.ts"),
     "@xonava/adapters/server": path.resolve(import.meta.dirname, "../adapters/src/server/index.ts"),
     "@xonava/adapters/drizzle-d1/schema": path.resolve(import.meta.dirname, "../adapters/src/drizzle-d1/schema/index.ts"),

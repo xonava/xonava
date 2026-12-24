@@ -312,6 +312,8 @@ The fourth creates the two tables of [webhooks](webhooks.md), which also stay em
 
 Both of these are safe to re-run. Apply all four migrations whether or not you use the features: the schema version check lists them.
 
+[Bulk import and export](bulk-import-export.md) is opt-in and needs no migration.
+
 ### Upgrading to 0.10.2: from 0.10.1
 
 Nothing to change: no default or migration differs. Audit records written before a field was declared `reveal` stay redacted.
