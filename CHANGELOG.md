@@ -7,6 +7,54 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.11.0] — 2026-12-24
+
+Governance and integrations: approvals, data governance, machine identity, webhooks, bulk import and export, access through
+related rows, and worker threads. The features are opt-in and no default changes. **Five migrations must be applied before
+0.11 starts** (PostgreSQL `0017` to `0021`, MySQL `0019` to `0023`, D1 `0018` to `0022`).
+
+### Upgrade notes
+
+1. **Apply the five migrations first**, then deploy 0.11. They are needed even if you use none of the features: the schema
+   version check lists them, and **every framework delete and prune now reads the legal-holds table** and fails without it.
+2. **MySQL: a delete refused by a foreign key is a `BusinessRuleError`**, as on PostgreSQL and D1. It was a `PersistenceError`.
+3. **A custom semantic batch provider must handle the new `check` command.** The contract suite in `@xonava/testing` tests it.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0110-from-010x) has the steps.
+
+### Added
+
+- **[Approvals](docs/guides/approvals.md)** (maker-checker, `@xonava/core/approval`). An operation that declares `approval`
+  runs only by applying a proposal that others approved, in the same transaction or atomic batch as its write.
+  `defineEntity({ approval: "required" })` refuses every other write to the entity.
+- **[Data governance](docs/guides/data-governance.md)** (`@xonava/core/governance`). Legal holds that every delete statement
+  checks, business retention, export and erasure of one subject's data as resumable requests, and per-subject data keys.
+  Erasure also covers the framework's own tables: audit, outbox, jobs, approvals and webhook deliveries.
+- **[Machine identity](docs/guides/machine-identity.md)** (`@xonava/core/machine-identity`). Service accounts and API keys
+  with hashed secrets, rotation, revocation, and scopes that only narrow and follow the work a key enqueues.
+- **[Webhooks](docs/guides/webhooks.md)** (`@xonava/core/webhooks`). Signed outbound delivery (Standard Webhooks) fed by the
+  outbox, with retries, replay, auto-pause and protection against requests to internal addresses, and a verified,
+  deduplicated inbound receiver.
+- **[Bulk import and export](docs/guides/bulk-import-export.md)** (`@xonava/core/bulk`, `@xonava/adapters/bulk`). CSV and
+  NDJSON as resumable jobs that write each row through the generated handlers with the requester's current rights.
+- **Access through related rows.** An entity can declare membership fields backed by a link table, and a policy can ask them
+  with the `includes` operator on lists, single reads and writes.
+- **[Worker threads](docs/guides/scaling.md)** for CPU-heavy jobs on Node.js (`createWorkerThreadPool`, `threadedJob`). The
+  parent keeps the claim and commits the result; the thread of a cancelled or lost job is stopped. A job handler may throw
+  `JobCapacityError` to give its claim back without using up an attempt.
+- **Audit reasons.** Audit records can carry a bounded human reason, optional or required per operation.
+- **`checkCommand`** for semantic atomic batches: asserts a row's version or condition without writing it.
+- HTTP handlers, OpenAPI contracts and typed browser client calls for approvals, governance, API keys, webhooks, imports and
+  exports. File upload and download stay raw requests.
+
+### Fixed
+
+- Row checks against policies with many alternatives are as fast as before 0.9 again; wide `or` predicates had become about a
+  third slower.
+- Generated create, update and delete on an entity with a `durable` audit guarantee answered 500. They now work on PostgreSQL
+  and MySQL. On D1, which cannot honour that guarantee, the refusal names the fix (use `atomic`).
+- Redacting email addresses in a very large text with many `@` signs is up to 11 times faster and uses less memory.
+
 ## [0.10.2] — 2026-12-23
 
 A patch release. No default changes and no migration.
