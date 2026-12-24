@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { PgAtomicRecordBackend, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, createDrizzlePgOutboxSealing, createDrizzlePgOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
-import { createOutboxSealer, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
+import { createOutboxSealer, type DurableOutboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
 import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
@@ -43,7 +43,7 @@ describe("PostgreSQL sealed outbox", () => {
     sealing: (required) => createDrizzlePgOutboxSealing({ db, table: outbox, markers, keyring: outboxKeyring, ...(required === undefined ? {} : { required }) }),
     read: async (id) => {
       const [row] = (await db.select().from(outbox)).filter((candidate) => candidate.id === id)
-      return { ...sealRecord(id), id: row!.id, type: row!.eventType, version: row!.eventVersion, payload: row!.payload, provenance: row!.provenance as never, occurredAt: row!.occurredAt, seal: undefined, ...outboxRowSeal(row!) }
+      return { ...sealRecord(id), id: row!.id, type: row!.eventType, version: row!.eventVersion, payload: row!.payload, provenance: row!.provenance as never, occurredAt: row!.occurredAt, seal: undefined, ...outboxRowSeal(row!) } as DurableOutboxRecord
     },
     scrubber: () => createDrizzlePgGovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await pool.query(text(statement), params) },

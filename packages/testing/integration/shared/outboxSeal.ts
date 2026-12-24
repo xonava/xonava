@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import { encodeExecutionScopeId, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
-import { createEnvelopeFromOutboxRecord, deliverOutboxMessage, type DurableOutboxRecord, type EventEnvelope, type OutboxDeliveryRecord, type OutboxDeliveryAdoption, type OutboxSealVerifier, type OutboxStore } from "@xonava/core/events"
+import { createEnvelopeFromOutboxRecord, deliverOutboxMessage, type DurableOutboxRecord, type EventEnvelope, type OutboxDeliveryRecord, type OutboxAdminPort, type OutboxDeliveryAdoption, type OutboxSealVerifier, type OutboxStore } from "@xonava/core/events"
 import type { FrameworkDataScrubber } from "@xonava/core/governance"
 import { auditKeyring } from "./auditChain.js"
 
@@ -11,7 +11,7 @@ export interface OutboxSealDriver {
   append(records: readonly DurableOutboxRecord[], sealed?: boolean): Promise<void>
   /** As `append`, then fails: nothing may remain. */
   appendThenFail(records: readonly DurableOutboxRecord[]): Promise<void>
-  readonly store: OutboxStore & OutboxDeliveryAdoption
+  readonly store: OutboxStore & OutboxDeliveryAdoption & Pick<OutboxAdminPort, "requeue">
   sealing(required?: boolean): { readonly verifier: OutboxSealVerifier; activate(options?: { delivery?: OutboxDeliveryAdoption; pageSize?: number }): Promise<{ rows: number; deliveries: number }> }
   /** The record a relay rebuilds from the stored row `id`, seal included. */
   read(id: string): Promise<DurableOutboxRecord>
@@ -68,7 +68,7 @@ export function defineOutboxSealScenarios(driver: OutboxSealDriver): void {
     expect(await run("m1")).toBe("dead_lettered:OUTBOX_SEAL_INVALID")
     expect(published).toEqual([])
     // A requeue verifies again.
-    await driver.store.requeue!({ messageId: "m1", scopeId: outboxScopeId })
+    await driver.store.requeue({ messageId: "m1", scopeId: outboxScopeId })
     expect(await deliver("m1")).toBe("dead_lettered:OUTBOX_SEAL_INVALID")
   })
 

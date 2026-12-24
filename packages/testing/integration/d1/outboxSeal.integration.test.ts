@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { D1AtomicRecordBackend, DrizzleEntityRegistry, createDrizzleD1GovernanceScrubber, createDrizzleD1OutboxSealing, createDrizzleD1OutboxStore, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, outboxRowSeal } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
-import { createOutboxSealer, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
+import { createOutboxSealer, type DurableOutboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
 import { outboxCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 import { defineOutboxSealScenarios, outboxKeyring, sealRecord } from "../shared/outboxSeal.js"
@@ -39,7 +39,7 @@ describe("D1 sealed outbox", () => {
     sealing: (required) => createDrizzleD1OutboxSealing({ db, table: outbox, markers, keyring: outboxKeyring, ...(required === undefined ? {} : { required }) }),
     read: async (id) => {
       const row = (await db.select().from(outbox)).find((candidate) => candidate.id === id)!
-      return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance: row.provenance as never, occurredAt: row.occurredAt as unknown as Date, ...outboxRowSeal(row) }
+      return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance: row.provenance as never, occurredAt: row.occurredAt as unknown as Date, ...outboxRowSeal(row) } as DurableOutboxRecord
     },
     scrubber: () => createDrizzleD1GovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await fixture.db.prepare(text(statement)).bind(...params).run() },

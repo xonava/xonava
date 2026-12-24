@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, createDrizzleMySqlOutboxSealing, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
-import { createOutboxSealer, type OutboxRecord } from "@xonava/core/events"
+import { createOutboxSealer, type DurableOutboxRecord, type OutboxRecord } from "@xonava/core/events"
 import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
 import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
 import { defineOutboxSealScenarios, outboxKeyring, sealRecord } from "../shared/outboxSeal.js"
@@ -40,7 +40,7 @@ describe("MySQL sealed outbox", () => {
     read: async (id) => {
       const row = (await db.select().from(outbox)).find((candidate) => candidate.id === id)!
       const provenance = (row.sealedProvenance ?? sealRecord(id).provenance) as never
-      return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance, occurredAt: row.occurredAt, ...outboxRowSeal(row) }
+      return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance, occurredAt: row.occurredAt, ...outboxRowSeal(row) } as DurableOutboxRecord
     },
     scrubber: () => createDrizzleMySqlGovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await pool.query(text(statement), params) },
