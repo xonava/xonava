@@ -451,14 +451,15 @@ export class CacheService {
         if (nonce === undefined) {
           nonce = crypto.randomUUID()
           const lifetime = Math.max(effectiveTtlMs, this.defaultTtlMs) * KEY_NONCE_LIFETIMES
-          await this.write(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER))
+          if (!await this.store(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER))) return value
           if (stale()) return value
         }
         storageKey = this.generationKey(key, generation, nonce)
       }
       // A resolver may have started before a write invalidated its tags. Its
       // generation-qualified key is intentionally no longer readable.
-      await this.write(storageKey, value, effectiveTtlMs)
+      // A refused write may still have landed, so it is fenced and listed like any other.
+      await this.store(storageKey, value, effectiveTtlMs)
       if (stale()) {
         // The invalidation raced the backend write and may have landed first.
         // Evicting is always safe; leaving the older value behind is not.
@@ -532,6 +533,20 @@ export class CacheService {
     // A direct write supersedes any tagged entry cached for this key.
     await this.remove(this.keyNonceKey(key))
     return this.write(key, value, effectiveTtlMs)
+  }
+
+  /**
+   * Keeps a value that was just resolved. The caller already has it, and a value that is not kept is only resolved again, so a
+   * backend that refuses (down, throttled, value too large) never fails the read, also in a correctness-critical cache.
+   */
+  private async store(key: string, value: unknown, ttlMs: number): Promise<boolean> {
+    try {
+      await this.adapter.set(key, value, ttlMs)
+      return true
+    } catch (error) {
+      this.reportError("set", key, error)
+      return false
+    }
   }
 
   private async write<T>(key: string, value: T, ttlMs: number): Promise<void> {

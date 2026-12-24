@@ -272,6 +272,11 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
     connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
   - **Calendar.** Date and working-time logic behind the `business-calendar` contract: UTC by default, an IANA time zone
     where the caller gives one, working hours and holidays supplied by the application. No country data.
+  - **Choosing what is cached.** Per entity: switch the list or the detail read off, so the route always reads fresh data
+    without the caller asking; an expiry time per route; and a size limit above which an answer is returned but not
+    stored. The rules live in the core cache service, so they work the same over every cache adapter (memory, Workers KV,
+    a shared store, or one an application writes); no adapter gets an option of its own. Existing entities keep their
+    behaviour.
   - **libSQL adapter,** last.
 
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
