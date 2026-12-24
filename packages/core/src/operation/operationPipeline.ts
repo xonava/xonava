@@ -97,7 +97,7 @@ export async function runComposedOperation<TInput, TResult, TCommand = unknown>(
   return execution.result
 }
 
-async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
+interface ValidatedOperationArgs<TInput, TResult, TCommand> {
   operation: OperationEnvironment
   definition: OperationDefinition<TInput, TResult, TCommand>
   input: TInput
@@ -105,7 +105,14 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   nested?: { readonly parent: InternalOperationRunContext; readonly joinTransaction: boolean; readonly scope: NestedOperationScope }
   /** Explicit composition (createOperationInvoker): not bound to the request's route. */
   composed?: boolean
-}): Promise<{ result: TResult; operation: InternalOperationRunContext; committed: boolean }> {
+}
+
+function executeValidatedOperation<TInput, TResult, TCommand>(args: ValidatedOperationArgs<TInput, TResult, TCommand>): Promise<{ result: TResult; operation: InternalOperationRunContext; committed: boolean }> {
+  const within = args.operation.runWithin
+  return within === undefined ? executeInScope(args) : within({ kind: "operation", key: String(args.definition.key) }, () => executeInScope(args))
+}
+
+async function executeInScope<TInput, TResult, TCommand>(args: ValidatedOperationArgs<TInput, TResult, TCommand>): Promise<{ result: TResult; operation: InternalOperationRunContext; committed: boolean }> {
   const committed = true
   const parent = args.nested?.parent
   // One span per run; a nested run is a child of its parent's span. Tracing is observational: startSpan never throws.
@@ -211,6 +218,7 @@ function childEnvironment(parent: InternalOperationRunContext, nestingDepth: num
     requireMutationPlan: parent.requireMutationPlan,
     strictEffectTyping: parent.strictEffectTyping,
     ...(parent.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: parent.onCommittedEffectFailure } : {}),
+    ...(parent.runWithin !== undefined ? { runWithin: parent.runWithin } : {}),
   }
 }
 

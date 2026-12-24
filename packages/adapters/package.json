@@ -182,6 +182,10 @@
       "types": "./dist/certificates/d1.d.ts",
       "default": "./dist/certificates/d1.json"
     },
+    "./query-monitor": {
+      "types": "./dist/query-monitor/index.d.ts",
+      "default": "./dist/query-monitor/index.js"
+    },
     "./cli": {
       "types": "./dist/cli/index.d.ts",
       "default": "./dist/cli/index.js"

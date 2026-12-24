@@ -11,10 +11,14 @@ export interface FetchAdapterOptions extends HttpAdapterOptions {
 export type FetchHandler = (request: Request, params?: Record<string, string>) => Promise<Response>
 
 export function createFetchHandler(handler: HttpHandler, options: FetchAdapterOptions = {}): FetchHandler {
+  return fetchHandler(handler, options)
+}
+
+function fetchHandler(handler: HttpHandler, options: FetchAdapterOptions, route?: string): FetchHandler {
   return async (request, params = {}) => {
     try {
       if (options.resolveHttpMetadata) setAdapterHttpMetadata(request, options.resolveHttpMetadata(request))
-      return await invokeHttpHandler(handler, request, params, options)
+      return await invokeHttpHandler(handler, request, params, options, route)
     } catch (error) {
       return createFrameworkErrorHandler(options)(error)
     }
@@ -64,7 +68,7 @@ export function createFetchCrudRouter(resources: Readonly<Record<string, HttpCru
   for (const mount of mounts) {
     const routes: MountRoutes = { collection: new Map(), item: new Map() }
     for (const route of crudHttpRoutes(resources[mount]!)) {
-      (route.path === "/" ? routes.collection : routes.item).set(route.method, createFetchHandler(route.handler, options))
+      (route.path === "/" ? routes.collection : routes.item).set(route.method, fetchHandler(route.handler, options, route.path === "/" ? mount : `${mount}${route.path}`))
     }
     table.set(mount, routes)
   }

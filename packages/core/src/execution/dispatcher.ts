@@ -85,6 +85,8 @@ type DispatcherLogger = TelemetryLogger
 export interface DispatcherConfig {
   store: JobStore
   registry: JobRegistry
+  /** Runs each job handler inside a labelled scope, for an observer such as the query monitor. */
+  runWithin?: import("./runWithin").RunWithin
   workerId: string
   leaseDurationMs: number
   claimLimit: number
@@ -730,7 +732,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     })
     timeoutPromise.catch(() => undefined)
     heartbeatPromise = heartbeat()
-    executionPromise = def.execute(execution)
+    executionPromise = args.runWithin === undefined ? def.execute(execution) : args.runWithin({ kind: "job", key: job.jobType }, () => def.execute(execution))
     let executionResult: JobResult
     const first = await Promise.race([executionPromise, timeoutPromise, leaseLostPromise, releasePromise])
     if (first === RELEASE) {

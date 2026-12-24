@@ -728,3 +728,20 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   under row security, because their operators are not leakproof ([guide](guides/row-level-security.md#cost)).
 - **Differential coverage** is seeded and random over one table shape; joins and included relations are covered by the include
   suite with allow-all policies, not by a differential with restrictive ones.
+
+## Query monitoring (0.12)
+
+- **Only what goes through a wrapped driver** is seen: not another pool, not a database job or trigger, and not the statements D1 runs
+  through a binding you did not wrap.
+- **Attribution needs the scope hook.** Without `runWithin`, and for the framework's own job claims, workflow and outbox runners,
+  statements are `unattributed`. Events, workflows and schedules are not scoped by the framework.
+- **Masking is strict, so some shapes lose names:** SQLite and D1 double-quoted columns outside name positions, MySQL double-quoted
+  names, and any statement with a backslash before a quote (`unparsable`). Table and column names are recorded.
+- **A D1 batch** has no time of its own per statement: D1's reported duration is used when it gives one, otherwise the whole batch's.
+  Every statement of a failed batch counts as an error.
+- **Index advice is a hint.** Plans are made without values (MySQL with a probe value), only for single-table filter and order columns
+  the statement names, and need production-sized data. Statements with the PostgreSQL `?` operator, or cut at 2,000 characters, are not
+  exported.
+- **Not measured on deployed Workers**, and not tested behind PgBouncer or with `pg-native`, `pg-cursor` or `pg-query-stream` (their
+  handlers are observed, proven only with `pg.Query` and fakes).
+

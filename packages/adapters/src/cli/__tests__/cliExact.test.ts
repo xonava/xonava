@@ -60,7 +60,7 @@ describe("usage text", () => {
         rls sql                      Print the PostgreSQL row level security script generated from the current policies (changes nothing)
         rls diff                     Compare the database with that script; exit 9 when they differ
         doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
-        explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)
+        explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>; --from <file> plans recorded query shapes, --slow-ms <n>)
         openapi diff <base> <next>   Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)
         secrets <command>            Set, list, prune and rekey the local encrypted secrets file (needs no --config; see xonava secrets --help)
 

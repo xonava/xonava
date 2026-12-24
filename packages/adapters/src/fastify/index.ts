@@ -27,7 +27,7 @@ export function createFastifyHandler(handler: HttpHandler, options: FastifyAdapt
     try {
       const body = nodeRequestBody(request.raw, request.body, maxBodyBytes)
       const fetchRequest = nodeRequest(request.raw, request.raw.url ?? '/', origin, body, abort.signal)
-      response = await invokeHttpHandler(handler, fetchRequest, plainParams(request.params), options)
+      response = await invokeHttpHandler(handler, fetchRequest, plainParams(request.params), options, request.routeOptions?.url)
     } catch (error) {
       response = createFrameworkErrorHandler(options)(error)
     }

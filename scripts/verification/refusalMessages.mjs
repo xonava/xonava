@@ -14,7 +14,7 @@ import ts from "typescript"
 
 /** Errors a developer or operator fixes by changing code, configuration or a call: the rule applies in full. */
 export const REFUSAL_CLASSES = new Set([
-  "UnsafeQueryError",
+  "UnsafeQueryError", "ShapeFileError",
   "ConfigurationError", "ReadConsistencyUnprovableError", "InvalidPolicyConfigurationError", "UnsupportedCapabilityError",
   "RuntimeCapabilityError", "TenantScopeViolationError", "TransactionUnavailableError", "AuditSinkMissingError", "AuditActorMissingError",
   "OutboxSinkMissingError", "UntypedEffectError", "EffectNotDeferrableError", "WorkflowDefinitionError", "WorkflowVersionError",
@@ -27,7 +27,7 @@ export const REFUSAL_CLASSES = new Set([
  * fixed or data-free for safety (no existence, tenant or row leaks), so the rule does not apply to them.
  */
 export const OUTCOME_CLASSES = new Set([
-  "FrameworkCoreError", "LegalHoldError", "SubjectKeyDestroyedError", "WebhookTransportError", "CapabilityError", "Error", "TypeError", "RangeError", "RequiredHeaderMissingError", "IdempotencyKeyNotAllowedError", "PreconditionRequiredError",
+  "FrameworkCoreError", "SqlLexError", "LegalHoldError", "SubjectKeyDestroyedError", "WebhookTransportError", "CapabilityError", "Error", "TypeError", "RangeError", "RequiredHeaderMissingError", "IdempotencyKeyNotAllowedError", "PreconditionRequiredError",
   "TimeoutError", "CancelledError", "UnavailableError", "ForbiddenError", "UnauthorizedError", "ConflictError", "StaleClaimError",
   "RetryablePersistenceError", "TransactionRolledBackError", "NotFoundError", "ValidationError", "BusinessRuleError", "PublicBusinessError",
   "RateLimitError", "PersistenceError", "OptimisticConcurrencyError", "ImmutableFieldViolationError", "OperationContextInactiveError",
