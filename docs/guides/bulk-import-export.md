@@ -84,7 +84,7 @@ caller may still export and list, but not each row or field, so rights narrowed 
 ## When files are removed
 
 The `bulk.cleanup.<module>` job, one of the returned job definitions, deletes the files. Register it like the others; without
-it nothing is removed and, because it is enqueued first, you will see its jobs waiting.
+it nothing is removed.
 
 | File | Removed |
 | --- | --- |
