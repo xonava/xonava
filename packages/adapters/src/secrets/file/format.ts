@@ -3,7 +3,7 @@ import { createFieldEncryption, DOCUMENT_ENVELOPE_PREFIX } from "@xonava/core/en
 import { ringKeySource, unknownKey, type KeyRing } from "./masterKeys"
 
 export const SECRETS_FILE_FORMAT = "xonava-secrets"
-export const MAX_SECRETS_FILE_BYTES = 4 * 1024 * 1024
+export const MAX_FILE_BYTES = 4 * 1024 * 1024
 export const MAX_SECRET_VALUE_BYTES = 64 * 1024
 
 export type SecretType = "text" | "binary"
@@ -67,7 +67,7 @@ function authenticate(ring: KeyRing, keyId: string, document: SecretsDocument): 
 export async function serializeDocument(ring: KeyRing, document: SecretsDocument): Promise<string> {
   const mac = await authenticate(ring, ring.active, document)
   const text = `${JSON.stringify({ format: SECRETS_FILE_FORMAT, version: 1, counter: document.counter, macKeyId: ring.active, entries: document.entries, mac }, null, 2)}\n`
-  if (Buffer.byteLength(text) > MAX_SECRETS_FILE_BYTES) throw new ConfigurationError(`The secrets file would be larger than ${MAX_SECRETS_FILE_BYTES} bytes, so it was not written. Fix: prune old versions, or use more than one file.`)
+  if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new ConfigurationError(`The secrets file would be larger than ${MAX_FILE_BYTES} bytes, so it was not written. Fix: prune old versions, or use more than one file.`)
   return text
 }
 

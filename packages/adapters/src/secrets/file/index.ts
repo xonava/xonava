@@ -1,9 +1,9 @@
+import { createEncryptedSecretsFile, type EncryptedSecretsFile, type EncryptedSecretsFileOptions } from "./secretsFile"
+
 export { createEncryptedFileSecretProvider, type EncryptedFileSecretProviderOptions } from "./provider"
 export { generateMasterKey, type EncryptedSecretsFile, type EncryptedSecretsFileOptions, type SecretListing, type SecretWriteOptions } from "./secretsFile"
 export type { SecretType } from "./format"
 export type { MasterKeys, MasterKeySource } from "./masterKeys"
-
-import { createEncryptedSecretsFile, type EncryptedSecretsFile, type EncryptedSecretsFileOptions } from "./secretsFile"
 
 /** The writer of a secrets file: set, list, prune and rekey. It is what `xonava secrets` uses. */
 export function openEncryptedSecretsFile(options: EncryptedSecretsFileOptions): EncryptedSecretsFile {

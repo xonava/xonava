@@ -1,11 +1,11 @@
 import { ConfigurationError, NotFoundError, ValidationError } from "@xonava/core/domain"
 import { positiveInteger } from "../request"
 import { withFileLock, type WriteOptions } from "./atomicWrite"
-import { isSecretName, keyIdOf, MAX_SECRET_VALUE_BYTES, MAX_SECRETS_FILE_BYTES, openEntry, parseDocument, sealEntry, serializeDocument, type SecretsDocument, type SecretType, type StoredSecret } from "./format"
+import { isSecretName, keyIdOf, MAX_SECRET_VALUE_BYTES, MAX_FILE_BYTES, openEntry, parseDocument, sealEntry, serializeDocument, type SecretsDocument, type SecretType, type StoredSecret } from "./format"
 import { inspectPrivateFile, readPrivateFile, requireFile, stampOf, type FileRules } from "./guardedFile"
 import { keyRing, MASTER_KEY_FORMAT, MAX_MASTER_KEY_BYTES, parseKeyRing, type KeyRing, type MasterKeySource } from "./masterKeys"
 
-export const SECRETS_RULES: FileRules = { what: "secrets file", maxBytes: MAX_SECRETS_FILE_BYTES }
+export const SECRETS_RULES: FileRules = { what: "secrets file", maxBytes: MAX_FILE_BYTES }
 export const KEY_RULES: FileRules = { what: "master key file", maxBytes: MAX_MASTER_KEY_BYTES }
 
 const NO_KEYS = "No master keys were given. Fix: pass masterKeys as { active, keys }, as that JSON from an environment variable, or as { file }."
