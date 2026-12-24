@@ -40,7 +40,7 @@ export function createItemBulk(items: CompiledEntityDefinition<Record<string, un
 | --- | --- |
 | `objects` | An [object store](../spec/object-store.md) for the uploaded and exported files. |
 | `jobs`, `progress` | The job store and job progress store of your database. No new table or migration is needed. |
-| `resolveSession(authority)` | The requester's session **as it is now**, or `null` when they may no longer act. It is asked before every batch, so read current roles. |
+| `resolveSession(authority)` | The requester's session **as it is now**, or `null` when they may no longer act. It is asked before every batch, so read current roles. For a job an API key started, see below. |
 | `reportError` | Optional; receives the unexpected errors of the job's writes. |
 
 `CrudRuntime.cursorIntegrity` is needed for export, and `adapterDeps.createIdempotencyPort` for import. An entity with audit
@@ -67,6 +67,14 @@ set an empty string. An NDJSON `null` does clear a field that your validation ac
 
 A file that is not valid UTF-8 or CSV, has an unknown, repeated or missing column, or is over a limit is refused before the
 first row is written. `onError: "stop"` ends the job at the first refused row; rows written before it stay.
+
+### Jobs started with an API key
+
+The job runs under the key's scopes. The key needs `import` with `create` or `update` (or both, for upsert), or `export` with
+`read`. Give the dispatcher `authorityRevalidator: identity.authorityRevalidator()`, and answer `resolveSession` with
+`authority.provenance.actor` and `subject` themselves and `authority.scope`: a copy, or a principal without the key's
+restriction, stops the job. A key revoked or expired before an attempt starts stops the job; an attempt that is already
+running finishes unless `resolveSession` returns `null`. Cancel the job to stop it. The files are still removed.
 
 ## Export
 

@@ -26,7 +26,8 @@ generated handlers, HTTP). Guide: [bulk import and export](../guides/bulk-import
 1. Each row MUST be written by the entity's create or update handler, so validation, access decisions, field rules, tenant
    scope, encryption, audit, outbox, cache invalidation and idempotency are those of the API.
 2. The requester's durable execution authority MUST be resolved again before each batch; when it no longer allows the action,
-   the job stops. The row's own decision is taken at the write.
+   the job stops. The row's own decision is taken at the write. A job an API key started MUST run under that key's restriction,
+   never under the whole rights of its account.
 3. Each row is committed with the idempotency receipt `bulk:<jobId>:<row>`. The checkpoint (offset, row, counts) is job
    progress, written under the job's fence after each row; for update and upsert the chosen action, id and version are saved
    before the write. A repeated attempt therefore writes no row twice and skips none. Rows are **not** grouped into one
@@ -50,6 +51,7 @@ generated handlers, HTTP). Guide: [bulk import and export](../guides/bulk-import
 2. The cleanup MUST NOT delete while a job using the files is queued or running, or before an export's `expiresAt`; it enqueues
    itself again. Deleting a missing object is success.
 3. A successful import MUST delete the uploaded data, keeping its description until the cleanup.
+4. The cleanup MUST NOT depend on the API key that uploaded or exported: it runs after that key is revoked or expired.
 
 ## Access
 

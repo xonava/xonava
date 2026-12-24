@@ -67,7 +67,8 @@ scheme in your OpenAPI `securitySchemes`.
 
 Work a key enqueues carries the key's restriction. Give the dispatchers
 `authorityRevalidator: identity.authorityRevalidator(hostRevalidator)`: before each run it asks whether the key is
-still live. Without it, work enqueued by a key does not run.
+still live. Without it, work enqueued by a key does not run. For
+[bulk import and export](bulk-import-export.md) see the guide there.
 
 ## 6. Rotate, revoke, prune
 

@@ -19,12 +19,12 @@ import {
   type BulkImportCheckpoint,
   type BulkImportPayload,
 } from "@xonava/core/bulk"
-import { ConfigurationError, ConflictError, NotFoundError, executionScopesEqual, RequiredHeaderMissingError, UnauthorizedError, ValidationError, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, NotFoundError, executionScopesEqual, principalRestriction, RequiredHeaderMissingError, UnauthorizedError, ValidationError, type RequestContext } from "@xonava/core/domain"
 import { buildAuditRecord } from "@xonava/core/events"
 import { JobIdempotencyConflictError, type JobProgressPort, type JobStore, type StoredJob } from "@xonava/core/execution"
 import type { ObjectStore } from "@xonava/core/object-store"
 import { canonicalJsonString } from "@xonava/core/serialization"
-import { createDurableExecutionAuthority } from "@xonava/core/security"
+import { createDurableExecutionAuthority, durableProvenanceFromRequest, type DurableExecutionAuthorityV1 } from "@xonava/core/security"
 import { resolveCsrfRequired } from "../http/createFrameworkWriteHandler"
 import { normalizeCrudRequest } from "../http/crudHandlers/shared"
 import { frameworkJson } from "../http/handleFrameworkCoreError"
@@ -70,6 +70,19 @@ const RESERVED_QUERY = ["cursor", "before", "limit", "page", "pageSize", "fields
 
 const encoder = new TextEncoder()
 const hash = (text: string): string => createSha256().update(encoder.encode(text)).digestHex()
+
+type Provenance = DurableExecutionAuthorityV1["provenance"]
+
+/**
+ * Removing files is the framework's own work. Stored with the restriction of an API key it would be refused once that key is
+ * revoked, expired or rotated away, and the files would stay for good.
+ */
+function withoutKeyRestriction(provenance: Provenance): Provenance {
+  if (principalRestriction(provenance.actor) === undefined) return provenance
+  const { id, kind } = provenance.actor
+  const actor = { id, kind, authentication: { kind: "authenticated" as const, method: "xonava-bulk-cleanup", authenticatedAt: provenance.issuedAt } }
+  return { ...provenance, actor, subject: actor }
+}
 
 export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   const { definition, runtime, ports, objects, jobs, progress, jobTimeoutMs } = deps
@@ -162,7 +175,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       scope: context.scope as Exclude<RequestContext["scope"], { kind: "application" }>,
       actorId: context.identity.actor.id,
       authority: createDurableExecutionAuthority({
-        from: { request: context },
+        from: { provenance: withoutKeyRestriction(durableProvenanceFromRequest(context)) },
         causation: { kind: "operation", operationId: context.requestId, operationKey: `${moduleKey}.cleanup` },
         basis: { kind: "system", reason: "bulk-file-cleanup" },
         definitionVersion: 1,
