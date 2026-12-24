@@ -9,6 +9,7 @@ export default defineConfig({
     "zod": path.resolve(import.meta.dirname, "../../node_modules/zod"),
     "@xonava/core/approval": path.resolve(import.meta.dirname, "../core/src/approval/index.ts"),
     "@xonava/core/bulk": path.resolve(import.meta.dirname, "../core/src/bulk/index.ts"),
+    "@xonava/core/business-calendar": path.resolve(import.meta.dirname, "../core/src/business-calendar/index.ts"),
     "@xonava/core/domain": path.resolve(import.meta.dirname, "../core/src/domain/index.ts"),
     "@xonava/core/entity": path.resolve(import.meta.dirname, "../core/src/entity/index.ts"),
     "@xonava/core/execution": path.resolve(import.meta.dirname, "../core/src/execution/index.ts"),
