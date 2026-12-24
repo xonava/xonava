@@ -27,7 +27,7 @@ describe("signature boundaries", () => {
     for (const id of ["", "x".repeat(256), "a b", "a.b", "é"]) expect(() => sign({ id }), id).toThrow(/message id/)
     expect(sign({ timestamp: 0 })["webhook-timestamp"]).toBe("0")
     for (const timestamp of [-1, 1.5, Number.NaN]) expect(() => sign({ timestamp })).toThrow(/whole seconds/)
-    expect(sign({ secrets: Array(16).fill(secretOf(32)) })["webhook-signature"].split(" ")).toHaveLength(16)
+    expect(sign({ secrets: Array(16).fill(secretOf(32)) })["webhook-signature"]!.split(" ")).toHaveLength(16)
     for (const secrets of [[], Array(17).fill(secretOf(32))]) expect(() => sign({ secrets })).toThrow(/1 to 16/)
   })
 
