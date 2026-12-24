@@ -1,3 +1,4 @@
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, injectTraceContext, startSpan, type TracingPort } from "../telemetry/tracing"
 import { validateReleaseOptions, reportUnsettled, DEFAULT_RELEASE_GRACE_MS } from "./release"
 import { guardIo } from "../operation/ioGuard"
 import { JOB_STORE_IO, SCHEDULE_STORE_IO } from "../operation/ioPorts"
@@ -124,6 +125,8 @@ export async function materializeDueSchedules(args: {
   now?: Date
   tzAdapter?: CronTimezoneAdapter
   telemetry?: TelemetryPort
+  /** Optional tracing: a `xonava.schedule.run` span per claimed schedule; the jobs it enqueues continue it. */
+  tracing?: TracingPort
   leaseDurationMs?: number
   /** Injectable clock and cancellable timers for lease renewal. */
   renewalClock?: ScheduleRenewalClock
@@ -218,6 +221,8 @@ export async function materializeDueSchedules(args: {
     args.releaseSignal?.addEventListener("abort", onRelease, { once: true })
     // Without a valid counter the backoff cannot be sized: the claim is reported as failed and its lease left to lapse.
     const failureCountValid = isScheduleFailureCount(claim.consecutiveFailures)
+    const scheduleSpan = startSpan(args.tracing, SPAN_NAMES.scheduleRun, { kind: "producer", attributes: { [SPAN_ATTRIBUTES.jobType]: String(claim.jobType), [SPAN_ATTRIBUTES.jobVersion]: claim.jobVersion } })
+    const scheduleTrace = args.tracing === undefined ? undefined : injectTraceContext(args.tracing, scheduleSpan)
     try {
       if (!failureCountValid) throw new ConfigurationError(`Schedule ${claim.scheduleId} was claimed without a valid consecutiveFailures count; the ScheduleStore must return the persisted failure counter.`)
       renewal = startLeaseRenewal({
@@ -398,6 +403,7 @@ export async function materializeDueSchedules(args: {
           runAt: singleRun ? now : occurrence,
           idempotencyKey,
           correlationId: scheduleCorrelationId(claim.scheduleId),
+          ...(scheduleTrace !== undefined ? { traceContext: scheduleTrace } : {}),
           // queue overlap serializes execution: at most one occurrence of this
           // schedule runs at a time because claimDue never admits a second job
           // of the same partition while one is running.
@@ -444,6 +450,7 @@ export async function materializeDueSchedules(args: {
 
       result.schedulesProcessed++
     } catch (error) {
+      endSpanError(scheduleSpan, error)
       // Interrupted by the shutdown deadline: not a failure of this schedule.
       if (args.releaseSignal?.aborted === true) {
         interrupted = true
@@ -491,6 +498,8 @@ export async function materializeDueSchedules(args: {
 
       result.errors.push(msg)
     } finally {
+      // A no-op when the span already ended as failed.
+      endSpanOk(scheduleSpan)
       args.releaseSignal?.removeEventListener("abort", onRelease)
       clearTimeout(grace)
       await releasing

@@ -3,7 +3,7 @@ import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { defineWorkflow } from "../workflowDefinition"
 import { dispatchWorkflows, type WorkflowDispatcherClock } from "../workflowDispatcher"
 import { createWorkflowRegistry } from "../workflowRegistry"
-import type { WorkflowClaim, WorkflowInstance, WorkflowStepResult } from "../types"
+import type { WorkflowClaim, WorkflowInstance, WorkflowStepContext, WorkflowStepResult } from "../types"
 import type { WorkflowStore } from "../store"
 import { ValidationError } from "../../domain/errors"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, type TracingPort } from "../../telemetry/tracing"
@@ -17,15 +17,15 @@ function instance(): WorkflowInstance {
   return { id: "wf-SECRET-1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "tenant", tenantId: "tenant-SECRET" }, status: "pending", currentStep: "reserve", variables: { note: "variables-SECRET" }, stepAttempt: 1, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 1, leaseOwner: "worker", claimToken: "token", leaseExpiresAt: new Date(at.getTime() + 600), createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "tenant-SECRET" }) } as WorkflowInstance
 }
 
-function run(execute: () => Promise<WorkflowStepResult>, tracing: TracingPort, failClaim = false) {
-  const claim: WorkflowClaim = { instance: instance(), fence: workflowFence("wf-SECRET-1", "worker", "token") }
+function run(execute: (context: WorkflowStepContext) => Promise<WorkflowStepResult>, tracing: TracingPort | undefined, failClaim = false, stored: Partial<WorkflowInstance> = {}, metrics?: import("../../telemetry/metrics").MetricsPort) {
+  const claim: WorkflowClaim = { instance: { ...instance(), ...stored }, fence: workflowFence("wf-SECRET-1", "worker", "token") }
   const store = {
     claimDue: async () => { if (failClaim) throw new TypeError("db down"); return [claim] },
     renewLease: async () => true, assertLease: async () => true, commit: async () => true,
   } as unknown as WorkflowStore
   const registry = createWorkflowRegistry()
   registry.register(defineWorkflow({ type: "order", version: 2, initialStep: "reserve", steps: { reserve: { name: "reserve", datasource: "primary", execute, retry: { maxAttempts: 1, initialDelayMs: 1, backoffMultiplier: 1, maxDelayMs: 1, jitter: "none" } } }, decodeVariables: (value) => value as Record<string, unknown> }))
-  return dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, tracing })
+  return dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, ...(tracing === undefined ? {} : { tracing }), ...(metrics === undefined ? {} : { metrics }) })
 }
 
 describe("workflow dispatcher spans", () => {
@@ -54,5 +54,32 @@ describe("workflow dispatcher spans", () => {
   it("is unaffected by a tracer that throws", async () => {
     const throwing: TracingPort = { startSpan: () => { throw new Error("down") }, inject: () => { throw new Error("down") }, extract: () => { throw new Error("down") } }
     await expect(run(async () => ({ kind: "complete" }), throwing)).resolves.toMatchObject({ claimed: 1, advanced: 1 })
+  })
+
+  it("runs a step as a child of the context the instance was started in, and hands the step its own", async () => {
+    const tracing = createRecordingTracing()
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    let seen: unknown
+    await run(async (context) => { seen = context.traceContext; return { kind: "complete" } }, tracing, false, { traceContext: { traceparent } })
+    const span = tracing.byName(SPAN_NAMES.workflowStep)[0]!
+    expect(span).toMatchObject({ traceId: "0af7651916cd43dd8448eb211c80319c", parentSpanId: "b7ad6b7169203331" })
+    expect(seen).toEqual({ traceparent: `00-${span.traceId}-${span.spanId}-01` })
+  })
+
+  it("starts a new trace for a malformed stored context, and gives no context without a port", async () => {
+    const tracing = createRecordingTracing()
+    await run(async () => ({ kind: "complete" }), tracing, false, { traceContext: { traceparent: "junk" } })
+    expect(tracing.byName(SPAN_NAMES.workflowStep)[0]!.parentSpanId).toBeUndefined()
+    let present = true
+    await run(async (context) => { present = "traceContext" in context; return { kind: "complete" } }, undefined)
+    expect(present).toBe(false)
+  })
+})
+
+describe("workflow dispatcher metrics", () => {
+  it("records the step duration by workflow type and outcome", async () => {
+    const records: [string, Record<string, string>][] = []
+    await run(async () => ({ kind: "complete" }), undefined, false, {}, { record: (metric, _value, labels) => { records.push([metric.name, { ...labels } as Record<string, string>]) } })
+    expect(records).toEqual([["xonava.workflow.step.duration", { "xonava.workflow.type": "order", "xonava.outcome": "advanced" }]])
   })
 })

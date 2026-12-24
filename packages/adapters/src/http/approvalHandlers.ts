@@ -1,3 +1,4 @@
+import { observeHttpRequest, operationTracing } from "./httpTelemetry"
 import type { ApprovalService } from "@xonava/core/approval"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
@@ -103,7 +104,8 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
   function read(name: "get" | "list", run: (environment: OperationEnvironment, request: Request, context?: { params?: Promise<unknown> }) => Promise<unknown>): Handler {
     const routeKey = `${moduleKey}.${name}`
     if (!Object.hasOwn(options.requestNormalization.routeBindings, routeKey)) throw new ConfigurationError(`Approval handlers have no route binding "${routeKey}", so no request can reach it. Fix: add a route binding with that key to the normalization.`)
-    return async (request, context) => {
+    const spanRouteKey = options.requestNormalization.routeBindings[routeKey]!.routeKey
+    return (request, context) => observeHttpRequest(options.adapterDeps, request, spanRouteKey, async (traceParent) => {
       let metadata = resolveRequestMetadata(request)
       try {
         const deps = options.adapterDeps
@@ -118,6 +120,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
         const environment = createOperationContext({
           persistence: createTenantScopedPersistenceProvider(options.createPersistence(requestContext), tenantOf(requestContext)),
           runtimeCapabilities: options.runtimeCapabilities, request: requestContext, signal: request.signal,
+          ...operationTracing(deps, traceParent),
         })
         const response = frameworkJson(await run(environment, request, context))
         response.headers.set("x-request-id", metadata.requestId)
@@ -125,7 +128,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
       } catch (error) {
         return frameworkErrorResponse(error, request, metadata)
       }
-    }
+    })
   }
 
   return Object.freeze({

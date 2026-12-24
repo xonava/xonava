@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { createRecordingTracing } from "../../telemetry/__tests__/recordingTracing"
 import { jobFence, scheduleFence } from "./fenceFixtures"
 import { materializeDueSchedules, type ScheduleRenewalClock } from "../scheduleDispatcher"
 import type { JobStore } from "../types"
@@ -518,5 +519,31 @@ describe("schedule dispatcher", () => {
       expect(result.errors.join(" ")).toMatch(/AUTHORITY_SCOPE_MISMATCH/)
       expect(result.errors.join(" ")).toMatch(/AUTHORITY_DEFINITION_VERSION_MISMATCH/)
     })
+  })
+})
+
+describe("materializeDueSchedules tracing", () => {
+  const now = new Date("2026-08-01T10:30:00Z")
+
+  it("starts one trace per claimed schedule, which the enqueued job continues", async () => {
+    const tracing = createRecordingTracing()
+    const stores = makeStores([makeClaim()])
+    await materializeDueSchedules({ ...stores, workerId: "worker-1", now, tracing })
+    const [span] = tracing.byName("xonava.schedule.run")
+    expect(span).toMatchObject({ kind: "producer", status: "ok", attributes: { "xonava.job.type": "test.job", "xonava.job.version": 1, "xonava.outcome": "ok" } })
+    expect(stores.enqueued[0]!.job.traceContext).toEqual({ traceparent: `00-${span!.traceId}-${span!.spanId}-01` })
+    expect(JSON.stringify(tracing.spans)).not.toContain("schedule-1")
+  })
+
+  it("ends the span as failed when the schedule cannot be processed, and adds no context without a port", async () => {
+    const tracing = createRecordingTracing()
+    const failing = makeStores([makeClaim()])
+    failing.enqueue.mockRejectedValueOnce(new TypeError("down"))
+    await materializeDueSchedules({ ...failing, workerId: "worker-1", now, tracing })
+    expect(tracing.byName("xonava.schedule.run")[0]).toMatchObject({ status: "error", attributes: { "xonava.outcome": "error", "xonava.error.class": "TypeError" } })
+
+    const plain = makeStores([makeClaim()])
+    await materializeDueSchedules({ ...plain, workerId: "worker-1", now })
+    expect("traceContext" in plain.enqueued[0]!.job).toBe(false)
   })
 })

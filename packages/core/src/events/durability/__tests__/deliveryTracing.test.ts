@@ -151,3 +151,16 @@ describe("inbox consume spans", () => {
     expect(result).toMatchObject({ outcome: "processed", result: "done" })
   })
 })
+
+describe("outbox delivery metrics", () => {
+  it("records attempts and lag by event type and outcome, and no id", async () => {
+    const records: [string, number, Record<string, string>][] = []
+    const metrics = { record: (metric: { name: string }, value: number, labels: Record<string, string>) => { records.push([metric.name, value, { ...labels }]) } }
+    const envelope = envelopeWith()
+    await deliverOutboxMessage({ store: outbox(envelope), publisher: { publish: async () => { throw new Error("down") } }, key: { messageId: envelope.messageId, scopeId }, owner: "r", leaseMs: 1000, metrics })
+    expect(records.map(([name]) => name)).toEqual(["xonava.outbox.delivery.attempts", "xonava.outbox.delivery.lag"])
+    expect(records[0]).toEqual(["xonava.outbox.delivery.attempts", 1, { "xonava.event.type": "order.placed", "xonava.outcome": "retry_scheduled" }])
+    expect(records[1]![1]).toBeGreaterThanOrEqual(0)
+    expect(JSON.stringify(records)).not.toContain("SECRET")
+  })
+})

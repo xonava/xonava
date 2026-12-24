@@ -71,13 +71,13 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
       expect((await pool.query(`SELECT count(*)::int AS n FROM ${schema}.xonava_schema_version WHERE migration_id = '0010_remaining_framework_tables'`)).rows[0].n).toBe(1)
       await expect(assertPgFrameworkSchemaVersion(pool, { schema })).resolves.toBeUndefined()
     }
-    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note", "status", "priority", "run_at", "completed_at", "scope", "tenant_id"])
+    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note", "status", "priority", "run_at", "completed_at", "scope", "tenant_id", "trace_context"])
   })
 
   it("gives a new database every column the earlier files add to jobs, schedules and workflows", async () => {
     expect(await columns(FRESH, "jobs")).toEqual(expect.arrayContaining(["scope_key", "authority", "partition_key"]))
     expect(await columns(FRESH, "schedules")).toEqual(expect.arrayContaining(["scope_key", "failure_count", "authority"]))
     expect((await pool.query(`SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'jobs' ORDER BY indexname`, [FRESH])).rows.map((row) => row.indexname)).toEqual(
-      ["jobs_claim_idx", "jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx", "jobs_pkey", "jobs_tenant_claim_idx"])
+      ["jobs_claim_idx", "jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx", "jobs_pkey", "jobs_tenant_claim_idx", "jobs_waiting_idx"])
   })
 })

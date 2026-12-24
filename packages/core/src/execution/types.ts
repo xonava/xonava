@@ -38,6 +38,11 @@ export interface NewJob {
    * Set to a schedule identity so queued schedule occurrences never overlap.
    */
   partitionKey?: string
+  /**
+   * The trace the job run continues. Stores default it to the trace of the operation that captured `authority`. Observational
+   * only: it is not part of the idempotency fingerprint or of the authority.
+   */
+  traceContext?: import("../telemetry/tracing").TraceContext
 }
 
 /**
@@ -92,6 +97,8 @@ export interface StoredJob {
   metadata: Record<string, unknown> | null
   /** Serialization partition; at most one job per non-null partition runs at a time. */
   partitionKey: string | null
+  /** The W3C trace context captured at enqueue. Absent for a job enqueued untraced, or by a store without the column. */
+  traceContext?: import("../telemetry/tracing").TraceContext | undefined
   /**
    * The execution authority captured when the job was enqueued (the only source of the identity a worker runs it as). Null or
    * absent for a row written before 0.4.3 or enqueued without one: such a job fails closed (see `DispatcherConfig.legacyAuthority`).
@@ -583,6 +590,11 @@ export interface JobStore {
    * bound (the built-in stores stop at 1000): read any positive value as "some are waiting", not as the exact number.
    */
   countWithoutAuthority?(args: { requester: JobRequester; reach?: "all-tenants" } & IoArgs): Promise<number>
+  /**
+   * Optional. The jobs due at `now` that wait to be claimed, counted up to `limit`, and when the longest waiting of them
+   * became due. Read by `collectQueueMetrics`; it claims nothing.
+   */
+  queueStats?(args: { requester: JobRequester; reach?: "all-tenants"; limit: number; now?: Date } & IoArgs): Promise<import("./queueMetrics").QueueStats>
 }
 
 export class JobIdempotencyConflictError extends Error {
@@ -657,6 +669,8 @@ export interface JobExecutionContext {
    */
   authority: ExecutionAuthorityContext
   correlationId: string
+  /** The context of this run's span when tracing is configured: pass it to `createOperationContext` as `traceParent`, or to a new job. */
+  traceContext?: import("../telemetry/tracing").TraceContext
   startedAt: Date
   deadline?: number
   signal?: AbortSignal

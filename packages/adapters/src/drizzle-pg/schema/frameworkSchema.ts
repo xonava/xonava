@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0023_audit_coverage"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -99,6 +99,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     updatedAt: timestamptz("updated_at").notNull().default(sql`clock_timestamp()`),
     resumeSignalId: text("resume_signal_id"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     parentId: text("parent_id"),
     childKey: text("child_key"),
@@ -163,6 +164,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     resultPayload: text("result_payload"),
     metadata: text("metadata"),
     partitionKey: text("partition_key"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     startedAt: timestamptz("started_at"),
@@ -170,6 +172,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_waiting_idx`).on(sql`COALESCE(next_attempt_at, run_at)`).where(sql.raw("status = ANY (ARRAY['pending', 'retrying'])")),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
     index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),

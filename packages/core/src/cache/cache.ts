@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../telemetry/metrics"
 import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
@@ -316,6 +317,8 @@ export interface CacheConfig {
    * saw an invalidation complete before sending the request could observe.
    */
   recheckOnHit?: boolean
+  /** Optional metrics: one `xonava.cache.lookups` count per `get` and `getOrSet`. */
+  metrics?: MetricsPort
 }
 
 export interface CacheTelemetry {
@@ -361,6 +364,7 @@ export class CacheService {
   private readonly telemetry: TelemetryPort | CacheTelemetry | undefined
   private readonly correctnessCritical: boolean
   private readonly recheckOnHit: boolean
+  private readonly metrics: MetricsPort | undefined
 
   constructor(config: CacheConfig & { adapter: CacheAdapter }) {
     this.adapter = config.adapter
@@ -371,6 +375,7 @@ export class CacheService {
     this.telemetry = config.telemetry
     this.correctnessCritical = config.correctnessCritical === true
     this.recheckOnHit = config.recheckOnHit !== false
+    this.metrics = config.metrics
     if (
       this.correctnessCritical &&
       (this.adapter.capabilities?.tagGenerationConsistency !== "linearizable" ||
@@ -401,13 +406,20 @@ export class CacheService {
       ? await Promise.all([this.getTagGeneration(tags), this.readKeyNonce(key)])
       : [undefined, undefined]
     const joinKey = generation === undefined ? key : this.generationKey(key, generation)
+    let unreadable = false
+    const onUnreadable = () => { unreadable = true }
     const existing = generation === undefined
-      ? await this.read<T>(key)
-      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart))
+      ? await this.read<T>(key, onUnreadable)
+      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart), onUnreadable)
     if (existing !== undefined && this.localClearEpoch === clearEpoch) {
       const currentGeneration = tags.length > 0 && this.recheckOnHit ? await this.getTagGeneration(tags) : generation
-      if (this.localClearEpoch === clearEpoch && currentGeneration === generation) return existing
+      if (this.localClearEpoch === clearEpoch && currentGeneration === generation) {
+        this.countLookup("hit")
+        return existing
+      }
     }
+    // `bypass`: the backend could not be read. `stale`: an entry was there but had been invalidated.
+    this.countLookup(unreadable ? "bypass" : existing !== undefined ? "stale" : "miss")
 
     const inFlightKey = `${clearEpoch}:${joinKey}`
     const pending = this.inFlight.get(inFlightKey)
@@ -491,13 +503,21 @@ export class CacheService {
 
   async get<T>(key: string): Promise<T | undefined> {
     assertCacheKey(key)
-    return this.read<T>(key)
+    let unreadable = false
+    const value = await this.read<T>(key, () => { unreadable = true })
+    this.countLookup(unreadable ? "bypass" : value === undefined ? "miss" : "hit")
+    return value
   }
 
-  private async read<T>(key: string): Promise<T | undefined> {
+  private countLookup(result: "hit" | "miss" | "stale" | "bypass"): void {
+    if (this.metrics !== undefined) recordMetric(this.metrics, METRIC_NAMES.cacheLookups, 1, { [METRIC_LABELS.cacheResult]: result })
+  }
+
+  private async read<T>(key: string, onUnreadable?: () => void): Promise<T | undefined> {
     try {
       return await this.adapter.get<T>(key)
     } catch (error) {
+      onUnreadable?.()
       this.reportError("get", key, error)
       if (this.correctnessCritical) throw error
       return undefined

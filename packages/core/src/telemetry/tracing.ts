@@ -9,7 +9,7 @@ import { FrameworkCoreError } from "../domain/errors"
  * and raw error messages never reach a span.
  */
 
-export type SpanKind = "internal" | "producer" | "consumer"
+export type SpanKind = "internal" | "server" | "producer" | "consumer"
 export type SpanAttributeValue = string | number | boolean
 export type SpanStatus = "ok" | "error"
 
@@ -66,6 +66,8 @@ export const SPAN_NAMES = Object.freeze({
   jobRun: "xonava.job.run",
   workflowClaim: "xonava.workflow.claim",
   workflowStep: "xonava.workflow.step",
+  httpRequest: "xonava.http.request",
+  scheduleRun: "xonava.schedule.run",
 } as const)
 
 /** Span attribute names, defined once. This is the complete allowlist: any other key is dropped by `guardTracing`. */
@@ -81,6 +83,9 @@ export const SPAN_ATTRIBUTES = Object.freeze({
   workflowType: "xonava.workflow.type",
   workflowVersion: "xonava.workflow.version",
   outboxEventType: "xonava.outbox.event_type",
+  httpMethod: "xonava.http.method",
+  routeKey: "xonava.http.route",
+  statusCode: "xonava.http.status_code",
 } as const)
 
 const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(Object.values(SPAN_ATTRIBUTES))
@@ -181,6 +186,16 @@ function unwrapParent(parent: SpanHandle | TraceContext | undefined): SpanHandle
   return rawHandles.get(parent)
 }
 
+/**
+ * A port is synchronous and is never awaited. One that is written as async anyway must not leave a rejection unhandled, which
+ * would end the process. Returns whether `result` was a promise.
+ */
+export function absorbRejection(result: unknown): boolean {
+  if (typeof (result as { then?: unknown } | null | undefined)?.then !== "function") return false
+  void (result as PromiseLike<unknown>).then(undefined, () => undefined)
+  return true
+}
+
 function guardHandle(raw: SpanHandle): SpanHandle {
   let ended = false
   const guarded: SpanHandle = Object.freeze({
@@ -188,16 +203,16 @@ function guardHandle(raw: SpanHandle): SpanHandle {
       if (ended) return
       const safe = sanitizeAttribute(String(key), value)
       if (safe === undefined) return
-      try { raw.setAttribute(key, safe) } catch { /* tracing is observational */ }
+      try { absorbRejection(raw.setAttribute(key, safe)) } catch { /* tracing is observational */ }
     },
     recordError(failure: SpanFailure): void {
       if (ended) return
-      try { raw.recordError({ code: sanitizeFailureText(failure.code, "UNKNOWN"), className: sanitizeFailureText(failure.className, "Error") }) } catch { /* tracing is observational */ }
+      try { absorbRejection(raw.recordError({ code: sanitizeFailureText(failure.code, "UNKNOWN"), className: sanitizeFailureText(failure.className, "Error") })) } catch { /* tracing is observational */ }
     },
     end(status: SpanStatus): void {
       if (ended) return
       ended = true
-      try { raw.end(status) } catch { /* tracing is observational */ }
+      try { absorbRejection(raw.end(status)) } catch { /* tracing is observational */ }
     },
   })
   rawHandles.set(guarded, raw)
@@ -221,7 +236,7 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
       try {
         const parent = unwrapParent(options.parent)
         const raw = port.startSpan(name, { kind: options.kind, attributes: sanitizeAttributes(options.attributes), ...(parent !== undefined ? { parent } : {}) })
-        return guardHandle(raw)
+        return absorbRejection(raw) ? NOOP_SPAN : guardHandle(raw)
       } catch {
         return NOOP_SPAN
       }
@@ -229,7 +244,7 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
     inject(carrier: TraceContextCarrier, span?: SpanHandle): void {
       try {
         const scratch: TraceContextCarrier = {}
-        port.inject(scratch, span === undefined ? undefined : rawHandles.get(span))
+        absorbRejection(port.inject(scratch, span === undefined ? undefined : rawHandles.get(span)))
         // Only a valid context is copied; `Object.assign` ignores `undefined`.
         Object.assign(carrier, parseTraceContext(scratch))
       // Stryker disable next-line BlockStatement: tracing is observational; a failed inject leaves the carrier untouched either way.
@@ -239,7 +254,8 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
       try {
         const context = parseTraceContext(carrier)
         if (!context) return undefined
-        return parseTraceContext(port.extract(context))
+        const extracted = port.extract(context)
+        return absorbRejection(extracted) ? undefined : parseTraceContext(extracted)
       // Stryker disable next-line BlockStatement: a throwing port yields undefined; the empty block does as well.
       } catch {
         return undefined
@@ -293,4 +309,36 @@ export function injectTraceContext(tracing: TracingPort | undefined, span: SpanH
   const carrier: TraceContextCarrier = {}
   guardTracing(tracing).inject(carrier, span)
   return parseTraceContext(carrier)
+}
+
+/** The longest stored trace context that is read back: both W3C fields at their bounds, fully escaped. */
+export const MAX_STORED_TRACE_CONTEXT_LENGTH = 1200
+
+const authorityContexts = new WeakMap<object, TraceContext>()
+
+/**
+ * Remembers the trace of the operation that captured a deferred-work authority, in this process only: the context is never part
+ * of the authority itself, so it is neither stored in it nor compared.
+ */
+export function bindAuthorityTraceContext(authority: object, context: TraceContext | undefined): void {
+  if (context !== undefined) authorityContexts.set(authority, context)
+}
+
+/**
+ * The column value a store writes for a new job or workflow instance: the explicit context, or the one of the operation that
+ * captured `authority`. `null` when there is none or it is not a valid W3C context.
+ */
+export function encodeStoredTraceContext(explicit: TraceContext | undefined, authority?: object): string | null {
+  const context = parseTraceContext(explicit ?? (authority === undefined ? undefined : authorityContexts.get(authority)))
+  return context === undefined ? null : JSON.stringify(context)
+}
+
+/** Reads a stored column: anything that is absent, over-long or not a valid W3C context is `undefined`. Never throws. */
+export function decodeStoredTraceContext(value: unknown): TraceContext | undefined {
+  if (typeof value !== "string" || value.length > MAX_STORED_TRACE_CONTEXT_LENGTH) return undefined
+  try {
+    return parseTraceContext(JSON.parse(value))
+  } catch {
+    return undefined
+  }
 }

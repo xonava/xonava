@@ -15,7 +15,7 @@ import {
 } from "@opentelemetry/api"
 import { parseTraceContext, type SpanHandle, type SpanKind, type StartSpanOptions, type TraceContext, type TraceContextCarrier, type TracingPort } from "@xonava/core/telemetry"
 
-const KINDS: Readonly<Record<SpanKind, OtelSpanKind>> = { internal: OtelSpanKind.INTERNAL, producer: OtelSpanKind.PRODUCER, consumer: OtelSpanKind.CONSUMER }
+const KINDS: Readonly<Record<SpanKind, OtelSpanKind>> = { internal: OtelSpanKind.INTERNAL, server: OtelSpanKind.SERVER, producer: OtelSpanKind.PRODUCER, consumer: OtelSpanKind.CONSUMER }
 
 /**
  * A minimal W3C Trace Context propagator over `@opentelemetry/api` primitives, so the bridge works without registering a global

@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, startTimer } from "../telemetry/metrics"
 import { createOperationRunContext, type OperationEnvironment, type PostCommitContext } from "./operationContext"
 import { OperationCommittedEffectError, runAtomicBatchOperation } from "./atomicBatchOperationPipeline"
 import { runStandardOperation } from "./standardOperationPipeline"
@@ -110,7 +111,7 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   // One span per run; a nested run is a child of its parent's span. Tracing is observational: startSpan never throws.
   const span = startSpan(args.operation.services.tracing, SPAN_NAMES.operation, {
     kind: "internal",
-    ...(parent?.traceSpan !== undefined ? { parent: parent.traceSpan } : {}),
+    ...(parent?.traceSpan !== undefined ? { parent: parent.traceSpan } : args.operation.traceParent !== undefined ? { parent: args.operation.traceParent } : {}),
     attributes: {
       [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key),
       [SPAN_ATTRIBUTES.operationKind]: args.definition.kind ?? "read",
@@ -127,6 +128,11 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   const notRouteBound = parent !== undefined || args.composed === true
   const startedAt = safeNow(operation)
   let joinedPendingParent = false
+  const metrics = args.operation.services.metrics
+  const elapsed = metrics === undefined ? undefined : startTimer()
+  const measure = (outcome: "ok" | "error") => {
+    if (elapsed !== undefined) recordMetric(metrics, METRIC_NAMES.operationDuration, elapsed(), { [METRIC_LABELS.operationKey]: String(args.definition.key), [METRIC_LABELS.outcome]: outcome })
+  }
   try {
     const grant = admitApproval(args.definition, args.operation, args.input)
     if (joinedParent && isAtomicBatchDefinition(args.definition)) throw new ConfigurationError(`Atomic-batch operation ${args.definition.key} refused: it cannot join another operation's transaction, because a batch commits on its own. Fix: invoke it from outside a transaction, or declare standard atomicity.`)
@@ -136,12 +142,14 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
     joinedPendingParent = joinedParent !== undefined
     emitCompleted(operation, args.definition, startedAt, operation.effectFailures.length > 0 ? "committed_with_effect_failures" : "success")
     endSpanOk(span)
+    measure("ok")
     return { result, operation, committed }
   } catch (error) {
     emitCompleted(operation, args.definition, startedAt, error instanceof OperationCommittedEffectError ? "committed_with_effect_failures" : "error", error)
     // A committed operation whose post-commit effects failed committed: its span is not an error.
     if (error instanceof OperationCommittedEffectError) endSpanOk(span)
     else endSpanError(span, error)
+    measure(error instanceof OperationCommittedEffectError ? "ok" : "error")
     throw error
   } finally {
     // Every run is disposed on every path. A joined child's post-commit work

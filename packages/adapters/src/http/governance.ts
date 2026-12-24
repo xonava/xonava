@@ -1,10 +1,11 @@
+import { observeHttpHandlers, type HttpObservability } from "./httpTelemetry"
 import { z } from "zod"
 import { ConfigurationError, ValidationError, type RequestContext } from "@xonava/core/domain"
 import type { ErasureProgress, ExportProgress, GovernanceManagement, GovernanceRequest, LegalHoldTarget } from "@xonava/core/governance"
 import { createFrameworkErrorHandler, frameworkJson, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
 import { parseJsonBodySafely } from "./requestBody"
 
-export interface GovernanceHandlerOptions extends FrameworkErrorHandlerOptions {
+export interface GovernanceHandlerOptions extends FrameworkErrorHandlerOptions, HttpObservability {
   readonly management: GovernanceManagement
   /**
    * The request context of a management call: normally `resolveEndpointRequestContext` with your normalization, which also
@@ -77,7 +78,7 @@ export function createGovernanceHandlers(options: GovernanceHandlerOptions): Gov
     return work(context)
   })
 
-  return Object.freeze({
+  return observeHttpHandlers(options, "governance", Object.freeze({
     listHolds: (request: Request) => read(request, async (context) => ({ items: await management.listHolds(context) })),
     placeHold: (request: Request) => write(request, 201, async (context) => {
       const body = await bodyOf(request, holdBody)
@@ -91,5 +92,5 @@ export function createGovernanceHandlers(options: GovernanceHandlerOptions): Gov
     }),
     requestErasure: (request: Request) => write(request, 202, async (context) => view(await management.requestErasure(context, await bodyOf(request, subjectBody)))),
     getRequest: (request: Request, params: { readonly id: string }) => read(request, async (context) => view(await management.getRequest(context, params.id))),
-  })
+  }))
 }
