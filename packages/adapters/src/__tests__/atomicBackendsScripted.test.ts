@@ -105,12 +105,12 @@ describe("MySQL atomic backends", () => {
   const key: InboxKey = { consumerKey: "c", messageId: "m", scopeId: SCOPE }
   const outboxKey: OutboxDeliveryKey = { messageId: "m", scopeId: SCOPE }
 
-  /** One-row table: INSERT IGNORE creates the NULL placeholder that a locking read then returns, as MySQL does. */
+  /** One-row table: the insert creates the NULL placeholder that a locking read then returns, as MySQL does. */
   function recordTable() {
     let record: unknown = null
     let exists = false
     return createScriptedMySqlPool((call) => {
-      if (call.sql.startsWith("INSERT IGNORE")) { exists = true; return { affectedRows: 1 } }
+      if (call.sql.startsWith("INSERT INTO")) { exists = true; return { affectedRows: 1 } }
       if (call.sql.startsWith("SELECT record")) return !exists ? [] : [{ record: record === null ? null : typeof record === "string" ? record : JSON.stringify(record) }]
       if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now: Date.parse("2026-01-01T00:00:00.000Z") }]
       if (call.sql.startsWith("UPDATE")) { record = JSON.parse(String(call.params[0])); return { affectedRows: 1 } }

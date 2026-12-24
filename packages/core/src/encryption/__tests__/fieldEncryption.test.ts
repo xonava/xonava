@@ -20,6 +20,15 @@ const flip = (envelope: string, part: number) => {
   return parts.join(".")
 }
 
+/** A decoder drops a leading U+FEFF unless told otherwise, which would change the stored text. */
+it.each(["\uFEFFtext", "\uFEFF", "a\uFEFFb"])("gives back text with a byte order mark exactly: %j", async (text) => {
+  const session = createFieldEncryption({ keys: memoryKeys(1).source }).session()
+  const field = { entity: "e", field: "f", tenantId: "t1", recordId: "r1" }
+  await expect(session.decrypt(field, await session.encrypt(field, text))).resolves.toBe(text)
+  const document = { kind: "k", tenantId: "t1", id: "i" }
+  await expect(session.openDocument(document, await session.sealDocument(document, text))).resolves.toBe(text)
+})
+
 describe("field envelope", () => {
   it("is the documented format, opened with another AES-GCM and HKDF implementation", async () => {
     const { keys, encryption } = setup()
