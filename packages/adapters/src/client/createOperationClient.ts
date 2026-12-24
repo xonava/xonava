@@ -89,14 +89,14 @@ function rawBody(where: string, node: RawNode, value: unknown, given: unknown): 
   }
   if (stream && node.lengthRequired) throw new CrudClientMisuseError(`${where}: the route needs a Content-Length, which a stream does not have. Fix: pass a Blob or bytes.`)
   const size = knownSize(value)
-  if (size !== undefined && size > node.maxBytes) throw new CrudClientMisuseError(`${where}: the body is ${String(size)} bytes, more than the ${String(node.maxBytes)} the route takes`)
+  if (size !== undefined && size > node.maxBytes) throw new CrudClientMisuseError(`${where}: the body is ${String(size)} bytes, more than the ${String(node.maxBytes)} the route takes. Fix: send a smaller body.`)
   const any = node.mediaTypes.includes("*/*")
   const fallback = any ? (value instanceof Blob && value.type !== "" ? value.type : "application/octet-stream") : node.mediaTypes.length === 1 ? node.mediaTypes[0] : undefined
   const contentType = given ?? fallback
   if (typeof contentType !== "string" || !mediaTypeAllowed(node.mediaTypes, contentType)) {
     throw new CrudClientMisuseError(`${where}: contentType must be ${node.mediaTypes.join(" or ")}`)
   }
-  const body = stream ? boundedStream(value as ReadableStream<Uint8Array>, node.maxBytes, () => new CrudClientMisuseError(`${where}: the body is more than the ${String(node.maxBytes)} bytes the route takes`)) : value as BodyInit
+  const body = stream ? boundedStream(value as ReadableStream<Uint8Array>, node.maxBytes, () => new CrudClientMisuseError(`${where}: the body is more than the ${String(node.maxBytes)} bytes the route takes. Fix: send a smaller body.`)) : value as BodyInit
   return { body, contentType, stream }
 }
 

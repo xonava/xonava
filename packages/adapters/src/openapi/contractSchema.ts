@@ -142,7 +142,7 @@ function content(kind: "binary" | "text", options: ContractContentOptions<readon
     throw new ConfigurationError(`${kind}() mediaTypes must be 1 to ${String(MAX_MEDIA_TYPES)} distinct lowercase "type/subtype" values without parameters or wildcards, or only "*/*".`)
   }
   const json = mediaTypes.find((type) => type === "application/json" || type.endsWith("+json"))
-  if (json !== undefined) throw new ConfigurationError(`${kind}() cannot declare ${json}: JSON is declared with a schema, so that it is validated.`)
+  if (json !== undefined) throw new ConfigurationError(`${kind}() cannot declare ${json}: JSON is declared with a schema, so that it is validated. Fix: declare the body with contractSchema.object().`)
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new ConfigurationError(`${kind}() maxBytes must be a positive integer.`)
   if (lengthRequired !== undefined && typeof lengthRequired !== "boolean") throw new ConfigurationError(`${kind}() lengthRequired must be a boolean.`)
   if (tooLarge !== undefined && tooLarge !== 400 && tooLarge !== 413) throw new ConfigurationError(`${kind}() tooLarge must be 400 or 413.`)
@@ -247,7 +247,7 @@ export function isContractSchema(value: unknown): value is ContractSchemaLike {
 
 function assertSchema(value: unknown, where: string): asserts value is ContractSchemaLike {
   if (!isContractSchema(value)) throw new ConfigurationError(`${where} must be a schema made with contractSchema.`)
-  if (isContentNode(value.node)) throw new ConfigurationError(`${where} cannot be a ${value.node.kind} body: that is only a contract's body or output.`)
+  if (isContentNode(value.node)) throw new ConfigurationError(`${where} cannot be a ${value.node.kind} body: that is only a contract's body or output. Fix: use a JSON schema here.`)
 }
 
 /** The schema as JSON Schema 2020-12, as the document carries it. `entity` and `path` name the declaration in a failure. */

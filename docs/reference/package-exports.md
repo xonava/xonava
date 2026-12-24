@@ -49,14 +49,14 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
 | `@xonava/adapters/bulk` | `createBulk`: bulk jobs over the generated CRUD handlers, HTTP handlers and OpenAPI paths |
-| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)) |
+| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)); `readRouteQuery`, `readRouteBody`: read a hand-written handler's request by its route contract |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |
 | `@xonava/adapters/hono` | Hono 4 and 5 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers; `createFetchApiDocsHandler` (served API docs) |
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency); `createNextApiDocsRoutes` (served API docs) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes; `createExpressApiDocsRouter` (served API docs) |
-| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions and for the custom operations and hand-written endpoints declared with `defineRouteContract` (with `contractSchema`, `isRouteContract`, `compileContractSchema`), with checked `examples`; `diffOpenApiDocuments`, `formatOpenApiDiff`: classify the differences between two documents as breaking or additive |
+| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions and for the custom operations and hand-written endpoints declared with `defineRouteContract` (with `contractSchema`: arrays, `oneOf`, `empty`, `binary`, `text`; `isRouteContract`, `compileContractSchema`), with checked `examples`; `diffOpenApiDocuments`, `formatOpenApiDiff`: classify the differences between two documents as breaking or additive |
 | `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; `runExplain`, the `createPgInspector` / `createMySqlInspector` / `createD1Inspector` read-only database views, and the shared plan readers (`readPgPlan`, `readMySqlPlan`, `readSqlitePlan`, `fullScansOf`) that `explain` and the scale suite both use; the package `bin` is `xonava` ([CLI reference](cli.md)) |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option; `createOperationClient`: the same transport for routes declared with `defineRouteContract`, typed from the contract |
 | `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
@@ -79,7 +79,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/testing/repositories` | Repository contract suite |
 | `@xonava/testing/predicates` | Predicate contract suite |
 | `@xonava/testing/abac` | ABAC invariant suite |
-| `@xonava/testing/openapi` | `assertOpenApiMatchesHandlers`: holds an OpenAPI document from `generateOpenApiDocument` to the behaviour of the real CRUD handlers |
+| `@xonava/testing/openapi` | `assertOpenApiMatchesHandlers`: holds an OpenAPI document from `generateOpenApiDocument` to the behaviour of the real CRUD handlers and of declared routes |
 | `@xonava/testing/contracts/persistence-provider` | Persistence provider contract suite |
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
