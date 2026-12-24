@@ -38,7 +38,7 @@ function setup(allowed: (action: GovernanceAction) => boolean = () => true) {
     assertValidCsrf: (request) => { csrf.push(request.method); if (request.headers.get("x-csrf") === "bad") throw new ForbiddenError("csrf") },
     reportError: (error) => { reported.push(error) },
   })
-  const send = async (handler: keyof typeof handlers, options: { body?: unknown; headers?: Record<string, string>; id?: string } = {}) => {
+  const send = async (handler: keyof typeof handlers, options: { body?: unknown; headers?: Record<string, string>; id?: string | undefined } = {}) => {
     const request = new Request("https://app.test/governance", { method: options.body === undefined ? "GET" : "POST", headers: { "x-user": "officer", ...(options.body === undefined ? {} : { "content-type": "application/json" }), ...options.headers }, ...(options.body === undefined ? {} : { body: typeof options.body === "string" ? options.body : JSON.stringify(options.body) }) })
     const response = await handlers[handler](request, { id: options.id ?? "none" })
     expect(response.headers.get("cache-control")).toBe("no-store")

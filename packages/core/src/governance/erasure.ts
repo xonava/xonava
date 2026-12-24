@@ -74,7 +74,7 @@ const blocking = (holds: readonly LegalHold[], governed: readonly Governed[], su
   holds.find((hold) => hold.target.kind !== "resource" && governed.some((entity) => holdCovers(hold.target, { entity: entity.key, subject })))
 
 export function createSubjectErasure(options: SubjectErasureOptions): SubjectErasure {
-  if (options.scrubber === undefined) throw new ConfigurationError("createSubjectErasure requires scrubber. Fix: pass the framework data scrubber, or null to leave the framework tables as they are.")
+  if (options.scrubber === undefined) throw new ConfigurationError("createSubjectErasure refused: scrubber is not stated, so the framework tables could be left out unnoticed. Fix: pass the framework data scrubber, or null to leave them as they are.")
   const now = options.now ?? (() => new Date())
   const all = governedEntities(options.entities)
   const of = (subjectType: string) => all.filter((entity) => entity.governance.subject?.type === subjectType)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { BusinessRuleError, ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../domain"
+import type { SemanticAtomicBatchProvider } from "../../persistence/atomicBatchCommands"
 import type { PredicateNode } from "../../domain/predicate"
 import type { EntityDescriptor, PersistenceProvider } from "../../persistence/provider"
 import { createMemory } from "../../approval/__tests__/memory"
@@ -8,7 +9,7 @@ import { context, environment } from "./context"
 import {
   anonymizingPatch, createBusinessRetentionPrunes, createGovernanceManagement, newLegalHold, releaseFields, createSubjectErasure, createSubjectExport, createSubjectKeys, deletesRow, emptyErasureProgress,
   ERASED, ERASURE_BATCH, EXPORT_PAGE, GOVERNANCE_ACTIONS, governanceEntityKey, governanceOperationKey, governedEntities, holdCovers, isErasedValue, LegalHoldError, MAX_ACTIVE_HOLDS, MAX_HOLD_REASON, normalizeGovernance, rowHeld,
-  SUBJECT_ENVELOPE_PREFIX, SubjectKeyDestroyedError, validateHoldTarget, withSubjectKeys, type GovernanceAction, type GovernanceRequest, type LegalHoldTarget,
+  SUBJECT_ENVELOPE_PREFIX, SubjectKeyDestroyedError, validateHoldTarget, withSubjectKeys, type GovernanceAction, type LegalHold, type GovernanceRequest, type LegalHoldTarget,
 } from ".."
 
 type Row = Record<string, unknown>
@@ -346,7 +347,7 @@ describe("a row that stops being due after the sweep read it", () => {
     const t = setup({ carts: [cart("k1")] })
     // The hold read sits between the sweep's read and its write: the date moves there.
     const move = () => { t.data.carts![0]!.closedAt = "2099-01-01T00:00:00.000Z" }
-    const holds = { ...t.holds, active: async (tenantId: string) => { move(); return t.holds.active(tenantId) }, shield: (tenantId: string, work: never) => { move(); return t.holds.shield(tenantId, work) } }
+    const holds = { ...t.holds, active: async (tenantId: string) => { move(); return t.holds.active(tenantId) }, shield: <T>(tenantId: string, work: (current: readonly LegalHold[]) => Promise<T>) => { move(); return t.holds.shield(tenantId, work) } }
     const [prune] = createBusinessRetentionPrunes({ entities: [{ entity }], persistence: t.persistence, holds, tenants: async () => ["t1"], audit: async () => {} })
     expect(await prune!.run(10)).toEqual({ deleted: 0 })
     expect(t.data.carts).toEqual([{ ...cart("k1"), closedAt: "2099-01-01T00:00:00.000Z" }])
@@ -477,7 +478,7 @@ describe("management", () => {
     const broken = { ...(t.backing.persistence as object), executeSemanticAtomicBatch: async (commands: { kind: string }[]) => {
       // The batch is all or nothing: a refused audit command refuses the row with it.
       if (commands.some((command) => command.kind === "audit")) throw new Error("audit unavailable")
-      return t.backing.persistence.executeSemanticAtomicBatch(commands as never)
+      return (t.backing.persistence as unknown as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(commands as never)
     } }
     const management = createGovernanceManagement({ provider: broken as never, holds: t.holds, requests: t.requests, environment: environment(failing), authorize: () => true })
     await expect(management.placeHold(caller, hold)).rejects.toThrow()
@@ -496,7 +497,7 @@ describe("management", () => {
     await expect(t.management.listHolds(context("officer", { platform: true }))).rejects.toThrow(/inside one tenant/)
     const deny = governance({ authorize: () => "yes" as never })
     for (const call of [() => deny.management.placeHold(caller, hold), () => deny.management.listHolds(caller), () => deny.management.requestExport(caller, input)]) await expect(call()).rejects.toThrow(ForbiddenError)
-    expect(deny.backing.audit().filter((record) => record.action.startsWith("governance.") && record.status !== "denied")).toEqual([])
+    expect(deny.backing.audit().filter((record) => record.action.startsWith("governance."))).toEqual([])
     expect(() => governance({ authorize: undefined as never })).toThrow(ConfigurationError)
     for (const bad of [{ subjectType: "" }, { subjectId: "x".repeat(1001) }, { reason: "" }]) await expect(t.management.requestErasure(caller, { ...input, ...bad })).rejects.toThrow(ValidationError)
     await expect(t.management.releaseHold(caller, { id: "none", reason: "r" })).rejects.toThrow(NotFoundError)
