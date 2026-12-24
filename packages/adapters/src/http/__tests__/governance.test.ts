@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, expectTypeOf, it } from "vitest"
+import { createOperationClient } from "../../client/createOperationClient"
 import { ConfigurationError, encodeExecutionScopeId, ForbiddenError, freezeRequestContext, type RequestContext, UnauthorizedError } from "@xonava/core/domain"
 import { createGovernanceManagement, type GovernanceAction } from "@xonava/core/governance"
 import { createOperationServices } from "@xonava/core/operation"
@@ -44,7 +45,7 @@ function setup(allowed: (action: GovernanceAction) => boolean = () => true) {
     expect(response.headers.get("cache-control")).toBe("no-store")
     return { status: response.status, body: await response.json() as Record<string, never> }
   }
-  return { backing, send, reported, csrf, fail: (error: Error) => { failing = error } }
+  return { backing, send, handlers, reported, csrf, fail: (error: Error) => { failing = error } }
 }
 
 const hold = { target: { kind: "tenant" }, reason: "case" }
@@ -91,5 +92,37 @@ describe("governance handlers", () => {
     const document = generateOpenApiDocument({ resources: [], operations: Object.values(createGovernanceRouteContracts()).map((contract) => ({ contract })) } as never, { title: "t", version: "1", securitySchemes: { session: { type: "apiKey", in: "cookie", name: "s" } } }) as { paths: Record<string, unknown> }
     expect(Object.keys(document.paths).sort()).toEqual(["/governance/erasures", "/governance/exports", "/governance/holds", "/governance/holds/{id}/release", "/governance/requests/{id}"])
     expect(JSON.stringify(document)).toContain("manifestKey")
+  })
+})
+
+describe("the typed client over the handlers", () => {
+  it("places, lists, releases and requests through the route contracts", async () => {
+    const t = setup()
+    const client = createOperationClient(createGovernanceRouteContracts(), {
+      baseUrl: "https://app.test",
+      fetch: async (input, init) => {
+        const request = new Request(input as string, init)
+        request.headers.set("x-user", "officer")
+        const [, , first, id] = new URL(request.url).pathname.split("/")
+        const handlers = t.handlers
+        if (first === "holds") return id === undefined ? (request.method === "GET" ? handlers.listHolds(request) : handlers.placeHold(request)) : handlers.releaseHold(request, { id })
+        if (first === "requests") return handlers.getRequest(request, { id: id! })
+        return first === "exports" ? handlers.requestExport(request) : handlers.requestErasure(request)
+      },
+    })
+    const placed = await client.placeHold({ body: { target: { kind: "tenant" }, reason: "case" } })
+    if (!placed.ok) throw new Error(placed.error.code)
+    expect((await client.listHolds()).ok).toBe(true)
+    expect((await client.releaseHold({ params: { id: placed.data.id }, body: { reason: "done" } })).ok).toBe(true)
+    expect((await client.requestExport({ body: subject })).ok).toBe(true)
+    const erasure = await client.requestErasure({ body: subject })
+    if (!erasure.ok) throw new Error(erasure.error.code)
+    const read = await client.getRequest({ params: { id: erasure.data.id } })
+    if (!read.ok) throw new Error(read.error.code)
+    expectTypeOf<Parameters<typeof client.placeHold>[0]>().not.toBeAny()
+    expectTypeOf<Parameters<typeof client.placeHold>[0]["body"]["reason"]>().toEqualTypeOf<string>()
+    expectTypeOf(read.data).not.toBeAny()
+    expectTypeOf(read.data).not.toBeUnknown()
+    expectTypeOf(read.data.kind).toEqualTypeOf<"export" | "erasure">()
   })
 })

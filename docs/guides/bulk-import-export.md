@@ -76,6 +76,15 @@ The job runs under the key's scopes. The key needs `import` with `create` or `up
 restriction, stops the job. A key revoked or expired before an attempt starts stops the job; an attempt that is already
 running finishes unless `resolveSession` returns `null`. Cancel the job to stop it. The files are still removed.
 
+Typed calls for the JSON routes: `createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl })`
+(`createBulkRouteContracts` is from `@xonava/adapters/openapi`). Upload and download carry raw bytes, so use `fetch`:
+
+```js
+// `file` is a Blob, so the browser sends Content-Length. Add your CSRF header.
+const { uploadId } = await (await fetch("/items/bulk/uploads?format=csv", { method: "POST", body: file })).json()
+const part = await (await fetch(`/items/bulk/exports/download?jobId=${jobId}&part=1`)).blob()
+```
+
 ## Export
 
 `POST .../exports` with an `Idempotency-Key` and `{ "format": "csv", "query": "filters=...&sorting=..." }`, the query string of

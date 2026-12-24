@@ -1,5 +1,6 @@
 import { unrelatedKeySession } from "./restrictedKey"
-import { describe, expect, it } from "vitest"
+import { createOperationClient } from "../../client/createOperationClient"
+import { describe, expect, expectTypeOf, it } from "vitest"
 import { encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
 import { createFieldEncryption } from "@xonava/core/encryption"
 import { createOperationContext } from "@xonava/core/operation"
@@ -95,7 +96,7 @@ describe("webhook HTTP routes", () => {
 
   it("answers every route with exactly what its contract declares", async () => {
     const { handlers, request, run, answers } = setup()
-    const contracts = webhookRouteContracts()
+    const contracts = Object.values(webhookRouteContracts())
     const seen = new Set<string>()
     const declared = new Set<string>()
     // Objects are strict on their own; this also records which declared properties some real response carried. A shape
@@ -144,7 +145,7 @@ describe("webhook HTTP routes", () => {
   })
 
   it("documents every action with a binding and a contract that agree", () => {
-    const contracts = webhookRouteContracts()
+    const contracts = Object.values(webhookRouteContracts())
     const bindings = webhookRouteBindings({ scopeResolution: { kind: "fixed", scope: { kind: "platform", platformKey: "p" } } })
     expect(contracts.map((contract) => contract.routeKey).sort()).toEqual(WEBHOOK_ACTIONS.map(webhookOperationKey).sort())
     const document = generateOpenApiDocument({ resources: [], operations: contracts.map((contract) => ({ contract, binding: bindings[contract.routeKey!]! })) }, { title: "t", version: "1", securitySchemes: { bearer: { type: "http", scheme: "bearer" } } })
@@ -155,7 +156,7 @@ describe("webhook HTTP routes", () => {
 describe("webhook management with an API key of unrelated scopes", () => {
   it("refuses every route, reads and replays included, although the authorizer allows", async () => {
     const { handlers, request } = setup({ session: await unrelatedKeySession({ kind: "tenant", tenantId: "t1" }) })
-    for (const contract of webhookRouteContracts()) {
+    for (const contract of Object.values(webhookRouteContracts())) {
       const action = contract.routeKey!.replace("xonava.webhooks.", "") as WebhookAction
       const path = contract.path.replace("/webhooks", "").replace("{id}", "whe_1")
       const range = { endpointId: "whe_1", from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" }
@@ -164,5 +165,40 @@ describe("webhook management with an API key of unrelated scopes", () => {
       const response = await handlers[action](request(contract.method, `${path}${query}`, contract.method === "GET" ? undefined : body), { id: "whe_1" })
       expect([action, response.status, ((await response.json()) as { code?: string }).code]).toEqual([action, 403, "CAPABILITY_REQUIRED"])
     }
+  })
+})
+
+describe("the typed client over the handlers", () => {
+  it("manages endpoints and deliveries through the route contracts", async () => {
+    const t = setup()
+    const contracts = webhookRouteContracts()
+    const client = createOperationClient(contracts, {
+      baseUrl: "https://example.test",
+      fetch: async (input, init) => {
+        const sent = new Request(input as string, init)
+        const url = new URL(sent.url)
+        const action = (Object.keys(contracts) as WebhookAction[]).find((name) => contracts[name].method === sent.method && new RegExp(`^${contracts[name].path.replace("{id}", "[^/]+")}$`).test(url.pathname))!
+        const id = contracts[action].path.includes("{id}") ? url.pathname.split("/")[3]! : undefined
+        const body = sent.method === "GET" ? "" : await sent.text()
+        return t.handlers[action](t.request(sent.method, `${url.pathname.replace("/webhooks", "")}${url.search}`, body === "" ? undefined : JSON.parse(body)), id === undefined ? {} : { id })
+      },
+    })
+    const created = await client["endpoints.create"]({ body: create })
+    if (!created.ok) throw new Error(created.error.code)
+    const params = { id: created.data.endpoint.id }
+    expect((await client["endpoints.get"]({ params })).ok).toBe(true)
+    expect((await client["endpoints.list"]({ query: { limit: 1 } })).ok).toBe(true)
+    expect((await client["endpoints.update"]({ params, body: { description: "d" } })).ok).toBe(true)
+    const tested = await client["endpoints.test"]({ params })
+    if (!tested.ok) throw new Error(tested.error.code)
+    const listed = await client["deliveries.list"]({ query: { endpointId: params.id } })
+    if (!listed.ok) throw new Error(listed.error.code)
+    expect(listed.data.rows.map((row) => row.id)).toEqual([tested.data.id])
+    expect((await client["endpoints.delete"]({ params })).ok).toBe(true)
+    expectTypeOf<Parameters<(typeof client)["endpoints.create"]>[0]>().not.toBeAny()
+    expectTypeOf<Parameters<(typeof client)["endpoints.create"]>[0]["body"]["url"]>().toEqualTypeOf<string>()
+    expectTypeOf(created.data).not.toBeAny()
+    expectTypeOf(created.data).not.toBeUnknown()
+    expectTypeOf(created.data.secret).toEqualTypeOf<string>()
   })
 })

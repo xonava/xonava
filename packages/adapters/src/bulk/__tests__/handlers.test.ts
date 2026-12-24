@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, expectTypeOf, it } from "vitest"
+import { validateJsonSchema } from "@xonava/core/serialization"
+import { createOperationClient } from "../../client/createOperationClient"
+import { compileContractSchema, createBulkRouteContracts } from "../../openapi"
 import { z } from "zod"
 import { bulkApp, type AppOptions } from "../../../../testing/integration/shared/bulk.js"
 import { sqliteDriver } from "./sqliteDriver"
@@ -245,5 +248,50 @@ describe("export", () => {
     const target = app()
     expect(Object.keys(target.bulk.handlers).sort()).toEqual(["cancel", "exportCancel", "exportDownload", "exportStart", "exportStatus", "report", "start", "status", "upload", "validate"])
     expect(() => app({ runtime: { cursorIntegrity: undefined } })).toThrow("cursorIntegrity")
+  })
+})
+
+describe("the typed client over the handlers", () => {
+  it("validates, imports, exports and cancels through the route contracts, with the declared response shapes", async () => {
+    await sqliteDriver.reset()
+    const app = bulkApp(sqliteDriver)
+    const contracts = createBulkRouteContracts({ basePath: "/bulk" })
+    const routes = { validate: app.handlers.validate, start: app.handlers.start, status: app.handlers.status, cancel: app.handlers.cancel, exportStart: app.handlers.exportStart, exportStatus: app.handlers.exportStatus, exportCancel: app.handlers.exportCancel }
+    const names = Object.keys(contracts) as (keyof typeof routes)[]
+    const client = createOperationClient(contracts, {
+      baseUrl: "https://bulk.test",
+      fetch: async (input, init) => {
+        const request = new Request(input as string, init)
+        const name = names.find((key) => contracts[key].method === request.method && contracts[key].path === new URL(request.url).pathname)!
+        const response = await routes[name](request)
+        const schema = compileContractSchema(contracts[name].output, name) as never
+        expect(validateJsonSchema(schema, await response.clone().json(), { resolve: () => undefined }), name).toEqual([])
+        return response
+      },
+    })
+    const uploadId = await app.upload("sku,name,qty,owner\na,Ann,1,amy\nb,,2,amy\n")
+    const dry = await client.validate({ body: { uploadId } })
+    if (!dry.ok) throw new Error(dry.error.code)
+    expect(dry.data.errors).toHaveLength(1)
+    const started = await client.start({ body: { uploadId } })
+    if (!started.ok) throw new Error(started.error.code)
+    const query = { jobId: started.data.jobId }
+    await app.drain(query.jobId)
+    const state = await client.status({ query })
+    if (!state.ok) throw new Error(state.error.code)
+    expect(state.data).toMatchObject({ created: 1, failed: 1 })
+    expect((await client.cancel({ body: query })).ok).toBe(true)
+    const exported = await client.exportStart({ body: { format: "csv" } })
+    if (!exported.ok) throw new Error(exported.error.code)
+    await app.drain(exported.data.jobId)
+    const parts = await client.exportStatus({ query: { jobId: exported.data.jobId } })
+    if (!parts.ok) throw new Error(parts.error.code)
+    expect(parts.data.parts).toHaveLength(1)
+    expect((await client.exportCancel({ body: { jobId: exported.data.jobId } })).ok).toBe(true)
+    expectTypeOf<Parameters<typeof client.exportStart>[0]>().not.toBeAny()
+    expectTypeOf<Parameters<typeof client.exportStart>[0]["body"]["format"]>().toEqualTypeOf<"csv" | "ndjson">()
+    expectTypeOf(state.data).not.toBeAny()
+    expectTypeOf(state.data).not.toBeUnknown()
+    expectTypeOf(state.data.created).toEqualTypeOf<number>()
   })
 })

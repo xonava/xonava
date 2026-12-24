@@ -93,4 +93,4 @@ entities (`LegalHoldError`), retention, erasure and every framework prune. Pass 
 `listHolds`, `placeHold`, `releaseHold`, `requestExport`, `requestErasure` and `getRequest`; you route them. Bodies are
 limited to 16 KB, every answer is `Cache-Control: no-store`, and the working progress of a request is never sent: an export
 names its files and an erasure its report. `createGovernanceRouteContracts()` (`@xonava/adapters/openapi`) describes them for
-`generateOpenApiDocument`.
+`generateOpenApiDocument`; pass them to `createOperationClient` for typed calls such as `client.requestErasure({ body })`.

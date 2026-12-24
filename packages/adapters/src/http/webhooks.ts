@@ -1,14 +1,14 @@
 /**
  * Ready-made HTTP routes for webhook endpoint management: one route per action of `createWebhooks().run`, with the route
- * binding, the OpenAPI contract and the handler made from the same table so they cannot disagree. Sessions, scope and CSRF
+ * binding, the handler and the contract (OpenAPI and typed client) made from one declaration so they cannot disagree. Sessions, scope and CSRF
  * are those of every other write handler; authorization and audit are the operation's.
  */
 import { UnauthorizedError, ValidationError } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolutionPlan } from "@xonava/core/bootstrap"
 import { webhookOperationKey, type WebhookAction } from "@xonava/core/webhooks"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { contractSchema as s, type ContractSchemaLike } from "../openapi/contractSchema"
-import { defineRouteContract, type RouteContract } from "../openapi/routeContract"
+import { contractSchema as s } from "../openapi/contractSchema"
+import { defineRouteContract } from "../openapi/routeContract"
 import { resolveEndpointRequestContext } from "./customEndpoint"
 import { createFrameworkErrorHandler, frameworkJson, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
 import { parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
@@ -36,36 +36,38 @@ const delivery = s.object({
 const withSecret = s.object({ endpoint, secret: s.string() })
 const nextCursor = s.string().nullable()
 
-interface Route {
-  readonly method: "GET" | "POST" | "PATCH" | "DELETE"
-  readonly path: string
-  readonly summary: string
-  readonly output: ContractSchemaLike
-  readonly body?: Readonly<Record<string, ContractSchemaLike>>
-  readonly query?: Readonly<Record<string, ContractSchemaLike>>
-  readonly status?: 201
-}
-
 const range = { from: time, to: time, status: deliveryStatus.optional(), after: id.optional(), limit }
 
-const ROUTES: { readonly [K in WebhookAction]: Route } = {
-  "endpoints.create": { method: "POST", path: "/endpoints", summary: "Create a webhook endpoint. The signing secret is returned only here and on rotation.", output: withSecret, body: { url, eventTypes, description: description.optional() }, status: 201 },
-  "endpoints.list": { method: "GET", path: "/endpoints", summary: "List webhook endpoints.", output: s.object({ rows: s.array(endpoint), nextCursor }), query: { after: id.optional(), limit } },
-  "endpoints.get": { method: "GET", path: "/endpoints/{id}", summary: "Read a webhook endpoint.", output: endpoint },
-  "endpoints.update": { method: "PATCH", path: "/endpoints/{id}", summary: "Change the URL, event types or description.", output: endpoint, body: { url: url.optional(), eventTypes: eventTypes.optional(), description: description.optional() } },
-  "endpoints.delete": { method: "DELETE", path: "/endpoints/{id}", summary: "Delete a webhook endpoint.", output: s.object({ id, deleted: s.boolean() }) },
-  "endpoints.pause": { method: "POST", path: "/endpoints/{id}/pause", summary: "Stop delivering to an endpoint.", output: endpoint },
-  "endpoints.resume": { method: "POST", path: "/endpoints/{id}/resume", summary: "Deliver to an endpoint again.", output: endpoint },
-  "endpoints.rotate-secret": { method: "POST", path: "/endpoints/{id}/rotate-secret", summary: "Add a signing secret; the previous ones keep signing for the overlap.", output: withSecret, body: { overlapSeconds: s.integer({ minimum: 0, maximum: 7 * 24 * 3600 }).optional() } },
-  "endpoints.test": { method: "POST", path: "/endpoints/{id}/test", summary: "Send a test event.", output: delivery },
-  "deliveries.list": { method: "GET", path: "/deliveries", summary: "List the deliveries of an endpoint.", output: s.object({ rows: s.array(delivery), nextCursor }), query: { endpointId: id, ...range, from: time.optional(), to: time.optional() } },
-  "deliveries.get": { method: "GET", path: "/deliveries/{id}", summary: "Read a delivery and its body.", output: delivery },
-  "deliveries.replay": { method: "POST", path: "/deliveries/{id}/replay", summary: "Send a delivery again with the same webhook-id.", output: delivery },
-  "deliveries.replay-range": { method: "POST", path: "/deliveries/replay-range", summary: "Send a bounded range of one endpoint's deliveries again.", output: s.object({ replayed: s.integer(), nextCursor }), body: { endpointId: id, ...range } },
+/**
+ * The route contracts, keyed by action, for `generateOpenApiDocument` (`operations`) and `createOperationClient`. They are
+ * the one table the bindings and the handlers below are made from.
+ */
+export function webhookRouteContracts(options: { readonly basePath?: string } = {}) {
+  const base = options.basePath ?? DEFAULT_WEBHOOK_BASE_PATH
+  const common = <const A extends WebhookAction>(action: A, summary: string) => ({ operationId: `webhooks.${action}`, summary, tags: ["webhooks"], routeKey: webhookOperationKey(action), errors: { 404: ["NOT_FOUND"], 409: ["CONFLICT"] } } as const)
+  const read = (action: WebhookAction, summary: string) => ({ ...common(action, summary), method: "GET" as const })
+  const write = (action: WebhookAction, method: "POST" | "PATCH" | "DELETE", summary: string) => ({ ...common(action, summary), method, idempotency: "forbidden" as const })
+  const params = { id }
+  return Object.freeze({
+    "endpoints.create": defineRouteContract({ ...write("endpoints.create", "POST", "Create a webhook endpoint. The signing secret is returned only here and on rotation."), path: `${base}/endpoints`, output: withSecret, body: s.object({ url, eventTypes, description: description.optional() }), successStatus: 201 }),
+    "endpoints.list": defineRouteContract({ ...read("endpoints.list", "List webhook endpoints."), path: `${base}/endpoints`, output: s.object({ rows: s.array(endpoint), nextCursor }), query: { after: id.optional(), limit } }),
+    "endpoints.get": defineRouteContract({ ...read("endpoints.get", "Read a webhook endpoint."), path: `${base}/endpoints/{id}`, params, output: endpoint }),
+    "endpoints.update": defineRouteContract({ ...write("endpoints.update", "PATCH", "Change the URL, event types or description."), path: `${base}/endpoints/{id}`, params, output: endpoint, body: s.object({ url: url.optional(), eventTypes: eventTypes.optional(), description: description.optional() }) }),
+    "endpoints.delete": defineRouteContract({ ...write("endpoints.delete", "DELETE", "Delete a webhook endpoint."), path: `${base}/endpoints/{id}`, params, output: s.object({ id, deleted: s.boolean() }) }),
+    "endpoints.pause": defineRouteContract({ ...write("endpoints.pause", "POST", "Stop delivering to an endpoint."), path: `${base}/endpoints/{id}/pause`, params, output: endpoint }),
+    "endpoints.resume": defineRouteContract({ ...write("endpoints.resume", "POST", "Deliver to an endpoint again."), path: `${base}/endpoints/{id}/resume`, params, output: endpoint }),
+    "endpoints.rotate-secret": defineRouteContract({ ...write("endpoints.rotate-secret", "POST", "Add a signing secret; the previous ones keep signing for the overlap."), path: `${base}/endpoints/{id}/rotate-secret`, params, output: withSecret, body: s.object({ overlapSeconds: s.integer({ minimum: 0, maximum: 7 * 24 * 3600 }).optional() }) }),
+    "endpoints.test": defineRouteContract({ ...write("endpoints.test", "POST", "Send a test event."), path: `${base}/endpoints/{id}/test`, params, output: delivery }),
+    "deliveries.list": defineRouteContract({ ...read("deliveries.list", "List the deliveries of an endpoint."), path: `${base}/deliveries`, output: s.object({ rows: s.array(delivery), nextCursor }), query: { endpointId: id, ...range, from: time.optional(), to: time.optional() } }),
+    "deliveries.get": defineRouteContract({ ...read("deliveries.get", "Read a delivery and its body."), path: `${base}/deliveries/{id}`, params, output: delivery }),
+    "deliveries.replay": defineRouteContract({ ...write("deliveries.replay", "POST", "Send a delivery again with the same webhook-id."), path: `${base}/deliveries/{id}/replay`, params, output: delivery }),
+    "deliveries.replay-range": defineRouteContract({ ...write("deliveries.replay-range", "POST", "Send a bounded range of one endpoint's deliveries again."), path: `${base}/deliveries/replay-range`, output: s.object({ replayed: s.integer(), nextCursor }), body: s.object({ endpointId: id, ...range }) }),
+  } satisfies Record<WebhookAction, unknown>)
 }
 
+const ROUTES = webhookRouteContracts({ basePath: "" })
 const actions = Object.keys(ROUTES) as WebhookAction[]
-const hasId = (route: Route): boolean => route.path.includes("{id}")
+const hasId = (action: WebhookAction): boolean => Object.hasOwn(ROUTES[action].params, "id")
 
 /** The route bindings to add to `normalization.routeBindings`, keyed by operation key. */
 export function webhookRouteBindings(options: { readonly scopeResolution: CompiledScopeResolutionPlan; readonly basePath?: string }): Readonly<Record<string, CompiledRouteBinding>> {
@@ -79,24 +81,6 @@ export function webhookRouteBindings(options: { readonly scopeResolution: Compil
       inputPolicy: Object.freeze({}), outputPolicy: Object.freeze({}), mutation: { allowed: route.method !== "GET" }, authorizationPlanKey: "xonava.webhooks",
     }) as CompiledRouteBinding]
   })))
-}
-
-/** The OpenAPI contracts, for `generateOpenApiDocument`'s `operations`. */
-export function webhookRouteContracts(options: { readonly basePath?: string } = {}): readonly RouteContract[] {
-  const base = options.basePath ?? DEFAULT_WEBHOOK_BASE_PATH
-  return actions.map((action) => {
-    const route = ROUTES[action]
-    return defineRouteContract({
-      operationId: `webhooks.${action}`, method: route.method, path: `${base}${route.path}`, summary: route.summary, tags: ["webhooks"], routeKey: webhookOperationKey(action),
-      ...(hasId(route) ? { params: { id } } : {}),
-      ...(route.query === undefined ? {} : { query: route.query }),
-      ...(route.body === undefined ? {} : { body: s.object(route.body) }),
-      output: route.output,
-      ...(route.status === undefined ? {} : { successStatus: route.status }),
-      ...(route.method === "GET" ? {} : { idempotency: "forbidden" as const }),
-      errors: { 404: ["NOT_FOUND"], 409: ["CONFLICT"] },
-    } as never) as RouteContract
-  })
 }
 
 export interface WebhookHttpHandlersOptions extends FrameworkErrorHandlerOptions {
@@ -115,8 +99,8 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
     const route = ROUTES[action]
     const metadata = resolveRequestMetadata(request, deps.resolveClientIp, deps.resolveHttpMetadata?.(request))
     try {
-      const pathId = hasId(route) ? params?.id : undefined
-      if (hasId(route) && (pathId === undefined || pathId === "")) throw new ValidationError("The route needs an id")
+      const pathId = hasId(action) ? params?.id : undefined
+      if (hasId(action) && (pathId === undefined || pathId === "")) throw new ValidationError("The route needs an id")
       const context = await resolveEndpointRequestContext({
         request, routeKey: webhookOperationKey(action), normalization: options.normalization, requestMetadata: metadata,
         ...(pathId === undefined ? {} : { pathParameters: { id: pathId } }),
@@ -129,7 +113,7 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
       if (context.identity.actor.kind === "anonymous") throw new UnauthorizedError()
       // The operation validates every field; here only the shape of where they arrive is decided.
       let input: Record<string, unknown> = {}
-      if (route.query !== undefined) {
+      if (Object.keys(route.query).length > 0) {
         input = parseUniqueQueryParameters(request)
         if (typeof input.limit === "string" && /^\d{1,4}$/.test(input.limit)) input.limit = Number(input.limit)
       } else if (route.body !== undefined && body !== "") {
@@ -142,7 +126,7 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
         input = { ...input, id: pathId }
       }
       const result = await options.webhooks.run(action, input, { request: context, signal: request.signal })
-      const response = frameworkJson(result, { status: route.status ?? 200 })
+      const response = frameworkJson(result, { status: route.successStatus })
       response.headers.set("x-request-id", metadata.requestId)
       response.headers.set("x-correlation-id", metadata.correlationId)
       return response

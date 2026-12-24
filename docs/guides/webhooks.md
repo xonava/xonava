@@ -80,7 +80,7 @@ On D1, also register the tables on the registry of your persistence provider, or
 ```text
 const handlers = createWebhookHttpHandlers({ webhooks, normalization, adapterDeps })
 // add to normalization.routeBindings:   webhookRouteBindings({ scopeResolution })
-// add to generateOpenApiDocument:       operations from webhookRouteContracts()
+// add to generateOpenApiDocument:       operations from Object.values(webhookRouteContracts())
 // POST /webhooks/endpoints    is served by handlers["endpoints.create"], called with the request
 // GET /webhooks/endpoints/:id is served by handlers["endpoints.get"], called with the request and { id }
 ```
@@ -88,6 +88,8 @@ const handlers = createWebhookHttpHandlers({ webhooks, normalization, adapterDep
 `authorize` receives each action (`endpoints.create`, `deliveries.replay`, ...). For a mutation it returns a decision with
 an execution plan, for a read `{ allowed: true }`. The signing secret is in the response of `endpoints.create` and
 `endpoints.rotate-secret` only: show it once.
+
+Typed calls: `createOperationClient(webhookRouteContracts(), { baseUrl })`, then `client["endpoints.list"]()`.
 
 ## Run the deliveries
 

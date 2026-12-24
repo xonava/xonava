@@ -123,7 +123,8 @@ const { propose, approve, reject, withdraw, apply, get, list } = createApprovalH
 Each handler has the steps of a write handler: session, CSRF, module admission (actions `propose`, `approve`, `reject`,
 `withdraw`, `apply`, `read` on the module `approvals`), rate limit and `Idempotency-Key`. Give the normalization one route
 binding per method, keyed `approvals.<method>`. `apply` answers with the proposal, not with the operation's result.
-`createApprovalRouteContracts()` from `@xonava/adapters/openapi` documents the seven routes.
+`createApprovalRouteContracts()` from `@xonava/adapters/openapi` documents the seven routes, and `createOperationClient` calls them
+with typed input and output.
 
 While proposing, the held operation's `authorize` sees the caller's own enforcer, which over HTTP is built from the
 policies of the module `approvals`: allow there what that `authorize` enforces. Applying uses `resolveIdentity`'s.

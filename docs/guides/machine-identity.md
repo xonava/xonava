@@ -61,7 +61,8 @@ export function machineIdentityHttp(
 
 The handlers are `createAccount`, `listAccounts`, `setAccountStatus`, `createKey`, `listKeys`, `rotateKey` and
 `revokeKey`; you choose the paths. `createKey` and `rotateKey` require an `Idempotency-Key` header. Put the security
-scheme in your OpenAPI `securitySchemes`.
+scheme in your OpenAPI `securitySchemes`. For typed calls, pass `createMachineIdentityRouteContracts()` (`@xonava/adapters/openapi`)
+to `createOperationClient`.
 
 ## 5. Jobs and workflows
 
