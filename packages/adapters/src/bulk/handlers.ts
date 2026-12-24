@@ -353,10 +353,11 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   })
 
   const exportDownload = handle("export", false, async (request, session) => {
-    const job = await ownJob(session.context, queryId(request), "export")
-    const checkpoint = await checkpointOf<BulkExportCheckpoint>(job.id)
+    const id = queryId(request)
     const asked = new URL(request.url).searchParams.get("part")
     if (asked === null) throw new ValidationError("part is required")
+    const job = await ownJob(session.context, id, "export")
+    const checkpoint = await checkpointOf<BulkExportCheckpoint>(job.id)
     const number = Number(asked)
     const part = job.status === "succeeded" && Number.isSafeInteger(number) ? checkpoint?.parts[number - 1] : undefined
     if (!part || checkpoint?.expiresAt === undefined) throw new NotFoundError("Export part not found")

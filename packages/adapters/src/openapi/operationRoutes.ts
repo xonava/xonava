@@ -122,7 +122,7 @@ function describeExamples(contract: RouteContract, schemas: { readonly params: M
       }
     }
     if (example.request?.body !== undefined) {
-      if (schemas.body === undefined) fail(contract, `${label("body")} is given, but the contract takes no JSON body.`)
+      if (schemas.body === undefined) fail(contract, `${label("body")} is given, but the contract takes no ${contract.body === undefined ? "" : "JSON "}body.`)
       checked(contract, schemas.body, example.request.body, label("body"))
       body[example.name] = { ...meta, value: example.request.body as OpenApiJson }
     }

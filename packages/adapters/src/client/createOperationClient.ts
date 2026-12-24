@@ -223,7 +223,7 @@ export function createOperationClient<const TContracts extends OperationContract
     const compiled = compileContract(name, contracts[name])
     if (operationIds.has(compiled.contract.operationId)) throw new CrudClientMisuseError(`createOperationClient: the operation id "${compiled.contract.operationId}" is used by two contracts, so a call could not name one. Fix: give each route contract its own operationId.`)
     operationIds.add(compiled.contract.operationId)
-    const hasInput = Object.keys(compiled.contract.params).length > 0 || Object.keys(compiled.contract.query).length > 0 || compiled.body !== undefined
+    const hasInput = Object.keys(compiled.contract.params).length > 0 || Object.keys(compiled.contract.query).length > 0 || compiled.contract.body !== undefined
     client[name] = hasInput
       ? (input?: CallInput, callOptions?: CallOptions) => run(compiled, input, callOptions)
       : (callOptions?: CallOptions) => run(compiled, undefined, callOptions)
