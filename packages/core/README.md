@@ -67,7 +67,7 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/secrets` | Opaque secret contract |
 | `@xonava/core/feature-flags` | Trusted feature facts and a guarded provider wrapper |
-| `@xonava/core/business-calendar` | Business-calendar contract |
+| `@xonava/core/business-calendar` | Business days, working hours and working-time arithmetic over your own hours and holidays; calendar-date helpers |
 | `@xonava/core/persistence` | Provider and repository contracts, routing, scoping, bulk and streaming, capabilities, savepoints, durable codecs, and read-source selection |
 | `@xonava/core/query` | Query plans, budgets, projection, consistency, pagination, cursors, and search |
 | `@xonava/core/read-model` | Read-model definition and execution |

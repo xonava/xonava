@@ -754,3 +754,14 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Not measured on deployed Workers**, and not tested behind PgBouncer or with `pg-native`, `pg-cursor` or `pg-query-stream` (their
   handlers are observed, proven only with `pg.Query` and fakes).
 
+## Business calendar (0.13)
+
+- The framework ships no holidays and no country rules; the application supplies them ([guide](guides/business-calendar.md)).
+- Time zone rules come from the runtime's `Intl` data. A runtime with old data computes a recently changed zone with the old
+  rules, and two runtimes can disagree about a future date.
+- A range or search covers at most ten years, and a local time has minute precision.
+- A zone is assumed to change its clock at most once in 24 hours, which holds for every zone in the time zone database.
+- A loader runs on every call and its result is not cached. A change to the loaded data between two loads of one long search
+  is seen by the later part only.
+- The schedule exclusion provider reads the calendar in one time zone, set on the provider. Schedules in several zones that
+  need their own local date need one provider each.

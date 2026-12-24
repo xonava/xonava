@@ -10,7 +10,8 @@ The last column names what covers each capability. The conformance suites that c
 | Rate limit/quota/resilience | respective spec pages | corresponding core folders | rate-limit, quota and resilience suites | Current |
 | Telemetry | `telemetry.md` | `@xonava/core/telemetry` | telemetry suites | Current |
 | Object store/attachments | `object-store.md`, `attachments.md` | `@xonava/core/object-store`, `@xonava/core/storage` | object-store and attachment suites | Current |
-| Health/secrets/flags/calendar | `health.md`, `secrets.md`, `feature-flags.md`, `business-calendar.md` | corresponding core folders | health, secrets, flags and calendar suites | Current |
+| Health/secrets/flags | `health.md`, `secrets.md`, `feature-flags.md` | corresponding core folders | health, secrets and flags suites | Current |
+| Business calendar | `business-calendar.md` | `@xonava/core/business-calendar`: the port and `createBusinessCalendar` | calendar unit suites and the minute-by-minute differential suite | Current |
 | Persistence/transactions/OCC | persistence and transaction pages | `@xonava/core/persistence`; three database adapters | transaction, OCC and backend suites | Current |
 | Query | `query.md` | `@xonava/core/query`; adapter pagination | query and cursor suites | Current |
 | Read model | `read-model.md` | `@xonava/core/read-model` | read-model suites | Current |
