@@ -135,7 +135,7 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     await expect(persistence.executeSemanticAtomicBatch([deleteCommand({ entity: WEBHOOK_ENDPOINT_ENTITY, id: "whe_1", condition: Predicate.eq("tenantId", "t1") })])).rejects.toThrow()
     expect([await count("webhookEndpoints"), await count("webhookDeliveries")]).toEqual([1, 1])
 
-    await store.release({ tenantId: "t1", id: hold.id, ...releaseFields({ tenantId: "t1", id: hold.id, reason: "closed", actorId: "u1" }, new Date()) })
+    await store.release({ tenantId: "t1", id: hold.id, ...releaseFields({ id: hold.id, reason: "closed", actorId: "u1" }, new Date()) })
     await expect(webhooks.deleteEndpoint("t1", "whe_1")).resolves.toBe(true)
     expect([await count("webhookEndpoints"), await count("webhookDeliveries")]).toEqual([0, 0])
   })

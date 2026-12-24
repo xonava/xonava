@@ -45,7 +45,7 @@ describe("PostgreSQL legal holds", () => {
       scrubber: createDrizzlePgGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
       dialect: "pg", db, tables: tables as unknown as Tables, holds: createDrizzlePgLegalHoldStore(db, tables.governanceHolds),
       reset: async () => { await pool.query(`TRUNCATE ${["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "inbox_records", "governance_holds", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
-      webhooks: createDrizzlePgWebhookStore(db as never, tables), persistence,
+      webhooks: createDrizzlePgWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
         apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
         webhookDeliveries: async () => createDrizzlePgWebhookStore(db as never, tables).pruneDeliveries(new Date(Date.now() - DAY).toISOString(), 10),
