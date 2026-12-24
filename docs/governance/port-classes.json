@@ -859,6 +859,16 @@
         }
       ]
     },
+    "SpanHandle": {
+      "file": "telemetry/tracing.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["setAttribute", "recordError", "end"],
+          "reason": "Observes the work."
+        }
+      ]
+    },
     "TracingPort": {
       "file": "telemetry/tracing.ts",
       "classes": [
