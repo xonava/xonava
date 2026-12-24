@@ -234,7 +234,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column started_at timestamp with time zone [PgTimestamp]",
     "column completed_at timestamp with time zone [PgTimestamp]",
     "index jobs_due_idx (status, next_attempt_at, priority)",
-    "index jobs_waiting_idx (COALESCE(next_attempt_at, run_at)) where status IN ('pending', 'retrying')",
+    "index jobs_waiting_idx (COALESCE(next_attempt_at, run_at)) where status = ANY (ARRAY['pending', 'retrying'])",
     "index jobs_correlation_idx (correlation_id, run_at)",
     "index jobs_completed_idx (status, completed_at)",
     "index jobs_list_idx (scope, tenant_id, id)",
