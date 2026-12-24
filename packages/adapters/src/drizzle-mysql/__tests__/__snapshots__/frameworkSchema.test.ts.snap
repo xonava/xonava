@@ -105,6 +105,12 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "unique index audit_chain_uq (chain_scope, chain_seq)",
     "index audit_pending_idx (chain_seq, created_at, id)",
   ],
+  "auditChainHeads": [
+    "table audit_chain_heads",
+    "column scope varchar(110) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null primary key",
+    "column seq bigint [MySqlBigInt53] not null",
+    "column mac varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
+  ],
   "auditChainMarkers": [
     "table audit_chain_markers",
     "column scope varchar(110) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
@@ -284,6 +290,9 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column aggregate_type varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column aggregate_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column payload json [MySqlJson] not null",
+    "column seal varchar(70) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column seal_kid varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column sealed_provenance json [MySqlJson]",
     "column occurred_at datetime(3) [MySqlDateTime] not null",
     "column created_at datetime(3) [MySqlDateTime] not null default (UTC_TIMESTAMP(3))",
     "index outbox_created_idx (created_at, id)",

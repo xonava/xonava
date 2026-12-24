@@ -64,6 +64,12 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "check approval_proposals_status_chk status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))",
     "check approval_proposals_required_chk required_approvals BETWEEN 1 AND 10",
   ],
+  "auditChainHeads": [
+    "table audit_chain_heads",
+    "column scope text [PgText] not null primary key",
+    "column seq bigint [PgBigInt53] not null",
+    "column mac text [PgText] not null",
+  ],
   "auditChainMarkers": [
     "table audit_chain_markers",
     "column scope text [PgText] not null",
@@ -276,6 +282,8 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column aggregate_id text [PgText] not null",
     "column payload jsonb [PgJsonb] not null",
     "column provenance jsonb [PgJsonb]",
+    "column seal text [PgText]",
+    "column seal_kid text [PgText]",
     "column occurred_at timestamp with time zone [PgTimestamp] not null",
     "column created_at timestamp with time zone [PgTimestamp] not null default now()",
     "index outbox_events_created_idx (created_at, id)",
