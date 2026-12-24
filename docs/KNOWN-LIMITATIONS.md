@@ -171,6 +171,14 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 
 ## Authorization
 
+- **Memberships (access through related rows).** An entity with `memberships` cannot declare a read cache. Each returned
+  row costs a bounded lookup per membership whether or not a policy asks it; past 10,000 link rows per page the members
+  are left unknown (fail closed). The database, not the in-memory recheck, decides a membership in a list or
+  `findOneWhere` result, because a link may change between the two queries. Read models and row-level security
+  generation refuse such a policy. A repository built by hand without the registry refuses it. On create a membership is
+  UNKNOWN: an allow that depends on it permits no insert and a deny that depends on it refuses every insert.
+  Application-scoped entities cannot declare memberships. D1 walks the rows the other conditions select and probes the link
+  table for each.
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
   (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Opaque atomic-batch commands
   cannot be constrained by a mutation plan, so from 0.6.0 an opaque atomic-batch mutation is always refused
@@ -383,7 +391,19 @@ None at present.
 - **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
 - **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
+## Webhooks
+
+- **Workers cannot resolve or pin a destination.** The `fetch` transport refuses IP literals and local names, but a public
+  name that resolves to an internal address is not detected. The Node transport has no such gap.
+- **At least once.** A crash between sending and recording repeats the request with the same `webhook-id`.
+- A replay or test send whose enqueue is lost after the commit stays `pending` until [replayed](spec/webhooks.md#management).
+- On D1, `endpoints.delete` removes the delivery rows after its batch.
+- Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
+- No event ordering: retries let a later event arrive first.
+
 ## Jobs and schedules
+
+- Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).
 
 - **Tenant fairness (0.10, opt-in).** [Fair claims](spec/execution.md#tenant-fairness-normative-opt-in) share slots between tenants and do not compare `priority` or `run_at` across them. The ring position is kept in memory per store instance: a dispatcher restarted more often than it completes a turn of the ring can keep missing the tenants at its end. A claim that cannot fill its slots, an idle poll included, walks every tenant that has open jobs (about six D1 rows read per such tenant); use `idleBackoffMultiplier` where that matters. Jobs in retry backoff are read and passed over until they are due, so a tenant with very many of them costs each fair claim that reaches it. A plain (not fair) claim still reads scheduled jobs that sort before the due ones. A fair claim costs several statements per tenant served (at most four rounds), and on D1 each counts as a subrequest; keep `claimLimit` small where that matters. With `maxRunningPerTenant`, a claim on PostgreSQL or MySQL can skip a tenant another dispatcher is serving. Workflow claims have no fairness setting.
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
@@ -490,6 +510,14 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
 
+## Machine identity (0.11)
+
+- Key scopes are enforced where the framework authorizes: operations, framework CRUD and custom handlers, planned includes. Code that reads a repository directly, or runs without a request context, is the host's to check.
+- Replayed inbox events do not re-check the key that caused them; jobs and workflows do.
+- Work queued by a key stops when the key expires, including at the end of a rotation overlap.
+- There is no verification cache; every authentication reads the key and its account. Rate limiting failed attempts is the host's.
+- Changing the pepper invalidates every key; there is no pepper versioning.
+
 ## HTTP adapters
 
 - **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it before the caller is admitted, and this cannot be detected; it is bounded by the route's limit. The one way around that bound is `new Request(request)` (or passing the request to `fetch`) inside such a step when no `Content-Length` is declared: the platform copies the original body, past any replacement on the object. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.
@@ -555,7 +583,72 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Unprotected window.** A sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept.
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
-- **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+- **Erasure.** Erase audit records only through [data governance](guides/data-governance.md) or with the `sealAuditErasure` receipt; an UPDATE of your own breaks the chain. Details in [spec/audit-chain.md](spec/audit-chain.md).
+
+## Approvals (0.11)
+
+- `approval: "required"` and the apply grant cover writes made through operations. SQL an administrator runs, and a provider
+  the application holds outside an operation, are not covered. The list of protected entities is per process and keyed by
+  `namespace:name`.
+- While a proposal is applied, only the held operation itself may write protected entities: an operation it invokes may not.
+- Encrypted fields in a held input are recognised by name from the entities listed in `approval.writes`, and secrets by
+  credential-like key names. An input that hides either under another name is stored in clear unless the service has
+  `fieldEncryption`.
+- `get` returns the held input to whoever `authorize` lets read, without field masking.
+- On PostgreSQL the apply is serializable: a concurrent direct change to the target that the business write does not touch
+  may be ordered after the apply instead of refusing it. On MySQL such a change waits for the apply.
+- Applying over HTTP does not invalidate CRUD cache tags of the written entity; a cached route needs its own invalidation.
+- Proposals need a tenant request.
+- When a counted approver loses the right, the proposal cannot be applied and must be proposed again.
+- Over HTTP, the held operation's `authorize` sees at propose time an enforcer built from the `approvals` module policies.
+
+## Bulk import and export (0.11)
+
+- Rows are written one at a time, each in its own transaction or atomic batch; there is no multi-row checkpoint transaction.
+  A stopped or cancelled import keeps the rows already written.
+- Exactly-once across a retry relies on the row's idempotency receipt. Do not prune receipts younger than the longest import.
+  If the requester's policy or roles change between an interrupted row and its retry, the job stops with
+  `BULK_ROW_STATE_UNKNOWN` instead of guessing.
+- An import of a CSV file cannot set a field to null or to an empty string.
+- An export is not a snapshot across pages.
+- A finished export is a snapshot. A download checks that the caller may still export and list, not each row or field again, so
+  rights narrowed after the export do not change the file. Shorten `lifetimeMs` or cancel the job.
+- Legal holds and erasure do not reach bulk files. The `bulk.cleanup.<module>` job bounds how long they live, and only while it
+  is registered and dispatched. A cleanup job that exhausts its attempts leaves its files; watch dead-lettered jobs, or set a
+  bucket lifecycle rule as a backstop.
+- Parsing runs in the job process, not in the worker-thread pool.
+## Data governance (0.11)
+
+- These are mechanisms, not legal compliance. Erasure does not reach: backups (except `destroy-key` values once the key is
+  destroyed), logs and traces, external systems, delivered webhooks and messages, export files already downloaded, or tables
+  you manage that declare no `governance`.
+- Framework payloads are found by the resource they name or by holding a row id or the subject id as a JSON string. A payload
+  that holds only a name or an email, or sealed (encrypted) data, is not found; sealed approval inputs are the exception,
+  opened with the `fieldEncryption` you pass to the scrubber (without it, only an open one makes the erasure fail, and closed
+  ones are kept). Workflow variables, inbox and delivery
+  records, tag generations, files in the object store and caches beyond your `invalidate` hook are not scrubbed.
+- Erasure is a sweep, not a ban. It does not stop later or concurrent writes: an import that is running or started
+  afterwards, an API call or a new proposal can create rows of the subject again, including rows the running erasure has
+  already passed. Stop the sources of the subject's data first, and run a new request if rows came back.
+- Bulk jobs are not erased by subject. An export's job keeps its query string, which may filter by the subject, and its
+  checkpoint keeps the list cursor, which holds the sort values and id of a row; `job_progress` is not scrubbed. They go with
+  the job and progress prunes. An import's error report holds row numbers, codes and column names only.
+- A webhook delivery being sent while it is erased still arrives. Endpoint URLs and descriptions, and service account
+  names and attributes, are not scrubbed. On D1 a hold placed during an endpoint deletion can leave the deliveries in place
+  after the endpoint is gone.
+- A subject is named by a column of the row; a subject reached through a relation is not supported.
+- Rows that only a soft delete removed are seen and hard-deleted. A row changed only by history (already deleted by the
+  application) is not found.
+- Any active hold of a tenant pauses every framework-table prune of that tenant (audit, outbox, idempotency, jobs, workflows,
+  temporal history, sequences, approvals, webhook endpoints and deliveries, API keys); rows with no tenant (inbox, delivery and atomic records) are kept while any tenant
+  has a hold.
+- D1 has no interactive transaction: a hold placed while an erasure step is anonymizing or scrubbing does not wait for that
+  step. Deletes are guarded in the statement on all three databases.
+- `withSubjectKeys` offers only `findById`, `findMany`, `insert` and `update` for an entity with `destroy-key` fields.
+- Legal holds are not checked for objects in the object store other than export files.
+- **The record of an erasure keeps the subject id.** `governance_requests` and the destroyed row of `governance_subject_keys`
+  name the subject (type and id): they are how the erasure is proven and how a second key is refused. Do not use an id that is
+  itself personal data (an email address, a national number) as a subject id.
 
 ## Secrets providers (0.10)
 
@@ -596,7 +689,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   plan with `xonava explain`. An equality lookup through the provider may walk an index instead of seeking in it.
 - **Cost:** about 150 µs of CPU per encrypted value on Node; not measured on deployed Workers. The Workers test runs
   the crypto in local `workerd`.
-- **0.11** will add erasure on top of key destruction; nothing destroys keys for you today.
+- Keys are destroyed only by a [data governance](guides/data-governance.md) erasure with subject keys configured; nothing else destroys them for you.
 
 ## PostgreSQL row-level security (0.10, opt-in)
 

@@ -139,6 +139,15 @@ describe("delete audit definition", () => {
   })
 })
 
+describe("delete audit reason options", () => {
+  it("passes them to the operation audit only when declared", () => {
+    const resolveReason = () => "why"
+    expect(build(baseOptions({ audit: { enabled: true, resolveReason, reasonRequired: true } })).definition.audit).toMatchObject({ resolveReason, reasonRequired: true })
+    const plain = build(baseOptions({ audit: { enabled: true } })).definition.audit!
+    expect("resolveReason" in plain || "reasonRequired" in plain).toBe(false)
+  })
+})
+
 describe("delete hooks and authorization", () => {
   it("runs beforeDelete with the existing row and a read-only context", async () => {
     const beforeDelete = vi.fn(async () => undefined)

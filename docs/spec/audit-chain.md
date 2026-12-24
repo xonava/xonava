@@ -54,9 +54,19 @@ Without an anchor the result says `anchored: false` and tail truncation is not d
 
 Chain-aware retention (`createDrizzle{Pg,MySql,D1}AuditRetention(db, table, { keyring, markers })`) deletes only an expired **prefix** of each chain and, in the same atomic step, inserts a signed marker `(scope, through_seq, through_mac, at, kid, mac)` into `audit_chain_markers`. The verifier starts after the highest valid marker and checks the first remaining link against `through_mac`. A deletion without a marker is a `chain-gap`; a deletion with a valid marker is a prune and is reported as `prunedThroughSeq`. Sealed-but-unlinked rows are never pruned. Unprotected legacy rows are pruned by age as before. **Plain retention without the chain option never deletes a record that has a seal or a chain sequence.** The chainer refuses to extend a chain whose head fails verification.
 
+## Reason
+
+A record MAY carry a `reason` (0.11): `audit.resolveReason` reads it from the operation input, and `reasonRequired: true`
+refuses a run without one (a `ValidationError` before any transaction or business write; declaring it without
+`resolveReason` is a `ConfigurationError`). The text is trimmed, 1 to 1000 characters, with no control character except
+newline and tab and no lone surrogate; errors never repeat it. It passes through the operation's audit sanitizer. It is
+erasable like `actorId`: a record with a reason gets a `reason` entry in `field_digests`, last in the seal. A record
+without one has no entry and seals byte for byte as before, so earlier rows still verify. Adding, changing or removing a
+reason after sealing is `record-edited`. A sink whose table has no `reason` column refuses a record that carries one.
+
 ## Erasure (0.11 design)
 
-Personal data sits in `actorId`, `resourceId`, `oldValue`, `newValue` and `metadata`. Each of those fields gets a random per-field salt and a keyed digest, stored in `field_digests` as `{field: {d, s}}`. The seal covers only the digests, never the content or the salts. To erase a field, 0.11 replaces its content with `"[erased]"` (text) or `null` (JSON), deletes its salt, keeps its digest, and writes an **erasure receipt** (`sealAuditErasure`): a keyed MAC over `[kid, id, sorted fields, at]`, stored in the `erased` column. The chain stays valid because the seal and links do not change. Blanking a field without a valid receipt is `record-edited` or `erasure-invalid`. Because the salt is gone, an erased value cannot be brute-forced from its digest. The receipt is authenticated by the key, so an attacker with the key can forge one.
+Personal data sits in `actorId`, `resourceId`, `oldValue`, `newValue`, `metadata` and `reason`. Each of those fields gets a random per-field salt and a keyed digest, stored in `field_digests` as `{field: {d, s}}`. The seal covers only the digests, never the content or the salts. To erase a field, 0.11 replaces its content with `"[erased]"` (text) or `null` (JSON), deletes its salt, keeps its digest, and writes an **erasure receipt** (`sealAuditErasure`): a keyed MAC over `[kid, id, sorted fields, at]`, stored in the `erased` column. The chain stays valid because the seal and links do not change. Blanking a field without a valid receipt is `record-edited` or `erasure-invalid`. Because the salt is gone, an erased value cannot be brute-forced from its digest. The receipt is authenticated by the key, so an attacker with the key can forge one.
 
 ## Measured cost
 

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { governanceTablesStatements } from "../shared/governanceTables.js"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
@@ -31,6 +32,7 @@ describe("MySQL job retention", () => {
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlJobClaimOrderMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
+    for (const statement of await governanceTablesStatements("mysql")) await pool.query(statement)
   })
   afterAll(async () => {
     await pool.end()

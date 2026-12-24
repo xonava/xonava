@@ -3,9 +3,10 @@
  *
  * Every module (a directory or a .ts file directly under src/, tests excluded) of @xonava/core and @xonava/adapters must
  * be named by exactly one slice, and every named module must exist; otherwise this exits non-zero. A new module therefore
- * fails the nightly plan until it is added to a slice.
+ * fails `npm run verify` and the nightly plan until it is added to a slice.
  *
  *   node scripts/ci/mutationSlices.mjs                 print the matrix as JSON
+ *   node scripts/ci/mutationSlices.mjs --check         only check the file (part of `npm run verify`)
  *   node scripts/ci/mutationSlices.mjs --github-output append `matrix=<json>` to $GITHUB_OUTPUT
  */
 import { appendFileSync } from "node:fs"
@@ -51,4 +52,4 @@ if (process.argv.includes("--github-output")) {
   if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is not set")
   appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${matrix}\n`)
 }
-console.log(JSON.stringify(include, null, 2))
+console.log(process.argv.includes("--check") ? `mutation slices verified: ${include.length} slices cover every module` : JSON.stringify(include, null, 2))

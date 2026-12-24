@@ -1,3 +1,4 @@
+import { withoutHoldGuard } from "../../__tests__/support/holdGuard"
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { MIN_INBOX_PROCESSED_TTL_MS } from "@xonava/core/events"
@@ -135,7 +136,7 @@ describe("D1 delivery record prune", () => {
     const prepared: Array<{ sql: string; params: unknown[] }> = []
     const database: D1AtomicDatabase = {
       prepare(sql: string) {
-        const entry = { sql, params: [] as unknown[] }
+        const entry = { sql: withoutHoldGuard(sql), params: [] as unknown[] }
         prepared.push(entry)
         const statement = {
           bind: (...values: unknown[]) => { entry.params = values; return statement },

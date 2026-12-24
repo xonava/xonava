@@ -77,7 +77,8 @@ export function fieldValue(rng: Rng, type: AbacFieldType, domains?: ValueDomains
       const date = new Date(text)
       return rng.bool(0.3) && !Number.isNaN(date.getTime()) ? date : text
     }
-    case "string-array": return rng.subset(domains?.tag ?? TAG_VALUES)
+    case "string-array":
+    case "membership": return rng.subset(domains?.tag ?? TAG_VALUES)
   }
 }
 

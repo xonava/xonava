@@ -6,7 +6,7 @@ import { Predicate, type PredicateNode } from "../../domain/predicate"
 import { evaluatePredicate } from "../../domain/evaluatePredicate"
 import { ForbiddenError } from "../../domain/errors"
 import type { PersistenceProvider } from "../../persistence"
-import { deleteCommand, insertCommand, updateCommand } from "../../persistence"
+import { checkCommand, deleteCommand, insertCommand, updateCommand } from "../../persistence"
 import { createAuthorizedExecutionPlan, type AuthorizedExecutionPlan } from "../../security"
 import { constrainSemanticCommands, createPlanConstrainedPersistenceProvider } from "../../operation/authorizationPlanEnforcement"
 
@@ -61,11 +61,11 @@ function table(initial: Row[]) {
   return { rows, repository }
 }
 
-type Kind = "insert" | "update" | "delete"
+type Kind = "insert" | "update" | "delete" | "check"
 interface Case { kind: Kind; mandatory: PredicateNode; caller: PredicateNode; patch: Row; rows: Row[]; target: number; restrictWritable: boolean }
 
 const generateCase = (rng: Rng): Case => ({
-  kind: rng.pick(["insert", "update", "delete"] as const),
+  kind: rng.pick(["insert", "update", "delete", "check"] as const),
   mandatory: generatePredicate(rng, { portable: true, maxDepth: 3 }),
   caller: rng.bool(0.4) ? Predicate.literal(true) : generatePredicate(rng, { portable: true, maxDepth: 2 }),
   patch: generatePatch(rng, { undefinedRate: 0 }),
@@ -97,10 +97,13 @@ describe("semantic atomic batch vs the standard plan-constrained path", () => {
         }
       const idFilter = Predicate.and(Predicate.eq("id", targetId), input.caller)
       let standardRefused = false
+      // A check has no standard-path verb: it must match exactly when the constrained delete would delete the row.
+      let standardMatched = false
       try {
         if (input.kind === "insert") await repository.insert(insertValues)
         else if (input.kind === "update") await repository.updateManyWhere(idFilter, patch)
-        else await repository.deleteWhere(idFilter)
+        else if (input.kind === "delete") await repository.deleteWhere(idFilter)
+        else standardMatched = (await repository.deleteWhere(idFilter)).deletedCount > 0
       } catch (error) {
         if (!(error instanceof ForbiddenError)) throw error
         standardRefused = true
@@ -109,16 +112,19 @@ describe("semantic atomic batch vs the standard plan-constrained path", () => {
       // Semantic path.
       const semantic = input.rows.map((row) => ({ ...row }))
       let semanticRefused = false
+      let semanticMatched = false
       try {
         const command = input.kind === "insert" ? insertCommand({ entity, values: insertValues })
           : input.kind === "update" ? updateCommand({ entity, id: targetId, values: patch, condition: input.caller })
-            : deleteCommand({ entity, id: targetId, condition: input.caller })
+            : input.kind === "delete" ? deleteCommand({ entity, id: targetId, condition: input.caller })
+              : checkCommand({ entity, id: targetId, condition: input.caller })
         const [constrained] = constrainSemanticCommands([command], plan)
         if (constrained!.kind === "insert") semantic.push({ ...constrained!.values })
-        else if (constrained!.kind === "update" || constrained!.kind === "delete") {
+        else if (constrained!.kind === "update" || constrained!.kind === "delete" || constrained!.kind === "check") {
           const index = semantic.findIndex((row) => row.id === constrained!.id)
           if (index >= 0 && (constrained!.condition === undefined || evaluatePredicate(semantic[index]!, constrained!.condition))) {
-            if (constrained!.kind === "delete") semantic.splice(index, 1)
+            if (constrained!.kind === "check") semanticMatched = true
+            else if (constrained!.kind === "delete") semantic.splice(index, 1)
             else semantic[index] = applyPatch(semantic[index]!, constrained!.values)
           }
         }
@@ -130,6 +136,11 @@ describe("semantic atomic batch vs the standard plan-constrained path", () => {
       expect(semanticRefused, `refusal parity for ${input.kind}`).toBe(standardRefused)
       if (standardRefused) { stats.refused++; return }
       stats.accepted++
+      if (input.kind === "check") {
+        expect(semanticMatched, "check matches what the constrained delete matches").toBe(standardMatched)
+        expect(semantic).toEqual(input.rows)
+        return
+      }
       expect(semantic).toEqual(standard.rows)
       if (JSON.stringify(semantic) !== JSON.stringify(input.rows)) stats.changed++
     }, { runs: 1500, shrink, describe: describeCase })

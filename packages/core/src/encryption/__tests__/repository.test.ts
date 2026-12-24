@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError, NotFoundError, OptimisticConcurrencyError, PersistenceError, ValidationError } from "../../domain/errors"
 import { Predicate } from "../../domain/predicate"
-import { insertCommand, updateCommand, deleteCommand } from "../../persistence/atomicBatchCommands"
+import { checkCommand, insertCommand, updateCommand, deleteCommand } from "../../persistence/atomicBatchCommands"
 import type { QueryOptions } from "../../query/queryPlan"
 import type { EncryptionEntity } from "../declaration"
 import { createFieldEncryption } from "../fieldEncryption"
@@ -251,6 +251,12 @@ describe("sealSemanticCommands", () => {
     const named = await run([updateCommand({ entity: ref, id: "a", values: { name: "m" }, expectedVersion: 1 })])
     expect(named.asked).toEqual([])
     expect(named.sealed[0]!.values).toEqual({ name: "m" })
+  })
+
+  it("seals the condition of a check, so it compares the stored form", async () => {
+    const { sealed } = await run([checkCommand({ entity: ref, id: "a", condition: Predicate.and(Predicate.eq("secret", "two"), Predicate.eq("tenantId", "t1")) })])
+    expect(JSON.stringify(sealed[0])).toContain("secretIndex")
+    expect(JSON.stringify(sealed[0])).not.toContain('"two"')
   })
 
   it("refuses a missing record, a missing id, a moved record and a missing encryption", async () => {

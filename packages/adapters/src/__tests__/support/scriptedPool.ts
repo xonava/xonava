@@ -1,3 +1,4 @@
+import { withoutHoldGuard } from "./holdGuard"
 /**
  * A scripted driver pool for adapter unit tests: `query` and `getConnection().query` both route to one responder that sees
  * the SQL text and parameters, and every call (plus transaction events) is recorded. The responder returns the first element
@@ -17,7 +18,7 @@ export function createScriptedMySqlPool(respond: PoolResponder): ScriptedMySqlPo
   const calls: PoolCall[] = []
   const events: string[] = []
   const run = async (via: PoolCall["via"], sql: string, params: unknown[] = []): Promise<[unknown, unknown]> => {
-    const call: PoolCall = { sql, params, via }
+    const call: PoolCall = { sql: withoutHoldGuard(sql), params, via }
     calls.push(call)
     return [await respond(call), undefined]
   }
@@ -43,7 +44,7 @@ export function createScriptedPgPool(respond: PoolResponder): ScriptedPgPool {
   const calls: PoolCall[] = []
   const events: string[] = []
   const run = async (via: PoolCall["via"], sql: string, params: unknown[] = []) => {
-    const call: PoolCall = { sql, params, via }
+    const call: PoolCall = { sql: withoutHoldGuard(sql), params, via }
     calls.push(call)
     const reply = await respond(call)
     if (Array.isArray(reply)) return { rows: reply, rowCount: reply.length }

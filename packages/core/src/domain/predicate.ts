@@ -32,6 +32,7 @@ export type PredicateOp =
   | "includesAny"
   | "includesAll"
   | "between"
+  | "memberIncludes"
 
 export interface PredicateCondition {
   kind: "condition"
@@ -95,6 +96,9 @@ export const Predicate = {
     return condition(field, "between", value)
   },
 
+  /** A membership field includes this member. Built by policies; repositories render it as a correlated EXISTS. */
+  memberIncludes: (field: string, member: string) => condition(field, "memberIncludes", member),
+
   and: (...filters: PredicateNode[]): PredicateGroup => ({ kind: "and", filters }),
   or: (...filters: PredicateNode[]): PredicateGroup => ({ kind: "or", filters }),
   not: (filter: PredicateNode): PredicateNegation => ({ kind: "not", filter }),
@@ -108,7 +112,7 @@ export interface PredicateCompiler<TCompiled> {
 import type { AbacFieldDefinition } from "./abacCatalog"
 
 function isScalarField(type: AbacFieldDefinition["type"]): boolean {
-  return type !== "string-array"
+  return type !== "string-array" && type !== "membership"
 }
 
 function isStringField(type: AbacFieldDefinition["type"]): boolean {
@@ -131,6 +135,11 @@ export function findUnsupportedPredicateCombination(
       const arrayValue = Array.isArray(current.value)
       const objectValue = current.value !== undefined && typeof current.value === "object" && !arrayValue && !(current.value instanceof Date)
       const scalar = isScalarField(field.type)
+
+      if (field.type === "membership" || current.op === "memberIncludes")
+        return field.type === "membership" && current.op === "memberIncludes" && typeof current.value === "string"
+          ? undefined
+          : { condition: current, message: `Operator "${current.op}" is not supported on this field; a membership field takes "includes" with one string` }
 
       if (!scalar && !["includesAny", "includesAll", "isEmpty", "isNotEmpty", "isNull", "isNotNull"].includes(current.op))
         return { condition: current, message: `Operator "${current.op}" requires a scalar field` }

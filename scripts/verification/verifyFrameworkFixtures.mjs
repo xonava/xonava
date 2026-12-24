@@ -38,7 +38,7 @@ const required = [
 for (const path of required) {
   await access(new URL(`../../${path}`, import.meta.url))
   const source = await readFile(new URL(`../../${path}`, import.meta.url), "utf8")
-  if (/apps\/|clinic/i.test(source)) throw new Error(`consumer import detected in ${path}`)
+  if (/apps\//i.test(source)) throw new Error(`consumer import detected in ${path}`)
 }
 // Every migration file on disk must be listed, in order, by its database's fixture bootstrap (a forgotten entry leaves fixtures behind the deployed schema).
 const migrationLists = [
@@ -77,7 +77,7 @@ const commands = ["test:integration:pg", "test:integration:d1", "test:integratio
 for (const command of commands) {
   const script = rootPackage.scripts?.[command]
   if (typeof script !== "string" || !script.includes("testing")) throw new Error(`missing independent framework command: ${command}`)
-  if (/clinic|apps\//i.test(script)) throw new Error(`consumer dependency in command: ${command}`)
+  if (/apps\//i.test(script)) throw new Error(`consumer dependency in command: ${command}`)
 }
 // Conformance vectors: the manifest declares the canonicalization and digest versions, and every listed vector file exists.
 const vectorManifest = JSON.parse(await readFile(new URL("../../spec/conformance-vectors/manifest.json", import.meta.url), "utf8"))

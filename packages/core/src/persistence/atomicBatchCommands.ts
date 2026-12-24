@@ -54,6 +54,20 @@ export interface AtomicBatchDeleteCommand {
   readonly condition?: PredicateNode
 }
 
+/**
+ * Asserts that one row exists and matches `expectedVersion` and `condition`. It writes nothing and never raises the
+ * version. A check that matches no row fails the whole batch like a conditional update does. The row stays as checked
+ * until the batch commits.
+ */
+export interface AtomicBatchCheckCommand {
+  readonly version: typeof ATOMIC_BATCH_COMMAND_VERSION
+  readonly kind: "check"
+  readonly entity: AtomicBatchEntityRef
+  readonly id: string | number
+  readonly expectedVersion?: EntityVersion
+  readonly condition?: PredicateNode
+}
+
 export interface AtomicBatchAuditCommand {
   readonly version: typeof ATOMIC_BATCH_COMMAND_VERSION
   readonly kind: "audit"
@@ -83,6 +97,7 @@ export type AtomicBatchCommand =
   | AtomicBatchInsertCommand
   | AtomicBatchUpdateCommand
   | AtomicBatchDeleteCommand
+  | AtomicBatchCheckCommand
   | AtomicBatchAuditCommand
   | AtomicBatchOutboxCommand
   | AtomicBatchIdempotencyCommitCommand
@@ -90,20 +105,23 @@ export type AtomicBatchCommand =
 
 export type AtomicBatchCommandKind = AtomicBatchCommand["kind"]
 
-export const ATOMIC_BATCH_COMMAND_KINDS: readonly AtomicBatchCommandKind[] = Object.freeze(["insert", "update", "delete", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
+export const ATOMIC_BATCH_COMMAND_KINDS: readonly AtomicBatchCommandKind[] = Object.freeze(["insert", "update", "delete", "check", "audit", "outbox", "idempotencyCommit", "cacheGeneration"])
 
 /** The row-writing kinds, which an authorization plan constrains. */
 export type AtomicBatchWriteCommand = AtomicBatchInsertCommand | AtomicBatchUpdateCommand | AtomicBatchDeleteCommand
 
+/** The kinds that address an entity's rows: the writes and `check`. Authorization and tenant scoping constrain them. */
+export type AtomicBatchRowCommand = AtomicBatchWriteCommand | AtomicBatchCheckCommand
+
 export interface AtomicBatchCommandResult {
   readonly kind: AtomicBatchCommandKind
-  /** `{ affectedRows }` for insert, update and delete; adapter-defined for the other kinds. */
+  /** `{ affectedRows }` for insert, update, delete and check (always 0 for a check); adapter-defined for the other kinds. */
   readonly result: unknown
 }
 
 /**
  * Optional adapter capability: executes an already authorized, validated and constrained command list atomically
- * (all or nothing). A conditional update or delete whose condition or version does not match the stored row MUST
+ * (all or nothing). A conditional update, delete or check whose condition or version does not match the stored row MUST
  * fail the whole batch and roll everything back; it MUST NOT report success with zero affected rows.
  * Results are positional: one result per command, of the same kind. `io` (see `IoContext`) is checked before the batch is
  * sent; an adapter that can cancel in flight also honours its signal and deadline.
@@ -222,7 +240,7 @@ function normalizeValues(value: unknown, entity: AtomicBatchEntityRef, what: str
 
 const PREDICATE_OPS: ReadonlySet<string> = new Set<PredicateOp>([
   "eq", "neq", "contains", "startsWith", "endsWith", "isEmpty", "isNotEmpty", "gt", "lt", "gte", "lte",
-  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between",
+  "isTrue", "isFalse", "isNull", "isNotNull", "in", "includesAny", "includesAll", "between", "memberIncludes",
 ])
 
 function predicatePrimitive(value: unknown): PredicatePrimitive {
@@ -297,6 +315,7 @@ const WRITE_KEYS = {
   insert: ["version", "kind", "entity", "values"],
   update: ["version", "kind", "entity", "id", "expectedVersion", "values", "condition"],
   delete: ["version", "kind", "entity", "id", "expectedVersion", "condition"],
+  check: ["version", "kind", "entity", "id", "expectedVersion", "condition"],
 } as const
 
 /**
@@ -330,8 +349,9 @@ export function normalizeAtomicBatchCommand(value: unknown): AtomicBatchCommand 
         ...(condition !== undefined ? { condition: normalizeAtomicBatchCondition(condition) } : {}),
       })
     }
-    case "delete": {
-      assertExactKeys(command, WRITE_KEYS.delete, "delete command")
+    case "delete":
+    case "check": {
+      assertExactKeys(command, WRITE_KEYS[kind], `${kind} command`)
       const entity = normalizeAtomicBatchEntity(own(command, "entity"))
       const expected = own(command, "expectedVersion")
       const condition = own(command, "condition")
@@ -399,6 +419,14 @@ export function deleteCommand(args: { entity: EntityInput; id: string | number; 
   }) as AtomicBatchDeleteCommand
 }
 
+export function checkCommand(args: { entity: EntityInput; id: string | number; expectedVersion?: EntityVersion; condition?: PredicateNode }): AtomicBatchCheckCommand {
+  return normalizeAtomicBatchCommand({
+    version: ATOMIC_BATCH_COMMAND_VERSION, kind: "check", entity: normalizeAtomicBatchEntity(args.entity), id: args.id,
+    ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}),
+    ...(args.condition !== undefined ? { condition: args.condition } : {}),
+  }) as AtomicBatchCheckCommand
+}
+
 export function auditCommand(record: AuditRecord): AtomicBatchAuditCommand {
   return normalizeAtomicBatchCommand({ version: ATOMIC_BATCH_COMMAND_VERSION, kind: "audit", record }) as AtomicBatchAuditCommand
 }
@@ -415,11 +443,15 @@ export function cacheGenerationCommand(tag: string): AtomicBatchCacheGenerationC
   return normalizeAtomicBatchCommand({ version: ATOMIC_BATCH_COMMAND_VERSION, kind: "cacheGeneration", tag }) as AtomicBatchCacheGenerationCommand
 }
 
+export function isAtomicBatchRowCommand(command: AtomicBatchCommand): command is AtomicBatchRowCommand {
+  return command.kind === "check" || isAtomicBatchWriteCommand(command)
+}
+
 export function isAtomicBatchWriteCommand(command: AtomicBatchCommand): command is AtomicBatchWriteCommand {
   return command.kind === "insert" || command.kind === "update" || command.kind === "delete"
 }
 
 /** Returns the command with `condition` replaced. Re-validated, so the result is frozen like any constructed command. */
-export function withAtomicBatchCondition(command: AtomicBatchUpdateCommand | AtomicBatchDeleteCommand, condition: PredicateNode): AtomicBatchUpdateCommand | AtomicBatchDeleteCommand {
-  return normalizeAtomicBatchCommand({ ...command, condition }) as AtomicBatchUpdateCommand | AtomicBatchDeleteCommand
+export function withAtomicBatchCondition<TCommand extends AtomicBatchUpdateCommand | AtomicBatchDeleteCommand | AtomicBatchCheckCommand>(command: TCommand, condition: PredicateNode): TCommand {
+  return normalizeAtomicBatchCommand({ ...command, condition }) as TCommand
 }

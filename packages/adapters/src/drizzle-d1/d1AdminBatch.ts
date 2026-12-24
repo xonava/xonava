@@ -9,6 +9,7 @@ import { requeueOutboxDelivery, type OutboxDeliveryKey, type OutboxDeliveryRecor
 import { REQUEUEABLE_JOB_STATUSES, TERMINAL_JOB_STATUSES, requesterJobScope, requesterTenantId, type JobRequester, type StoredJob } from "@xonava/core/execution"
 import { deleteCommand, insertCommand, normalizeAtomicBatchEntity, updateCommand, type AtomicBatchCommand, type AtomicBatchEntityRef } from "@xonava/core/persistence"
 import { WORKFLOW_MIGRATABLE_STATUSES, WorkflowStateError, assertIssuedWorkflowMigrationPlan, retryWorkflowCompensation } from "@xonava/core/workflow"
+import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { deliveryPruneCutoff } from "../drizzle-shared/fencedDeliveryStateMachine"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { D1AtomicDatabase } from "./d1AtomicRecordBackend"
@@ -46,8 +47,8 @@ export const D1_ADMIN_WRITABLE_FIELDS: ReadonlySet<string> = Object.freeze(new S
 ])) as ReadonlySet<string>
 
 /** Each delete or update costs a statement and its guard; the audit record costs one. */
-/** The delivery records an outbox prune selects (`?` state, `?` cutoff). The prune and its dry-run count both use it. */
-const PUBLISHED_EXPIRED = "json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ?"
+/** The delivery records an outbox prune selects (`?` state, `?` cutoff; none while any tenant has a hold). The prune and its dry-run count both use it. */
+const PUBLISHED_EXPIRED = `json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ? AND ${notHeld(D1_HOLD_TABLES, "any", false)}`
 
 function pruneRowBudget(maxBatchItems: number | undefined): number {
   const budget = Math.floor(((maxBatchItems ?? 100) - 1) / 2)
@@ -110,8 +111,8 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
   const value = (field: string, input: unknown) => d1ColumnInputValue(column(field), input)
   const executionValue = (field: string, input: unknown) => d1ColumnInputValue(config.columnMap.executions[field]!, input)
   const terminal = [...TERMINAL_JOB_STATUSES]
-  /** The jobs a prune selects: terminal and completed before the cutoff. The prune's read and its dry-run count both use it. */
-  const expired = (cutoff: Date): SQL | undefined => and(inArray(column("status"), terminal), lt(column("completedAt"), d1ColumnInputValue(column("completedAt"), cutoff) as never))
+  /** The jobs a prune selects: terminal, completed before the cutoff and kept by no legal hold. The prune and its dry-run count both use it. */
+  const expired = (cutoff: Date): SQL | undefined => and(inArray(column("status"), terminal), lt(column("completedAt"), d1ColumnInputValue(column("completedAt"), cutoff) as never), tenantNotHeld(D1_HOLD_TABLES, config.columnMap.jobs.tenantId, false))
 
   return {
     async requeue({ job, requester, now }) {

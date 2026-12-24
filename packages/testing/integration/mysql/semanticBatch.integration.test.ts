@@ -11,7 +11,7 @@ import { readThroughRepository, semanticContractDescriptor, semanticTypedDescrip
 import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
 
 const blob = customType<{ data: Uint8Array; driverData: Buffer }>({ dataType: () => "blob", toDriver: (value) => Buffer.from(value), fromDriver: (value) => new Uint8Array(value) })
-const contractRows = mysqlTable("semantic_batch_contract_rows", { id: varchar("id", { length: 100 }).primaryKey(), status: varchar("status", { length: 100 }).notNull(), ownerId: varchar("owner_id", { length: 100 }).notNull(), version: int("version").notNull() })
+const contractRows = mysqlTable("semantic_batch_contract_rows", { id: varchar("id", { length: 100 }).primaryKey(), status: varchar("status", { length: 100 }), ownerId: varchar("owner_id", { length: 100 }).notNull(), version: int("version").notNull() })
 const typedRows = mysqlTable("semantic_batch_typed_rows", {
   id: varchar("id", { length: 100 }).primaryKey(), tenantId: varchar("tenant_id", { length: 100 }).notNull(), label: varchar("label", { length: 255 }).notNull(), bornAt: datetime("born_at", { mode: "date", fsp: 3 }),
   big: bigint("big", { mode: "bigint" }), doc: json("doc"), note: varchar("note", { length: 255 }), blob: blob("blob"), version: int("version").notNull(),
@@ -31,7 +31,7 @@ beforeAll(async () => {
   const db = drizzle(pool)
   await run("DROP TABLE IF EXISTS semantic_batch_contract_rows")
   await run("DROP TABLE IF EXISTS semantic_batch_typed_rows")
-  await run("CREATE TABLE semantic_batch_contract_rows (id VARCHAR(100) PRIMARY KEY, status VARCHAR(100) NOT NULL, owner_id VARCHAR(100) NOT NULL, version INT NOT NULL) ENGINE=InnoDB")
+  await run("CREATE TABLE semantic_batch_contract_rows (id VARCHAR(100) PRIMARY KEY, status VARCHAR(100), owner_id VARCHAR(100) NOT NULL, version INT NOT NULL) ENGINE=InnoDB")
   await run("CREATE TABLE semantic_batch_typed_rows (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, label VARCHAR(255) NOT NULL, born_at DATETIME(3) NULL, big BIGINT NULL, doc JSON NULL, note VARCHAR(255) NULL, `blob` BLOB NULL, version INT NOT NULL) ENGINE=InnoDB")
   const registry = new DrizzleMySqlEntityRegistry()
     .register(semanticContractDescriptor, contractRows, { id: contractRows.id, status: contractRows.status, ownerId: contractRows.ownerId, version: contractRows.version })

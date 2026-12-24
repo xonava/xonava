@@ -1,4 +1,7 @@
+import { protectApprovalEntity } from "../operation/approvalEntities"
 import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
+import { assertEntityMemberships } from "./memberships"
+import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
@@ -17,7 +20,8 @@ import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
 import type { EntityLifecyclePolicy } from "./lifecycle"
 import type { EntityReadConsistencyConfig } from "./readConsistencyPolicy"
-import type { FieldDataClassifications } from "../domain/dataClassification"
+import type { DataClassification, FieldDataClassifications } from "../domain/dataClassification"
+import { normalizeGovernance, type EntityGovernance } from "../governance/declaration"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
@@ -67,6 +71,9 @@ export interface EntityAuditConfig {
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   fallbackAuditGuarantee?: "best-effort"
   requiredStateSemantics?: "committed-state"
+  /** Why the change was made, read from the operation input (the validated request body is part of it). */
+  resolveReason?(args: { input: unknown }): string | null | undefined
+  reasonRequired?: boolean
 }
 export interface EntityQueryLimits {
   maxPredicateDepth?: number
@@ -260,6 +267,11 @@ moduleKey: string
   rateLimit?: EntityRateLimitConfig
   crud?: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes?: Partial<EntityRouteConfig>
+  /**
+   * Every write to this entity needs an approved proposal: generated create, update and delete routes are refused, and at run
+   * time only an operation applying an approved proposal may write its rows (`@xonava/core/approval`).
+   */
+  approval?: "required"
   searchableColumns?: string[]
   queryLimits?: EntityQueryLimits
   searchStrategy?: EntitySearchStrategy
@@ -292,6 +304,8 @@ moduleKey: string
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle?: EntityLifecyclePolicy<TRow>
   dataClassification?: FieldDataClassifications<TRow>
+  /** Data subject, business retention and erasure actions. Optional; without it nothing changes. */
+  governance?: EntityGovernance
   durableCodecs?: DurableCodecRegistry
   persistenceSource?: string
   /**
@@ -370,7 +384,7 @@ export type BrandedEntityDefinition<
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
-const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -442,6 +456,7 @@ export function defineEntity<
 ): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes> {
   if (input.audit && Object.hasOwn(input.audit, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" audit must use false or a configuration object without enabled.`)
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
+  if (input.audit) assertAuditReasonConfig(input.audit, `Entity "${input.entity.name}"`)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
   assertKnownKeys(input.entity.name, "validation", input.validation, VALIDATION_KEYS)
   if (input.cache && input.cache.invalidation !== undefined && input.cache.invalidation !== "entity" && input.cache.invalidation !== "entity+scope") throw new ConfigurationError(`Entity "${input.entity.name}" cache.invalidation must be "entity" or "entity+scope". Fix: use one of them, or omit it for "entity".`)
@@ -453,6 +468,10 @@ export function defineEntity<
   if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.`)
   if (input.includeLimits !== undefined && (input.includeLimits === null || typeof input.includeLimits !== "object" || Array.isArray(input.includeLimits))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.`)
   const routes = normalizeRoutes(input.routes)
+  if (input.approval !== undefined) {
+    if (input.approval !== "required") throw new ConfigurationError(`Entity "${input.entity.name}" approval must be "required". Fix: use approval: "required", or omit it.`)
+    if (routes.create || routes.update || routes.delete) throw new ConfigurationError(`Entity "${input.entity.name}" requires approval, and a generated create, update or delete route would write it directly. Fix: set routes.create, routes.update and routes.delete to false, and write through operations that declare approval.`)
+  }
   const concurrencyVersionField = input.optimisticConcurrency?.versionField
   if (input.entity.versionField !== undefined &&
       concurrencyVersionField !== undefined &&
@@ -471,6 +490,8 @@ export function defineEntity<
     ...(input.durableCodecs !== undefined && Object.keys(input.durableCodecs).length > 0 ? { durableCodecs: cloneAndFreezeDefinition(input.durableCodecs) } : {}),
     ...(input.entity.immutableFields !== undefined ? { immutableFields: [...input.entity.immutableFields] } : {}),
   }
+  const declaredGovernance = input.governance ?? input.entity.governance
+  if (declaredGovernance !== undefined) normalizedEntity.governance = normalizeGovernance(normalizedEntity, declaredGovernance, (input.dataClassification ?? {}) as Readonly<Record<string, DataClassification>>)
   const normalized: EntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> = {
     moduleKey: input.moduleKey,
     entity: normalizedEntity,
@@ -486,6 +507,8 @@ export function defineEntity<
       ...(input.audit?.auditGuarantee !== undefined ? { auditGuarantee: input.audit.auditGuarantee } : {}),
       ...(input.audit?.fallbackAuditGuarantee !== undefined ? { fallbackAuditGuarantee: input.audit.fallbackAuditGuarantee } : {}),
       ...(input.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: input.audit.requiredStateSemantics } : {}),
+      ...(input.audit?.resolveReason !== undefined ? { resolveReason: input.audit.resolveReason } : {}),
+      ...(input.audit?.reasonRequired !== undefined ? { reasonRequired: input.audit.reasonRequired } : {}),
       ...(input.audit?.fieldClassification ? { fieldClassification: { ...input.audit.fieldClassification } } : {}),
       ...(input.audit?.valueLimits !== undefined ? { valueLimits: { ...resolveAuditValueLimits(input.audit.valueLimits, `Entity "${input.entity.name}"`) } } : {}),
     },
@@ -519,8 +542,17 @@ export function defineEntity<
     ...(input.publicRead !== undefined ? { publicRead: cloneAndFreezeDefinition(input.publicRead) } : {}),
   }
 
+  if (normalized.entity.memberships !== undefined) {
+    assertEntityMemberships(normalized.entity)
+    // A link row carries no application key, so another application's link could grant.
+    if (normalized.entityScope?.kind === "application") throw new ConfigurationError(`Entity "${normalized.entity.name}" declares memberships and application scope. Fix: remove the memberships, or scope the entity by tenant.`)
+    // A change to the link table cannot retire cached reads yet, so they are not cached.
+    if (normalized.cache !== false) throw new ConfigurationError(`Entity "${normalized.entity.name}" declares memberships and a read cache. Fix: set cache to false.`)
+  }
+
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })
   registerEntityDefinition(normalized)
+  if (input.approval === "required") protectApprovalEntity(normalized.entity)
   // The relation and include types are carried by the type only: the compiled value is the one `compileEntity` returns.
   return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>) as CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>
 }

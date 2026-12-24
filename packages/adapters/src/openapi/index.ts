@@ -32,3 +32,7 @@ export type {
   OpenApiSecurityScheme,
   OpenApiServer,
 } from "./types"
+export { createApprovalRouteContracts } from "./approvalRoutes"
+export { createMachineIdentityRouteContracts } from "./machineIdentityRoutes"
+export { createGovernanceRouteContracts } from "./governanceRoutes"
+export { createBulkRouteContracts } from "./bulkRoutes"

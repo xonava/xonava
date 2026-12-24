@@ -19,6 +19,8 @@ export interface SeedNames {
   /** The delivery-record tables; MySQL keeps both in one, so the second is `null` and the first holds both kinds. */
   readonly outboxRecords: string
   readonly inboxRecords: string | null
+  readonly approvals: string
+  readonly webhookDeliveries: string
 }
 
 /**
@@ -29,6 +31,15 @@ export interface SeedNames {
  */
 export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: ReturnType<typeof scaleSizes>): Promise<void> {
   const i = "i"
+  // approvals: 1% pending, 1% approved, the rest applied; 1.5% closed long ago.
+  const nowMs = Date.now()
+  const created = `(${nowMs} - ${bucket(i, 200, [[3, `${60 * DAY * 1000}`]], `(${i} % ${DAY}) * 1000`)})`
+  const open = `(${i} % 100) < 2`
+  await seedTable(d, names.approvals, sizes.jobs / 2, {
+    id: d.cat("'apr-'", d.pad(i, 9)), tenant_id: d.cat("'t'", `(${i} % 10)`), status: bucket(i, 100, [[1, "'pending'"], [2, "'approved'"]], "'applied'"),
+    revision: "1", definition_version: "1", required_approvals: "1", resource_type: "'order'", resource_id: d.cat("'r'", `(${i} % 1000)`),
+    created_at_ms: created, expires_at_ms: `(${created} + ${DAY * 1000})`, closed_at_ms: `(CASE WHEN ${open} THEN NULL ELSE ${created} END)`,
+  })
   // jobs: 0.5% due, 0.5% later, 0.5% failed, 1.5% finished long ago, the rest finished in the last ten days.
   const jobBucket = (due: string, later: string, failed: string, old: string, recent: string) => bucket(i, 200, [[1, due], [2, later], [3, failed], [6, old]], recent)
   await seedTable(d, names.jobs, sizes.jobs, {
@@ -65,6 +76,12 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
   }
   if (names.inboxRecords === null) await deliveryRows("both", names.outboxRecords, "scope:msg-")
   else { await deliveryRows("outbox", names.outboxRecords, "scope:msg-"); await deliveryRows("inbox", names.inboxRecords, "scope:consumer:msg-") }
+  // webhook deliveries: twenty endpoints of one tenant in a hundred, 1.5% finished long ago and due for pruning.
+  await seedTable(d, names.webhookDeliveries, sizes.records, {
+    id: d.cat("'whd_'", d.pad(i, 9)), tenant_id: bucket(i, 100, [[10, "'t1'"]], "'t2'"), endpoint_id: d.cat("'whe_'", d.pad(`(${i} % 20)`, 2)), event_id: d.pad(i, 9),
+    event_type: "'order.created'", body: "'{}'", status: "'succeeded'", attempts: "1", generation: "1", history: "'[]'",
+    created_at: "'2030-01-01T00:00:00.000Z'", updated_at: bucket(i, 200, [[3, "'2020-01-01T00:00:00.000Z'"]], "'2030-01-01T00:00:00.000Z'"),
+  })
   await seedTable(d, names.audit, sizes.audit, {
     id: d.cat("'aud-'", d.pad(i, 9)), action: "'update'", resource_type: "'item'", resource_id: d.cat("'r'", i), actor_id: "'a'", actor_type: "'user'",
     created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),

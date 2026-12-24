@@ -35,7 +35,7 @@ describe("cache ports", () => {
     expect(value).toContain('"$type":"NaN"')
     expect(value).toContain('"$type":"Date"')
     expect(value).toContain('"$type":"Infinity"')
-    expect(buildKey("clinic", "tenant-a", "patients")).toBe("clinic:tenant-a:patients")
+    expect(buildKey("app", "tenant-a", "orders")).toBe("app:tenant-a:orders")
     expect(serializeCacheKeyPart({ finite: 1, flag: false, empty: null })).toContain('"finite":1')
     expect(serializeCacheKeyPart(Number.NEGATIVE_INFINITY)).toContain('"-Infinity"')
     expect(serializeCacheKeyPart("plain")).toBe('"plain"')

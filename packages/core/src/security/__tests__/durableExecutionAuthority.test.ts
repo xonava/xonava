@@ -21,13 +21,14 @@ import {
   validateDurableExecutionAuthority,
   type DurableExecutionAuthorityV1,
   type ExecutionAuthorityRevalidator,
+  revalidateStoredExecutionAuthority,
 } from "../durableExecutionAuthority"
 import { replayInboxRecord } from "../../events/durability/delivery"
 import type { InboxRecord } from "../../events/durability/inbox"
 import { createUnrestrictedMutationPlan } from "../authorizedExecutionPlan"
 import { asReserved, reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 import { createMutationOperationContext, createOperationContext, createOperationRunContext } from "../../operation/operationContext"
-import { freezeRequestContext, encodeExecutionScopeId, type RequestContext } from "../../domain"
+import { assertIssuedApiKeyIdentity, freezeRequestContext, encodeExecutionScopeId, type RequestContext } from "../../domain"
 
 const TENANT_A = { kind: "tenant", tenantId: "a" } as const
 const TENANT_B = { kind: "tenant", tenantId: "b" } as const
@@ -527,5 +528,38 @@ describe("upgrade safety: authority-less rows are never claimed", () => {
     const opted = await run({ legacyAuthority: LEGACY }, 2)
     expect(opted.claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
     expect(JSON.stringify(opted.events)).toContain("workflow.dispatch.instances_without_authority")
+  })
+})
+
+describe("the principals of a key's stored authority at a request boundary", () => {
+  const restriction = { keyId: "key-1", operations: [], actions: [] }
+  const principal = { id: "svc", kind: "service", authentication: { kind: "authenticated", method: "xonava-api-key", authenticatedAt: "2026-01-01T00:00:00.000Z", restriction } } as const
+  const scope = { kind: "tenant", tenantId: "t1" } as const
+  const run = () => {
+    const issued = createDurableExecutionAuthority({
+      from: {
+        provenance: {
+          format: "framework.authority-provenance", formatVersion: 1, actor: principal, subject: principal,
+          source: { kind: "route", routeKey: "r" }, target: { scope, scopeId: encodeExecutionScopeId(scope) }, grantId: "g", purpose: "p", reason: "t",
+          delegationChain: [], policy: { policyKey: "p", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-01-01T00:00:00.000Z", authorizationModel: "snapshot" }, issuedAt: "2026-01-01T00:00:00.000Z", correlationId: "c",
+        },
+      },
+      causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1,
+    })
+    return resolveRunAuthority({ stored: decodeDurableExecutionAuthority(encodeDurableExecutionAuthority(issued)), recordScope: scope, runDefinitionVersion: 1 })
+  }
+  const work = { kind: "job", id: "j", type: "t", version: 1 } as const
+  const revalidator = (live: boolean) => ({ revalidate: async () => false, verifyApiKey: async () => live })
+
+  it("are accepted only after the key was verified, and only as the same objects", async () => {
+    const context = run()
+    expect(() => assertIssuedApiKeyIdentity(context.identity)).toThrow("not issued")
+    await expect(revalidateStoredExecutionAuthority(context, work, revalidator(false))).rejects.toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED" })
+    expect(() => assertIssuedApiKeyIdentity(context.identity)).toThrow("not issued")
+    await revalidateStoredExecutionAuthority(context, work, revalidator(true))
+    expect(() => assertIssuedApiKeyIdentity(context.identity)).not.toThrow()
+    const copy = { ...context.identity.actor }
+    expect(() => assertIssuedApiKeyIdentity({ actor: copy, subject: copy })).toThrow("not issued")
+    expect(() => assertIssuedApiKeyIdentity(JSON.parse(JSON.stringify(context.identity)))).toThrow("not issued")
   })
 })

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import { createInMemoryMachineIdentityStore } from "../src/in-memory-machine-identity.js"
+import { machineIdentityRequest } from "../src/machine-identity-contracts.js"
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { CacheService, type CacheAdapter } from "@xonava/core/cache"
@@ -730,5 +732,41 @@ describe("canonical documentation examples", () => {
       expect(blocks.length).toBeGreaterThan(0)
       for (const block of blocks) expectCompiled(block, "./rolesGuideExample.ts")
     })
+  })
+})
+
+describe("access through related rows guide (docs/guides/access-through-related-rows.md)", () => {
+  it("shows the compiled declaration and policy verbatim", async () => {
+    const source = readFileSync(new URL("./accessThroughRelatedRowsExample.ts", import.meta.url), "utf8")
+    const guide = readFileSync(new URL("../../../docs/guides/access-through-related-rows.md", import.meta.url), "utf8")
+    const { appointments } = await import("./accessThroughRelatedRowsExample.js")
+    expect(Object.keys(appointments.entity.memberships ?? {})).toEqual(["assignees"])
+    for (const block of source.matchAll(/\/\/ --8<-- \w+\n([\s\S]*?)\/\/ --8<-- end/g)) expect(guide).toContain(block[1]!.trim())
+  })
+})
+
+describe("machine identity guide (docs/guides/machine-identity.md)", () => {
+  const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8")
+
+  it("issues a key that authenticates through the session resolver", async () => {
+    const { machineIdentityFor, issueExporterKey, machineIdentityHttp } = await import("./machineIdentityGuideExample.js")
+    const identity = machineIdentityFor(createInMemoryMachineIdentityStore())
+    const login = { kind: "authenticated", method: "session", authenticatedAt: "2026-01-01T00:00:00Z" } as const
+    const person = { id: "admin", kind: "human", authentication: login } as const
+    const admin = machineIdentityRequest({ actor: person, subject: person }, { kind: "tenant", tenantId: "t1" })
+    const { keyId, apiKey } = await issueExporterKey(identity, admin)
+    const { resolveTrustedSession } = machineIdentityHttp(identity, async () => admin, () => undefined)
+    const session = () => resolveTrustedSession({ request: new Request("https://app.test/invoices", { headers: { authorization: `Bearer ${apiKey}` } }), route: {} as never })
+    await expect(session()).resolves.toMatchObject({ scope: { kind: "tenant", tenantId: "t1" } })
+    await identity.revokeKey(admin, { keyId })
+    await expect(session()).rejects.toThrow("Unauthenticated")
+  })
+
+  it("keeps every ts block in the guide identical to the compiled example", () => {
+    const guide = source("../../../docs/guides/machine-identity.md")
+    const example = source("./machineIdentityGuideExample.ts")
+    const blocks = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!.trimEnd())
+    expect(blocks.length).toBeGreaterThan(0)
+    for (const block of blocks) expect(example, `guide block not found in machineIdentityGuideExample.ts:\n${block}`).toContain(block)
   })
 })

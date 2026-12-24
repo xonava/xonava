@@ -1,12 +1,15 @@
+import { APPROVAL_ENTITY, approvalRetentionPrune } from "@xonava/core/approval"
 import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord } from "@xonava/core/events"
-import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
+import { checkCommand, supportsSemanticAtomicBatch, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
+import { Predicate } from "@xonava/core/domain"
 import type { SearchPort } from "@xonava/core/query"
 import { CRUD } from "../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../adapters/src/http/__tests__/canonicalRequest.js"
 import { cursorIntegrity } from "../../adapters/src/http/__tests__/publicReadFixture.js"
 import type { ScaleScenario } from "./scaleSuite.js"
 import { sealedScenarios } from "./sealed.js"
+import { membershipScenarios } from "./membership.js"
 
 /** A record for the audit chain scenarios: new, so a prune of old records never takes it. */
 export function scaleAuditRecord(index: number): AuditRecord {
@@ -51,6 +54,8 @@ const search = (text: string) => `filters=${encodeURIComponent(JSON.stringify({ 
 /** What the scenarios call: the real stores of one database, built over the recording client. Only the methods used are typed. */
 export interface ScaleStores {
   provider(): PersistenceProvider
+  /** A provider with the approval entities registered. */
+  approvals(): PersistenceProvider
   jobs: { claimDue(args: unknown): Promise<unknown>; list(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   schedules: { claimDueSchedules(args: unknown): Promise<unknown> }
   workflows: { list(args: unknown): Promise<unknown>; pruneInstances(request: unknown): Promise<unknown> }
@@ -61,6 +66,7 @@ export interface ScaleStores {
   auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
+  webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
   /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
   seedFairness(): Promise<void>
   /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
@@ -72,6 +78,7 @@ export interface ScaleStores {
  * slack; every seeded table holds at least ten thousand rows, so a scan of one would exceed any of them.
  */
 export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string, string>> = {}): ScaleScenario[] {
+  const approvals = () => stores.approvals().repository(APPROVAL_ENTITY)
   const items = (pagination: Record<string, unknown>, sortColumn = "seq", cursor = false) => itemHandlers(() => stores.provider(), pagination, { sortColumn }, cursor)
   const get = async (handlers: ReturnType<typeof items>, query: string, expectStatus = 200) => {
     const response = await handlers.list(new Request(`https://example.test/items?${query}`))
@@ -85,12 +92,22 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "list page, total none: one page read, no count", touches: itemsTable, rowsReadBudget: 300, run: () => get(items({ total: "none" }), `${group("g7")}&page=1&pageSize=25`) },
     { name: "list page, total bounded: a probe capped at totalCap and the page", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${group("g7")}&page=2&pageSize=25`) },
     { name: "list page, total exact: an index count of the filtered group and the page", touches: itemsTable, rowsReadBudget: 3000, allowIndexWalk: true, run: () => get(items({ total: "exact" }), `${group("g7")}&page=1&pageSize=25`) },
+    { name: "semantic batch check: one row by primary key, locked until commit", touches: itemsTable, rowsReadBudget: 50, run: async () => {
+      const provider = stores.provider()
+      if (!supportsSemanticAtomicBatch(provider)) throw new Error("expected a semantic batch provider")
+      await provider.executeSemanticAtomicBatch([checkCommand({ entity: scaleItemDescriptor, id: "it-000000042", condition: Predicate.eq("grp", "g42") })])
+    } },
     { name: "offset page", touches: itemsTable, rowsReadBudget: 1200, run: () => get(items({ total: "none", maxOffset: 1000 }), `page=3&pageSize=25`) },
     { name: "offset page beyond maxOffset: refused before any statement", touches: null, rowsReadBudget: 0, run: () => get(items({ total: "none", maxOffset: 1000 }), `page=102&pageSize=10`, 400) },
     { name: "cursor page on a text primary key, first and next", touches: itemsTable, rowsReadBudget: 600, run: async () => {
       const handlers = items({}, "id", true)
       const first = await (await get(handlers, "limit=25")).json() as { pageInfo: { endCursor?: string } }
       await get(handlers, `limit=25&cursor=${encodeURIComponent(first.pageInfo.endCursor ?? "")}`)
+    } },
+    { name: "bulk export: cursor pages of 100 rows through the list route, first and next", touches: itemsTable, rowsReadBudget: 1200, run: async () => {
+      const handlers = items({}, "id", true)
+      const first = await (await get(handlers, "limit=100")).json() as { pageInfo: { endCursor?: string } }
+      await get(handlers, `limit=100&cursor=${encodeURIComponent(first.pageInfo.endCursor ?? "")}`)
     } },
     { name: "prefix search on the list", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${search("nm0004200")}&pageSize=25`) },
     { name: "full-text search", touches: /scale_docs/i, rowsReadBudget: 2000, run: () => stores.fullText.search({ scope: { kind: "tenant", tenantId: "t1" }, text: "word0042", fields: ["title", "body"], limit: 20, consistency: "strong" }) },
@@ -101,16 +118,25 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "schedule claim", touches: /\bschedules\b/i, rowsReadBudget: 600, run: () => stores.schedules.claimDueSchedules({ workerId: "scale-worker", limit: 10, leaseDurationMs: 60_000, now: now() }) },
     { name: "workflow admin list by status", touches: /workflows/i, rowsReadBudget: 600, run: () => stores.workflows.list({ status: "failed", limit: 50 }) },
     { name: "workflow instance prune", touches: /workflows/i, rowsReadBudget: 4000, run: () => stores.workflows.pruneInstances({ olderThanMs: 30 * DAY, limit: 50 }) },
+    { name: "webhook deliveries of one endpoint, first and next page", touches: /webhook_deliveries/i, rowsReadBudget: 600, run: async () => {
+      await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50 })
+      await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50, after: "whd_000000021" })
+    } },
+    { name: "webhook delivery prune", touches: /webhook_deliveries/i, rowsReadBudget: 4000, run: () => stores.webhooks.pruneDeliveries("2021-01-01T00:00:00.000Z", 50) },
     { name: "outbox delivery due discovery", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.outbox.listDue({ limit: 10, now: now() }) },
     { name: "inbox due discovery", touches: /inbox_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.inbox.listDue({ limit: 10, now: now() }) },
     { name: "outbox delivery prune", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.outbox.prune({ publishedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "inbox prune", touches: /inbox_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.inbox.prune({ processedTtlMs: 30 * DAY, limit: 50 }) },
+    { name: "approval list by tenant and state", touches: /approval_proposals/i, rowsReadBudget: 3000, run: () => approvals().findMany({ filter: Predicate.and(Predicate.eq("tenantId", "t1"), Predicate.eq("status", "applied"), Predicate.gt("expiresAtMs", Date.now())), sort: [{ field: "createdAtMs", direction: "desc" }], pagination: { kind: "offset", page: 1, pageSize: 25 } }) },
+    { name: "approval list by resource", touches: /approval_proposals/i, rowsReadBudget: 600, run: () => approvals().findMany({ filter: Predicate.and(Predicate.eq("tenantId", "t1"), Predicate.eq("resourceType", "order"), Predicate.eq("resourceId", "r1")), sort: [{ field: "createdAtMs", direction: "desc" }], pagination: { kind: "offset", page: 1, pageSize: 25 } }) },
+    { name: "approval retention prune", touches: /approval_/i, rowsReadBudget: 4000, run: () => approvalRetentionPrune(stores.approvals(), { olderThanMs: 30 * DAY }).run(50) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
   scenarios.push(...sealedScenarios(() => stores.provider()))
+  scenarios.push(...membershipScenarios(() => stores.provider()))
   // Last, because their backlog stays. A system requester's claim walks the tenants: 10 slots, so 10 tenants of the 3001 with work are offered a share.
   const fairClaim = async (workerId: string, fairness: { maxRunningPerTenant?: number }, turns: number) => {
     await stores.seedFairness()

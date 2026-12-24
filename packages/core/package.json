@@ -1,6 +1,6 @@
 {
   "name": "@xonava/core",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Zero-dependency core of the server framework: runtime-neutral semantics and contracts for entities, operations, persistence, events, workflows, and access policy.",
   "keywords": [
     "server",
@@ -61,6 +61,14 @@
       "types": "./dist/aggregate/index.d.ts",
       "default": "./dist/aggregate/index.js"
     },
+    "./approval": {
+      "types": "./dist/approval/index.d.ts",
+      "default": "./dist/approval/index.js"
+    },
+    "./bulk": {
+      "types": "./dist/bulk/index.d.ts",
+      "default": "./dist/bulk/index.js"
+    },
     "./domain": {
       "types": "./dist/domain/index.d.ts",
       "default": "./dist/domain/index.js"
@@ -68,6 +76,10 @@
     "./encryption": {
       "types": "./dist/encryption/index.d.ts",
       "default": "./dist/encryption/index.js"
+    },
+    "./governance": {
+      "types": "./dist/governance/index.d.ts",
+      "default": "./dist/governance/index.js"
     },
     "./entity": {
       "types": "./dist/entity/index.d.ts",
@@ -125,6 +137,10 @@
       "types": "./dist/object-store/index.d.ts",
       "default": "./dist/object-store/index.js"
     },
+    "./webhooks": {
+      "types": "./dist/webhooks/index.d.ts",
+      "default": "./dist/webhooks/index.js"
+    },
     "./health": {
       "types": "./dist/health/index.d.ts",
       "default": "./dist/health/index.js"
@@ -176,6 +192,10 @@
     "./workflow": {
       "types": "./dist/workflow/index.d.ts",
       "default": "./dist/workflow/index.js"
+    },
+    "./machine-identity": {
+      "types": "./dist/machine-identity/index.d.ts",
+      "default": "./dist/machine-identity/index.js"
     }
   },
   "sideEffects": false,

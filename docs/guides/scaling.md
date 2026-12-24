@@ -24,6 +24,54 @@ Any number of job, schedule, workflow and delivery workers can poll the same tab
 
 `dispatchDueJobs` and `dispatchWorkflows` are single ticks; run them in [`runDispatchLoop`](../spec/execution.md#dispatch-loops-normative) with `jitter` so processes started together do not poll together, and `maxIdleIntervalMs` so idle ones poll less.
 
+## CPU-heavy jobs
+
+A handler that computes for seconds blocks every other job in the process, heartbeats included, so its lease can lapse while it works. On Node.js, `@xonava/adapters/node` runs that part on a worker thread. The parent keeps the claim, the heartbeat, the lease and the commit; the thread gets a task name and a copy of the input.
+
+```ts
+// tasks.ts, built to tasks.js: plain functions, no database and no framework context
+export function render(input: { rows: string[] }, { signal, reportProgress }: { signal: AbortSignal; reportProgress: (value: unknown) => void }) {
+  reportProgress(0)
+  signal.throwIfAborted()
+  return input.rows.join("\n")
+}
+```
+
+```ts
+import { createWorkerThreadPool, threadedJob } from "@xonava/adapters/node"
+
+declare const loadRows: (tenantId: string | null) => Promise<string[]>
+declare const storeFile: (jobId: string, content: string) => Promise<void>
+
+const pool = await createWorkerThreadPool({
+  module: new URL("./tasks.js", import.meta.url),
+  size: 2,
+  resourceLimits: { maxOldGenerationSizeMb: 256 },
+})
+
+export const execute = threadedJob({
+  pool,
+  task: "render",
+  prepare: async (context) => ({ rows: await loadRows(context.tenantId) }),
+  commit: async (context, content: string) => {
+    await storeFile(context.jobId, content)
+    return { success: true }
+  },
+})
+```
+
+Use `execute` in an ordinary job definition.
+
+- **What crosses.** `prepare` runs in the parent, with the job's authority, and returns plain data: objects, arrays, primitives, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer` and typed arrays. Functions, class instances, accessors, shared memory, the context and its authority are refused and the job fails. Do not put secrets or session tokens in the data.
+- **Commit.** `commit` runs in the parent after the lease is verified again, as a fenced effect. A cancelled, timed-out or lost job is never committed. It is still at-least-once: make the write idempotent.
+- **Cancellation.** A deadline, a lost lease or the shutdown deadline aborts the task's `signal`. After `stopGraceMs` (default 500 ms) the thread is terminated and replaced. The handler settles only once the task has stopped. Keep `stopGraceMs` below the dispatcher's `releaseGraceMs` (default 1 s), or a job interrupted by a shutdown keeps its claim until the lease lapses.
+- **Failures.** A crash, `process.exit`, an unhandled rejection or an exhausted `resourceLimits` fails that one job as retryable and replaces the thread, with a growing delay while threads keep crashing. A task that throws fails the job (give the error `kind: "permanent"` to stop retries). The stored message carries no task data; `onError` receives the original error.
+- **Capacity.** `size` threads run and `maxQueue` tasks wait (default `size`). Beyond that, or after `close()`, the job is released without spending an attempt and is due again after one lease duration. Keep the dispatcher's `concurrency` within `size + maxQueue`. Your own handler can do the same by throwing `JobCapacityError` before it has done anything.
+- **Environment.** A thread sees no environment variables, arguments or Node flags. List the names it needs in `env`.
+- **Shutdown.** `shutdown.register("threads", { stop: () => pool.close(), force: () => pool.terminate() })`.
+
+Limits: Node.js only, not Cloudflare Workers (split the work into smaller jobs or workflow steps there). A thread is isolation from blocking, crashes and memory, not a security sandbox: task code runs with the process's file and network access, so run only your own code in it. Memory held outside the JavaScript heap (buffers) is not bounded by `maxOldGenerationSizeMb`. Node ignores `maxOldGenerationSizeMb` when the process runs with `--max-old-space-size` (also through `NODE_OPTIONS`), so the pool refuses to start with both: remove the flag, or omit `resourceLimits` and accept that one task can exhaust the process's memory. A thread inside a blocking native call is terminated when the call returns. Work a task leaves running after it returns is its own to clean up.
+
 ## Sizing pools and claim limits
 
 Connections are the shared budget. Keep, for the whole fleet:

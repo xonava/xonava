@@ -3,7 +3,7 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { pgSessions } from "./pgSessions"
-import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
+import { auditReasonColumns, sealedAuditColumns } from "../drizzle-shared/auditSeal"
 
 export class DrizzleAuditSink implements AuditSink {
   constructor(
@@ -27,6 +27,7 @@ export class DrizzleAuditSink implements AuditSink {
       oldValue: record.oldValue ? JSON.stringify(record.oldValue) : null,
       newValue: record.newValue ? JSON.stringify(record.newValue) : null,
       metadata: record.metadata ? JSON.stringify(record.metadata) : null,
+      ...auditReasonColumns(this.table, record),
       ...(await sealedAuditColumns(this.sealer, record)),
     })
   }

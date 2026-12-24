@@ -127,6 +127,7 @@ const whenResolved = (at: Compile, names: readonly ContextAttribute[], otherwise
     : `(${otherwise} AND ${names.map((name) => `${attributeSql(name)} IS NOT NULL`).join(" AND ")})`
 
 function compileCondition(at: Compile, condition: PredicateCondition): string {
+  if (condition.op === "memberIncludes") throw new ConfigurationError(`Policy "${at.policyId}" asks the membership "${condition.field}", which row-level security cannot express. Fix: keep this policy out of the row-security definition of the table.`)
   columnFor(at, condition.field)
   if (condition.op === "in" && Array.isArray(condition.value)) {
     const members = condition.value as readonly unknown[]

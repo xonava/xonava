@@ -1,3 +1,7 @@
+import { lockMySqlHoldPlacement } from "./drizzleLegalHoldStore"
+import { getTableConfig } from "drizzle-orm/mysql-core"
+import { sql } from "drizzle-orm"
+import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { AuditSealer, OutboxRecord } from "@xonava/core/events"
@@ -43,11 +47,13 @@ export function createMySqlSemanticDialect(args: {
   const { session, tables } = args
   return {
     predicates: "mysql",
+    holds: { tables: (table) => mysqlHoldTables(getTableConfig(table as never).schema), asText: (column) => sql`CAST(${column} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin` },
+    lockHoldPlacement: (table) => lockMySqlHoldPlacement(session as never, table),
     resolve(entity) {
       const mapping = args.resolve(entity.name, entity.namespace)
       if (mapping === undefined) return undefined
       if (mapping.entity === undefined) throw new ConfigurationError(`Entity "${entity.name}" was registered without its descriptor, which semantic atomic batches need.`)
-      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity }
+      return { table: mapping.table, columnMap: mapping.columnMap, entity: mapping.entity, ...(mapping.memberships ? { memberships: mapping.memberships } : {}) }
     },
     async write(plan) {
       try {
@@ -55,6 +61,7 @@ export function createMySqlSemanticDialect(args: {
           await session.insert(plan.table).values(plan.values as never)
           return 1
         }
+        if (plan.kind === "check") return (await session.select({ key: plan.key as never }).from(plan.table as never).where(plan.where).for("share")).length
         if (plan.kind === "update") return getMySqlAffectedRows(await session.update(plan.table).set(plan.values as never).where(plan.where))
         return getMySqlAffectedRows(await session.delete(plan.table).where(plan.where))
       } catch (error) {

@@ -1,3 +1,5 @@
+import { getTableConfig } from "drizzle-orm/pg-core"
+import { auditNotHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory, type OutboxTableRetentionPort } from "@xonava/core/events"
 import { OutboxTableRetention, type OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"
 import { getAffectedRows } from "./pgUtils"
@@ -132,6 +134,7 @@ export function createDrizzlePgOutboxTableRetention(db: DrizzleSessionLike, tabl
 const PG_OUTBOX_RETENTION_DIALECT = {
   label: "PostgreSQL",
   olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < now() - (${olderThanMs} * interval '1 millisecond')`,
+  unheld: (table: unknown) => auditNotHeld(table, pgHoldTables(getTableConfig(table as never).schema)),
   affectedRows: getAffectedRows,
   // timestamptz keeps microseconds, which a JavaScript Date drops: the resume point travels as text and is cast back in SQL.
   exactTime: {

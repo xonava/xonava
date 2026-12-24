@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -35,7 +35,18 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  serviceAccounts: "service_accounts",
+  apiKeys: "api_keys",
+  machineIdentityClaims: "machine_identity_claims",
+  webhookEndpoints: "webhook_endpoints",
+  webhookDeliveries: "webhook_deliveries",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "governance_holds",
+  governanceGate: "governance_gate",
+  governanceRequests: "governance_requests",
+  governanceSubjectKeys: "governance_subject_keys",
 })
 
 export type PgFrameworkTableKey = keyof typeof PG_FRAMEWORK_TABLES
@@ -258,6 +269,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     chainPrev: text("chain_prev"),
     chainMac: text("chain_mac"),
     chainKid: text("chain_kid"),
+    reason: text("reason"),
   }, (t) => [
     index(`${names.auditRecords}_created_idx`).on(t.createdAt),
     uniqueIndex(`${names.auditRecords}_chain_uq`).on(t.chainScope, t.chainSeq),
@@ -382,12 +394,177 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const serviceAccounts = table(names.serviceAccounts, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull(),
+    owner: text("owner").notNull(),
+    attributes: jsonb("attributes").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    updatedAt: timestamptz("updated_at").notNull(),
+    revision: integer("revision").notNull(),
+  }, (t) => [
+    check(`${names.serviceAccounts}_status_check`, sql.raw("status IN ('active','disabled')")),
+    index(`${names.serviceAccounts}_scope_idx`).on(t.scopeId, t.id),
+  ])
+
+  const apiKeys = table(names.apiKeys, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    accountId: text("account_id").notNull(),
+    secretHash: text("secret_hash").notNull(),
+    lastFour: text("last_four").notNull(),
+    scopes: jsonb("scopes").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    expiresAt: timestamptz("expires_at"),
+    revokedAt: timestamptz("revoked_at"),
+    revokedBy: text("revoked_by"),
+    lastUsedAt: timestamptz("last_used_at"),
+    successorKeyId: text("successor_key_id"),
+    revision: integer("revision").notNull(),
+  }, (t) => [
+    index(`${names.apiKeys}_account_idx`).on(t.scopeId, t.accountId, t.id),
+    index(`${names.apiKeys}_expires_idx`).on(t.expiresAt),
+    index(`${names.apiKeys}_revoked_idx`).on(t.revokedAt),
+  ])
+
+  const machineIdentityClaims = table(names.machineIdentityClaims, {
+    id: text("id").primaryKey(),
+    fingerprint: text("fingerprint").notNull(),
+    targetId: text("target_id").notNull(),
+  }, (t) => [index(`${names.machineIdentityClaims}_target_idx`).on(t.targetId)])
+
+  const webhookEndpoints = table(names.webhookEndpoints, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull(),
+    eventTypes: text("event_types").notNull(),
+    status: text("status").notNull(),
+    statusReason: text("status_reason"),
+    secrets: text("secrets").notNull(),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    version: integer("version").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [index(`${names.webhookEndpoints}_tenant_idx`).on(t.tenantId, t.id)])
+
+  const webhookDeliveries = table(names.webhookDeliveries, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    endpointId: text("endpoint_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    body: text("body").notNull(),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    generation: integer("generation").notNull(),
+    history: text("history").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.webhookDeliveries}_event_uq`).on(t.endpointId, t.eventId),
+    index(`${names.webhookDeliveries}_endpoint_idx`).on(t.tenantId, t.endpointId, t.id),
+    index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
+  ])
+
+  const approvals = table(names.approvals, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    operationKey: text("operation_key").notNull(),
+    definitionVersion: integer("definition_version").notNull(),
+    status: text("status").notNull(),
+    revision: integer("revision").notNull(),
+    payload: text("payload").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    proposerId: text("proposer_id").notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: integer("required_approvals").notNull(),
+    createdAtMs: bigintNumber("created_at_ms").notNull(),
+    expiresAtMs: bigintNumber("expires_at_ms").notNull(),
+    closedAtMs: bigintNumber("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = table(names.approvalDecisions, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    approvalId: text("approval_id").notNull(),
+    approverId: text("approver_id").notNull(),
+    approver: text("approver").notNull(),
+    decision: text("decision").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    reason: text("reason"),
+    decidedAtMs: bigintNumber("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fkey`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = table(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  const governanceGate = table(names.governanceGate, { id: integer("id").primaryKey() })
+
+  const governanceHolds = table(names.governanceHolds, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    scopeId: text("scope_id").notNull(),
+    kind: text("kind").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    reason: text("reason").notNull(),
+    placedBy: text("placed_by").notNull(),
+    placedAt: timestamptz("placed_at").notNull(),
+    releasedAt: timestamptz("released_at"),
+    releasedBy: text("released_by"),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    check(`${names.governanceHolds}_kind_check`, sql.raw("kind IN ('tenant','entity','resource','subject')")),
+    index(`${names.governanceHolds}_active_idx`).on(t.tenantId, t.id).where(sql.raw("released_at IS NULL")),
+    index(`${names.governanceHolds}_scope_idx`).on(t.scopeId).where(sql.raw("released_at IS NULL")),
+  ])
+
+  const governanceRequests = table(names.governanceRequests, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    kind: text("kind").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    state: text("state").notNull(),
+    revision: integer("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    progress: text("progress").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    updatedAt: timestamptz("updated_at").notNull(),
+    expiresAt: timestamptz("expires_at"),
+  }, (t) => [index(`${names.governanceRequests}_subject_idx`).on(t.tenantId, t.subjectType, t.subjectId)])
+  const governanceSubjectKeys = table(names.governanceSubjectKeys, {
+    tenantId: text("tenant_id").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    wrappedBy: text("wrapped_by"),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -412,4 +589,15 @@ export const xonavaTemporalHeads: PgFrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: PgFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaServiceAccounts: PgFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
+export const xonavaApiKeys: PgFrameworkSchema["apiKeys"] = defaults.apiKeys
+export const xonavaMachineIdentityClaims: PgFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
+export const xonavaWebhookEndpoints: PgFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
+export const xonavaWebhookDeliveries: PgFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaApprovals: PgFrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: PgFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: PgFrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceGate: PgFrameworkSchema["governanceGate"] = defaults.governanceGate
+export const xonavaGovernanceRequests: PgFrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: PgFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

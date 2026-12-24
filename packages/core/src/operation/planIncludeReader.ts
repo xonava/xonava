@@ -1,3 +1,4 @@
+import { assertIdentityAllowsAction } from "../domain/principalRestriction"
 import { ConfigurationError, ForbiddenError, TenantScopeViolationError } from "../domain/errors"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import { structuralScopeFor } from "../entity/entityScope"
@@ -32,6 +33,7 @@ export function createPlanIncludeReader(args: {
       const plan = await args.planFor(target)
       // A structurally similar object is not a plan: only plans issued by createAuthorizedExecutionPlan carry authority.
       if (!isAuthorizedExecutionPlan(plan)) throw new ConfigurationError(`Include target "${target.entity.name}" refused: its authorization returned no framework authorization plan. Fix: return a plan issued by the framework from the target authorizer.`)
+      assertIdentityAllowsAction(plan.identity, target.moduleKey, "read")
       if (plan.operationKind !== "read") throw new ForbiddenError(`Include target "${target.entity.name}" requires a read authorization plan.`)
       if (plan.scope.kind === "tenant") {
         if (!isTenantScopedPersistenceProvider(args.persistence) || args.persistence.tenantId !== plan.scope.tenantId) {

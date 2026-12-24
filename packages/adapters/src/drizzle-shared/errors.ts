@@ -93,6 +93,7 @@ export function normalizeDrizzleError(error:unknown,dialect:DrizzleDialect):Fram
   }else{
     if(code==="ER_DUP_ENTRY"||code===1062)return new ConflictError("A record with this value already exists",details,classification)
     if(code==="ER_NO_REFERENCED_ROW_2"||code===1452)return new BusinessRuleError("Referenced record not found",details)
+    if(code==="ER_ROW_IS_REFERENCED_2"||code===1451)return new BusinessRuleError("Referenced record not found",details)
     if(code==="ER_BAD_NULL_ERROR"||code===1048)return new ValidationError("A required field is missing",details)
     if(code==="ER_CHECK_CONSTRAINT_VIOLATED"||code===3819)return new BusinessRuleError("A validation check failed",details)
     if(code==="ER_LOCK_DEADLOCK"||code===1213||code==="ER_LOCK_WAIT_TIMEOUT"||code===1205)return new RetryablePersistenceError("Persistence is temporarily unavailable",details,classification)

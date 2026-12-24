@@ -1,3 +1,5 @@
+import { notHeld, pgHoldTables, tenantNotHeld } from "../drizzle-shared/holdGuard"
+import { getTableConfig } from "drizzle-orm/pg-core"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
@@ -580,7 +582,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const { completedTtlMs } = validateJobPrune(request)
     const id = this.jobs.id!
     // The bound sits inside ARRAY(...) exactly as in `prune`, so the count reads at most `cap` rows however large the backlog is.
-    const [row] = await this.db.select({ n: sql<number>`count(*)::int` }).from(this.jobsTable).where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${this.expiredJobs(completedTtlMs)} LIMIT ${request.cap}))`).limit(1) as Array<{ n: unknown }>
+    const [row] = await this.db.select({ n: sql<number>`count(*)::int` }).from(this.jobsTable).where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${this.expiredJobs(completedTtlMs)} AND ${tenantNotHeld(pgHoldTables(getTableConfig(this.jobsTable as never).schema), (this.jobs as Record<string, AnyColumn | undefined>).tenantId)} LIMIT ${request.cap}))`).limit(1) as Array<{ n: unknown }>
     return pruneCountOf(Number(row?.n), request.cap)
   }
 
@@ -592,7 +594,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
     const id = this.jobs.id!
-    const expired = this.expiredJobs(completedTtlMs)
+    const tables = pgHoldTables(getTableConfig(this.jobsTable as never).schema)
+    const tenant = (this.jobs as Record<string, AnyColumn | undefined>).tenantId
+    const expired = sql`${this.expiredJobs(completedTtlMs)} AND ${tenantNotHeld(tables, tenant)}`
     const removed = await this.db.delete(this.jobsTable)
       .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })
@@ -600,7 +604,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     // (the only way a crash between the two deletes leaves orphans); an idle prune costs one indexed read of `jobs`.
     if (removed.length > 0) {
       await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
-      await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+      await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) AND ${sql.raw(notHeld(tables, "any"))} LIMIT ${limit}))`)
     }
     return { deleted: removed.length }
   }

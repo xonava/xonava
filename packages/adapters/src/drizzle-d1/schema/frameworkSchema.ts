@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -40,7 +40,17 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "framework_temporal_revisions",
   temporalSnapshots: "framework_temporal_snapshots",
   sequences: "framework_sequences",
+  serviceAccounts: "service_accounts",
+  apiKeys: "api_keys",
+  machineIdentityClaims: "machine_identity_claims",
+  webhookEndpoints: "webhook_endpoints",
+  webhookDeliveries: "webhook_deliveries",
+  approvals: "approval_proposals",
+  approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "framework_governance_holds",
+  governanceRequests: "framework_governance_requests",
+  governanceSubjectKeys: "framework_governance_subject_keys",
 })
 
 export type D1FrameworkTableKey = keyof typeof D1_FRAMEWORK_TABLES
@@ -271,6 +281,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     chainPrev: text("chain_prev"),
     chainMac: text("chain_mac"),
     chainKid: text("chain_kid"),
+    reason: text("reason"),
   }, (t) => [
     index(`${names.auditRecords}_created_idx`).on(t.createdAt),
     uniqueIndex(`${names.auditRecords}_chain_uq`).on(t.chainScope, t.chainSeq),
@@ -301,6 +312,25 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     occurredAt: ms("occurred_at").notNull(),
     createdAt: ms("created_at").notNull().default(sql`CAST(unixepoch('subsec')*1000 AS INTEGER)`),
   }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey), index(`${names.outboxEvents}_created_idx`).on(t.createdAt, t.id)])
+
+  const governanceHolds = sqliteTable(names.governanceHolds, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    scopeId: text("scope_id").notNull(),
+    kind: text("kind").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    reason: text("reason").notNull(),
+    placedBy: text("placed_by").notNull(),
+    placedAt: integer("placed_at_ms", { mode: "timestamp_ms" }).notNull(),
+    releasedAt: integer("released_at", { mode: "timestamp_ms" }),
+    releasedBy: text("released_by"),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    check(`${names.governanceHolds}_kind_check`, sql.raw("kind IN ('tenant','entity','resource','subject')")),
+    index(`${names.governanceHolds}_active_idx`).on(t.tenantId, t.id).where(sql.raw("released_at IS NULL")),
+    index(`${names.governanceHolds}_scope_idx`).on(t.scopeId).where(sql.raw("released_at IS NULL")),
+  ])
 
   const tagGenerations = sqliteTable(names.tagGenerations, {
     tag: text("tag").primaryKey(),
@@ -391,12 +421,156 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
+  const serviceAccounts = sqliteTable(names.serviceAccounts, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull(),
+    owner: text("owner").notNull(),
+    attributes: text("attributes", { mode: "json" }).notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    revision: number("revision").notNull(),
+  }, (t) => [
+    check(`${names.serviceAccounts}_status_check`, sql.raw("status IN ('active','disabled')")),
+    index(`${names.serviceAccounts}_scope_idx`).on(t.scopeId, t.id),
+  ])
+
+  const apiKeys = sqliteTable(names.apiKeys, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    accountId: text("account_id").notNull(),
+    secretHash: text("secret_hash").notNull(),
+    lastFour: text("last_four").notNull(),
+    scopes: text("scopes", { mode: "json" }).notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: ms("created_at").notNull(),
+    expiresAt: ms("expires_at"),
+    revokedAt: ms("revoked_at"),
+    revokedBy: text("revoked_by"),
+    lastUsedAt: ms("last_used_at"),
+    successorKeyId: text("successor_key_id"),
+    revision: number("revision").notNull(),
+  }, (t) => [
+    index(`${names.apiKeys}_account_idx`).on(t.scopeId, t.accountId, t.id),
+    index(`${names.apiKeys}_expires_idx`).on(t.expiresAt),
+    index(`${names.apiKeys}_revoked_idx`).on(t.revokedAt),
+  ])
+
+  const machineIdentityClaims = sqliteTable(names.machineIdentityClaims, {
+    id: text("id").primaryKey(),
+    fingerprint: text("fingerprint").notNull(),
+    targetId: text("target_id").notNull(),
+  }, (t) => [index(`${names.machineIdentityClaims}_target_idx`).on(t.targetId)])
+
+  const webhookEndpoints = sqliteTable(names.webhookEndpoints, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull(),
+    eventTypes: text("event_types").notNull(),
+    status: text("status").notNull(),
+    statusReason: text("status_reason"),
+    secrets: text("secrets").notNull(),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    version: integer("version").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [index(`${names.webhookEndpoints}_tenant_idx`).on(t.tenantId, t.id)])
+
+  const webhookDeliveries = sqliteTable(names.webhookDeliveries, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    endpointId: text("endpoint_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    body: text("body").notNull(),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    generation: integer("generation").notNull(),
+    history: text("history").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.webhookDeliveries}_event_uq`).on(t.endpointId, t.eventId),
+    index(`${names.webhookDeliveries}_endpoint_idx`).on(t.tenantId, t.endpointId, t.id),
+    index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
+  ])
+
+  const approvals = sqliteTable(names.approvals, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    operationKey: text("operation_key").notNull(),
+    definitionVersion: number("definition_version").notNull(),
+    status: text("status").notNull(),
+    revision: number("revision").notNull(),
+    payload: text("payload").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    proposerId: text("proposer_id").notNull(),
+    proposerAuthority: text("proposer_authority").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    resourceVersion: text("resource_version").notNull(),
+    requiredApprovals: number("required_approvals").notNull(),
+    createdAtMs: number("created_at_ms").notNull(),
+    expiresAtMs: number("expires_at_ms").notNull(),
+    closedAtMs: number("closed_at_ms"),
+  }, (t) => [
+    index(`${names.approvals}_tenant_idx`).on(t.tenantId, t.createdAtMs),
+    index(`${names.approvals}_status_idx`).on(t.tenantId, t.status, t.createdAtMs),
+    index(`${names.approvals}_resource_idx`).on(t.tenantId, t.resourceType, t.resourceId, t.createdAtMs),
+    index(`${names.approvals}_closed_idx`).on(t.status, t.closedAtMs),
+    index(`${names.approvals}_expiry_idx`).on(t.status, t.expiresAtMs),
+    check(`${names.approvals}_status_chk`, sql.raw("status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))")),
+    check(`${names.approvals}_required_chk`, sql.raw("required_approvals BETWEEN 1 AND 10")),
+  ])
+
+  const approvalDecisions = sqliteTable(names.approvalDecisions, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    approvalId: text("approval_id").notNull(),
+    approverId: text("approver_id").notNull(),
+    approver: text("approver").notNull(),
+    decision: text("decision").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    reason: text("reason"),
+    decidedAtMs: number("decided_at_ms").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.approvalDecisions}_approver_uq`).on(t.approvalId, t.approverId),
+    check(`${names.approvalDecisions}_decision_chk`, sql.raw("decision IN ('approve','reject')")),
+    foreignKey({ name: `${names.approvalDecisions}_approval_fk`, columns: [t.approvalId], foreignColumns: [approvals.id] }).onDelete("cascade"),
+  ])
+
   const schemaVersion = sqliteTable(names.schemaVersion, {
     migrationId: text("migration_id").primaryKey(),
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  const governanceRequests = sqliteTable(names.governanceRequests, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    kind: text("kind").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    state: text("state").notNull(),
+    revision: number("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    progress: text("progress").notNull(),
+    createdAt: integer("created_at_ms", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at_ms", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  }, (t) => [index(`${names.governanceRequests}_subject_idx`).on(t.tenantId, t.subjectType, t.subjectId)])
+  const governanceSubjectKeys = sqliteTable(names.governanceSubjectKeys, {
+    tenantId: text("tenant_id").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    wrappedBy: text("wrapped_by"),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -422,4 +596,14 @@ export const xonavaTemporalHeads: D1FrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: D1FrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
+export const xonavaServiceAccounts: D1FrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
+export const xonavaApiKeys: D1FrameworkSchema["apiKeys"] = defaults.apiKeys
+export const xonavaMachineIdentityClaims: D1FrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
+export const xonavaWebhookEndpoints: D1FrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
+export const xonavaWebhookDeliveries: D1FrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaApprovals: D1FrameworkSchema["approvals"] = defaults.approvals
+export const xonavaApprovalDecisions: D1FrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: D1FrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceRequests: D1FrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: D1FrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys
