@@ -17,6 +17,7 @@ import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { canonicalJsonString, decodeCanonicalJson } from "../serialization/canonicalJson"
 import { FORMAT_DEFAULT_MAX_CANONICAL_BYTES } from "../spec/formatVersions"
 import { principalRestriction, type PrincipalRestriction } from "../domain/principalRestriction"
+import { markIssuedApiKeyPrincipal } from "../domain/issuedApiKeyPrincipal"
 import { assertDynamicFactEvidence, createAuthorizedExecutionPlan, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "./authorizedExecutionPlan"
 import type { AuthorizationFactRevalidator } from "./authorizationFacts"
 import type { PersistenceProvider } from "../persistence/provider"
@@ -544,10 +545,16 @@ export async function revalidateStoredExecutionAuthority(context: ExecutionAutho
     if (!revalidator?.verifyApiKey) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", "an API key enqueued this work, but no revalidator that checks API keys is configured, so the work cannot start. Fix: set authorityRevalidator to createMachineIdentity(...).authorityRevalidator()")
     await answer("api-key", () => revalidator.verifyApiKey!({ authority, restriction, ...(signal ? { signal } : {}) }), signal)
   }
-  if (authority.revalidation.kind === "none") return
+  // Only after every check: the host may then answer a request boundary with these two objects, and with no copy of them.
+  const admit = (): void => {
+    if (restriction === undefined) return
+    for (const principal of [authority.provenance.actor, authority.provenance.subject]) markIssuedApiKeyPrincipal(principal)
+  }
+  if (authority.revalidation.kind === "none") return admit()
   const method = authority.revalidation.method
   if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${method} revalidation but no authorityRevalidator is configured, so the work cannot start. Fix: configure an authorityRevalidator for this runtime`)
   await answer(method, () => revalidator.revalidate({ authority, method, work, ...(signal ? { signal } : {}) }), signal)
+  admit()
 }
 
 /** One revalidation call: anything but `true` denies; only "could not check" is retryable. */

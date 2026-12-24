@@ -1,3 +1,4 @@
+import { unrelatedKeySession } from "./restrictedKey"
 import { createApprovalService } from "@xonava/core/approval"
 import type { IdempotencyPort } from "@xonava/core/events"
 import { createOperation } from "@xonava/core/operation"
@@ -46,7 +47,7 @@ function idempotencyPort(): SerializedResponseIdempotencyPort & { markCommittedI
   } as never
 }
 
-function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
+function setup(overrides: Partial<ApprovalHandlerOptions> = {}, keyed?: ReturnType<typeof trustedSession>) {
   /** What `resolveIdentity` says about attribute policies: the proposer's denies, allows, or there are none. */
   const policies = { proposer: "allow" as "allow" | "deny" | "none" }
   const memory = createInMemoryApprovalProvider()
@@ -66,7 +67,7 @@ function setup(overrides: Partial<ApprovalHandlerOptions> = {}) {
   }).definition
   const port = idempotencyPort()
   let actor = { id: "alice", tenantId: "t1" }
-  const session = () => trustedSession({ kind: "tenant", tenantId: actor.tenantId }, actor.id)
+  const session = () => keyed ?? trustedSession({ kind: "tenant", tenantId: actor.tenantId }, actor.id)
   const base = canonicalRequestNormalization(session)
   const requestNormalization = {
     ...base,
@@ -231,5 +232,17 @@ describe("approval HTTP handlers", () => {
     ] as const) expect([name, (await t.call(name, args)).status]).toEqual([name, 400])
     expect((await t.call("list", { query: "?resourceType=order&resourceId=o-1&page=2&pageSize=100" })).body).toMatchObject({ rows: [], page: 2, pageSize: 100 })
     expect(t.memory.rows("approvals")).toEqual([])
+  })
+})
+
+describe("approval management with an API key of unrelated scopes", () => {
+  it("refuses every route, reads included, although the authorizer allows", async () => {
+    const t = setup({}, await unrelatedKeySession({ kind: "tenant", tenantId: "t1" }))
+    const inputDigest = "d".repeat(64)
+    const bodies = { propose: { operationKey: "orders.amount", input: { amount: 7 } }, approve: { inputDigest }, reject: { inputDigest }, withdraw: undefined, apply: { inputDigest }, get: undefined, list: undefined }
+    for (const name of METHODS) {
+      const response = await t.call(name, { id: "a-1", body: bodies[name] })
+      expect([name, response.status, response.body.code]).toEqual([name, 403, "CAPABILITY_REQUIRED"])
+    }
   })
 })

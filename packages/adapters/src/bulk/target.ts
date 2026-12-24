@@ -1,8 +1,9 @@
 import { uuidv7 } from "uuidv7"
 import { BulkJobError, type BulkDefinition, type BulkImportDefinition, type BulkPageSource, type BulkRowInput, type BulkRowPlan, type BulkRowResult, type BulkRowTarget } from "@xonava/core/bulk"
-import { ConfigurationError, ForbiddenError, FrameworkCoreError, Predicate, createAbacAuthorizer, type PredicateNode, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, ForbiddenError, FrameworkCoreError, Predicate, createAbacAuthorizer, principalRestriction, type PredicateNode, type RequestContext } from "@xonava/core/domain"
 import type { CompiledEntityDefinition } from "@xonava/core/entity"
 import type { DurableExecutionAuthorityV1 } from "@xonava/core/security"
+import { canonicalJsonString } from "@xonava/core/serialization"
 import type { FrameworkRequestNormalization } from "../server"
 import type { CrudRuntime } from "../http/crud"
 import { createCrudHandlersInternal } from "../http/createCrudHandlers"
@@ -26,11 +27,15 @@ export interface BulkSessionSource {
   /**
    * The requester's session as it is now, from the authority captured when the job was started. Return null when the requester
    * may no longer act: the job then stops. It is asked before every batch, so read current roles, not the ones at start.
+   * For work an API key started, answer with `authority.provenance.actor` and `subject` themselves: a copy is refused.
    */
   resolveSession(authority: DurableExecutionAuthorityV1, signal?: AbortSignal): Promise<TrustedSession | null>
 }
 
 const ORIGIN = "https://bulk.internal"
+
+/** The API-key restriction of a principal as one comparable value; `null` for every other principal. */
+const restrictionOf = (principal: RequestContext["identity"]["actor"]): string => canonicalJsonString(principalRestriction(principal) ?? null)
 
 /**
  * The rows and pages of a bulk job, served by the generated CRUD handlers of the entity: every row is a create or update request
@@ -104,6 +109,8 @@ export function createBulkPorts(args: {
       const context = await normalizeCrudRequest({ request: probe, routeKey, normalization: internalRuntime.requestNormalization, requestId: uuidv7(), correlationId: uuidv7(), metadata: {} })
       // A resolver that answers with another principal or scope is refused, not believed.
       if (context.scopeId !== authority.scopeId || context.identity.actor.id !== authority.provenance.actor.id || context.identity.subject.id !== authority.provenance.subject.id) return null
+      // Work an API key started runs under that key's scopes, never under the whole rights of its account.
+      if (restrictionOf(context.identity.actor) !== restrictionOf(authority.provenance.actor)) return null
       await assertModuleAction(context, action)
       return { trusted, context }
     } catch (error) {

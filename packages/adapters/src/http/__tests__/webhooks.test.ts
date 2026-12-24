@@ -1,3 +1,4 @@
+import { unrelatedKeySession } from "./restrictedKey"
 import { describe, expect, it } from "vitest"
 import { encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
 import { createFieldEncryption } from "@xonava/core/encryption"
@@ -9,7 +10,7 @@ import { compileContractSchema, generateOpenApiDocument } from "../../openapi"
 import { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts } from "../webhooks"
 import { canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 
-function setup(options: { allow?: boolean; csrf?: () => void } = {}) {
+function setup(options: { allow?: boolean; csrf?: () => void; session?: ReturnType<typeof trustedSession> } = {}) {
   const jobs: Array<{ job: { payload: unknown; executionScope: unknown; idempotencyKey: string } }> = []
   const answers: number[] = []
   const scope = { kind: "tenant", tenantId: "t1" } as const
@@ -44,7 +45,7 @@ function setup(options: { allow?: boolean; csrf?: () => void } = {}) {
       return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set<string>() }) }
     },
   })
-  const base = canonicalRequestNormalization(trustedSession(scope))
+  const base = canonicalRequestNormalization(options.session ?? trustedSession(scope))
   const handlers = createWebhookHttpHandlers({
     webhooks,
     normalization: { ...base, routeBindings: { ...base.routeBindings, ...webhookRouteBindings({ scopeResolution: { kind: "fixed", scope } }) } },
@@ -148,5 +149,20 @@ describe("webhook HTTP routes", () => {
     expect(contracts.map((contract) => contract.routeKey).sort()).toEqual(WEBHOOK_ACTIONS.map(webhookOperationKey).sort())
     const document = generateOpenApiDocument({ resources: [], operations: contracts.map((contract) => ({ contract, binding: bindings[contract.routeKey!]! })) }, { title: "t", version: "1", securitySchemes: { bearer: { type: "http", scheme: "bearer" } } })
     expect(Object.values(document.paths as Record<string, object>).flatMap((path) => Object.keys(path))).toHaveLength(WEBHOOK_ACTIONS.length)
+  })
+})
+
+describe("webhook management with an API key of unrelated scopes", () => {
+  it("refuses every route, reads and replays included, although the authorizer allows", async () => {
+    const { handlers, request } = setup({ session: await unrelatedKeySession({ kind: "tenant", tenantId: "t1" }) })
+    for (const contract of webhookRouteContracts()) {
+      const action = contract.routeKey!.replace("xonava.webhooks.", "") as WebhookAction
+      const path = contract.path.replace("/webhooks", "").replace("{id}", "whe_1")
+      const range = { endpointId: "whe_1", from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" }
+      const body = action === "endpoints.create" ? create : action === "deliveries.replay-range" ? range : {}
+      const query = action === "deliveries.list" ? "?endpointId=whe_1" : ""
+      const response = await handlers[action](request(contract.method, `${path}${query}`, contract.method === "GET" ? undefined : body), { id: "whe_1" })
+      expect([action, response.status, ((await response.json()) as { code?: string }).code]).toEqual([action, 403, "CAPABILITY_REQUIRED"])
+    }
   })
 })

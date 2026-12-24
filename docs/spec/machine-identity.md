@@ -38,7 +38,9 @@ matching scope. They are checked for every operation (including atomic batch, ne
 lists, details, writes and custom handlers, and for `read` on the target of a planned include.
 
 Work a key enqueues carries the restriction in its execution authority. It runs only if
-`identity.authorityRevalidator()` confirms the key is still live at run time; without that verifier it does not run.
+`identity.authorityRevalidator()` confirms the key is still live at run time; without that verifier it does not run. After that
+check, and only then, the worker's request boundary accepts the two principal objects of the stored authority; a copy of
+them is refused. The framework's own cleanup of bulk files does not carry the restriction.
 Issuing or rotating asks the `scope.grant` authorization action, and a key can grant only a subset of its own scopes.
 
 ## Management
