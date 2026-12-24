@@ -69,6 +69,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/secrets` | Secret providers on `fetch` and Web Crypto, no SDK: `createEnvSecretProvider`, `createVaultSecretProvider` (KV v2), `createAwsSecretsManagerProvider`, `createCachingSecretProvider` (`refresh`, `invalidate`), `createSecretValue` ([secrets guide](../guides/secrets.md)) |
 | `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
 | `@xonava/adapters/openfeature` | `createOpenFeatureFlagProvider({ client, flags, ... })`: a Xonava `FeatureFlagProvider` backed by an OpenFeature client; `createXonavaOpenFeatureProvider({ provider })`: an OpenFeature server `Provider` backed by a Xonava provider; `createOpenFeatureTelemetryHook({ telemetry })` (`@openfeature/server-sdk` is an optional peer dependency, loaded only by this subpath; core has no OpenFeature dependency) |
+| `@xonava/adapters/query-monitor` | `createQueryMonitor`, `monitorPg`, `monitorMySql`, `monitorD1`, `normaliseSql`, `parseShapeFile`: per-route, per-operation and per-job statement statistics without values ([guide](../guides/find-slow-queries.md)); needs `node:async_hooks` (Node.js, or Workers with `nodejs_compat`) |
 
 ## Testing
 
