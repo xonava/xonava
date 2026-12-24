@@ -87,6 +87,8 @@ export interface AuditConfig {
   valueLimits?: import("@xonava/core/events").AuditValueLimits
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
+  /** `"transaction"`: link the sealed record into its chain with the write (needs `auditGuarantee: "atomic"`). */
+  link?: "deferred" | "transaction"
   requiredStateSemantics?: "committed-state"
   /** Why the change was made, read from the operation input (the validated request body is part of it). */
   resolveReason?(args: { input: unknown }): string | null | undefined

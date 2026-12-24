@@ -206,7 +206,8 @@ describe("defect 2: KV short TTLs", () => {
     vi.setSystemTime(1_000_000 + 1_500)
     expect(await cache.get("short")).toBeUndefined()
     expect(await cache.has("short")).toBe(false)
-    expect(kv.store.has("__cache__:short")).toBe(false)
+    // Left to KV's own expiry: a read may be a stale copy of a key that holds a newer value.
+    expect(kv.store.has("__cache__:short")).toBe(true)
   })
 
   it("uses ceil(ttl/1000) when above the minimum", async () => {
@@ -276,11 +277,12 @@ describe("defect 3: bounded growth", () => {
     expect(() => new InMemoryCacheAdapter({ maxEntries: 0 })).toThrow(ConfigurationError)
   })
 
-  it("KV: revision keys share the value TTL", async () => {
+  it("KV: one set writes one key, which carries the TTL", async () => {
     const kv = createFakeKv()
     const cache = new KvCacheAdapter(kv as never)
     await cache.set("a", 1, 90_000)
-    expect(kv.ttls.get("__cache__:__revision__:a")).toBe(90)
+    expect([...kv.store.keys()]).toEqual(["__cache__:a"])
+    expect(kv.ttls.get("__cache__:a")).toBe(90)
   })
 
   it("KV: tag member lists are deduped and capped", async () => {
