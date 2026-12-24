@@ -126,3 +126,45 @@ describe("the typed client over the handlers", () => {
     expectTypeOf(read.data.kind).toEqualTypeOf<"export" | "erasure">()
   })
 })
+
+describe("governance handler views", () => {
+  const stored = { id: "gr1", tenantId: "t1", revision: 3, subjectType: "customer", subjectId: "c1", state: "completed" }
+  function answering(request: Record<string, unknown>) {
+    const asked: unknown[] = []
+    const handlers = createGovernanceHandlers({
+      management: { getRequest: async () => request, requestExport: async (_: unknown, input: unknown) => { asked.push(input); return request } } as never,
+      resolveContext: async () => context("officer"),
+      assertValidCsrf: () => {},
+    })
+    return { handlers, asked }
+  }
+  const get = async (request: Record<string, unknown>) => (await answering(request).handlers.getRequest(new Request("https://app.test"), { id: "gr1" })).json() as Promise<Record<string, unknown>>
+  const sent = { id: "gr1", subjectType: "customer", subjectId: "c1", state: "completed" }
+
+  it("names the files of an export and nothing of its cursor", async () => {
+    const parts = [{ key: "a/1", rows: 2, sha256: "h", internal: true }]
+    expect(await get({ ...stored, kind: "export", progress: { step: 1, after: "o1", full: true, parts, manifestKey: "a/m" } })).toStrictEqual({ ...sent, kind: "export", files: { manifestKey: "a/m", parts: [{ key: "a/1", rows: 2, sha256: "h" }] } })
+    expect(await get({ ...stored, kind: "export", progress: { parts: [] } })).toStrictEqual({ ...sent, kind: "export", files: { parts: [] } })
+  })
+
+  it("reports an erasure with its detail only when there is one", async () => {
+    const report = { entities: { orders: { deleted: 1 } }, framework: { audit: 2 }, keyDestroyed: true, frameworkScrubbed: true, exportObjectsDeleted: 1 }
+    expect(await get({ ...stored, kind: "erasure", progress: { step: 1, after: "o1", ...report, detail: "hold h1" } })).toStrictEqual({ ...sent, kind: "erasure", report: { ...report, detail: "hold h1" } })
+    expect(await get({ ...stored, kind: "erasure", progress: { step: 1, ...report } })).toStrictEqual({ ...sent, kind: "erasure", report })
+  })
+
+  it("asks for a full export only when the body says true, and refuses a body that is null", async () => {
+    const { handlers, asked } = answering({ ...stored, kind: "export", progress: { parts: [] } })
+    const post = (body: string) => handlers.requestExport(new Request("https://app.test", { method: "POST", headers: { "content-type": "application/json" }, body }))
+    for (const full of [undefined, false, true]) await post(JSON.stringify({ ...subject, ...(full === undefined ? {} : { full }) }))
+    expect(asked.map((input) => (input as { full: boolean }).full)).toEqual([false, false, true])
+    const refused = await post("null")
+    expect(refused.status).toBe(400)
+    expect(asked).toHaveLength(3)
+  })
+
+  it.each(["resolveContext", "assertValidCsrf"])("refuses to start without %s", (missing) => {
+    const options = { management: {}, resolveContext: async () => context("officer"), assertValidCsrf: () => {}, [missing]: undefined }
+    expect(() => createGovernanceHandlers(options as never)).toThrow(/require resolveContext and assertValidCsrf\. Fix/)
+  })
+})

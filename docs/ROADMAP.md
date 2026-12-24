@@ -241,7 +241,7 @@ Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
 
 ## 0.10 and 0.11 — Two releases
 
-Status: 0.10 released (2026-12-22); 0.11 planned, not started. Each release is one pull request into `dev`. Tasks, order and proof are in the
+Status: 0.10 released (2026-12-22); 0.11 released (2026-12-24). Each release is one pull request into `dev`. Tasks, order and proof are in the
 [plan](plans/0.10-0.11-two-releases.md).
 
 - **0.10, performance, tooling and data security:** measured performance, compiled predicates, CLI tooling, PostgreSQL
