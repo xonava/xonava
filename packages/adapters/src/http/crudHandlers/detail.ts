@@ -20,6 +20,7 @@ import { frameworkErrorResponse } from "../requestErrorReporter"
 import { resolveRequestMetadata } from "../requestBody"
 import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
+import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
@@ -212,22 +213,22 @@ export function createDetailHandler<
         options.auditSinkFactory &&
         requestContext.identity.actor.kind !== "anonymous"
       )
-        await options.auditSinkFactory(requestContext).write(
+        await writeReadAudit(shared.deps.telemetry, () => options.auditSinkFactory!(requestContext).write(
           buildAuditRecord({
             id: crypto.randomUUID(),
             occurredAt: new Date(),
             actor: requestContext.identity.actor,
-            action: `${options.audit.resource}.read`,
-            resourceType: options.audit.resource,
+            action: `${options.audit!.resource}.read`,
+            resourceType: options.audit!.resource,
             resourceId: id,
             tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
             metadata: {
               ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
-              userAgent: requestMetadata.userAgent,
+              userAgent: requestMetadata!.userAgent,
               scopeId: requestContext.scopeId,
             },
           })
-        )
+        ))
       // Included rows are never cached with the root: they depend on other entities' policies and data.
       const body = includes
         ? (await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: [result] }))[0]

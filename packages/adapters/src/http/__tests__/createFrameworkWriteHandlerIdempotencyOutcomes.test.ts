@@ -565,6 +565,19 @@ describe("reservation release", () => {
     expect(h.execute).not.toHaveBeenCalled()
   })
 
+  it("answers with the failure although abandoning the reservation never does", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const h = makeWrite(idempotentConfig(), { execute: async () => { throw new Error("business failure") } })
+      h.port.abandon.mockImplementation(() => new Promise(() => undefined))
+      const sent = h.send({})
+      while (h.port.abandon.mock.calls.length === 0) await new Promise((resolve) => { setImmediate(resolve) })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await sent).status).toBe(500)
+      expect((lastError() as Error).message).toBe("business failure")
+    } finally { vi.useRealTimers() }
+  })
+
   it("abandons the reservation when resolving the existing record fails", async () => {
     const h = makeWrite(idempotentConfig({ resolveExistingRecord: async () => { throw new Error("lookup failed") } }))
     expect((await h.send({})).status).toBe(500)

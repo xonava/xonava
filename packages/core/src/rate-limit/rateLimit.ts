@@ -1,5 +1,6 @@
 import { assertIoActive, ioArgs, type IoContext } from "../operation/deadline"
 import { ConfigurationError, RuntimeCapabilityError, RateLimitError, UnavailableError, ValidationError } from "../domain/errors"
+import { waitForBestEffort } from "../resilience/bestEffort"
 
 export interface RateLimitStore {
   readonly capabilities?: RateLimitStoreCapabilities
@@ -121,9 +122,11 @@ export async function checkRateLimit(args: {
     if (cost !== 1 && capabilities?.weightedCost !== true) throw new RuntimeCapabilityError("The rate-limit store does not support a cost other than 1. Fix: use cost 1, or bind a store with weighted cost support.", { capability: "weightedRateLimitCost" })
     if ((algorithm !== "fixed-window" || cost !== 1) && (consistency === "atomic" ? !atomicStore!.consumeAtomically : !args.store.consume)) throw new RuntimeCapabilityError("The rate-limit store cannot consume for this algorithm or cost. Fix: bind a store that implements consume (or consumeAtomically for atomic consistency).", { capability: "rateLimitConsume" })
     const request = { key: args.key, windowMs: args.windowMs, algorithm, cost }
-    const bucket = consistency === "atomic"
-      ? atomicStore!.consumeAtomically ? await atomicStore!.consumeAtomically(request, ...ioArgs(args.io)) : await atomicStore!.incrementAtomically(args.key, args.windowMs, ...ioArgs(args.io))
-      : args.store.consume ? await args.store.consume(request, ...ioArgs(args.io)) : await args.store.increment(args.key, args.windowMs, ...ioArgs(args.io))
+    // Declared fail-open: a store that hangs is a store that fails, so it is not waited for without limit either.
+    const answered = failureMode === "fail-open" ? waitForBestEffort : <T>(work: Promise<T>): Promise<T> => work
+    const bucket = await answered(consistency === "atomic"
+      ? atomicStore!.consumeAtomically ? atomicStore!.consumeAtomically(request, ...ioArgs(args.io)) : atomicStore!.incrementAtomically(args.key, args.windowMs, ...ioArgs(args.io))
+      : args.store.consume ? args.store.consume(request, ...ioArgs(args.io)) : args.store.increment(args.key, args.windowMs, ...ioArgs(args.io)))
     if (!Number.isFinite(bucket.count) || bucket.count < 0 || !Number.isFinite(bucket.resetAt)) {
       // A malformed bucket is a store fault, so failure-mode handling applies.
       throw new UnavailableError("Rate-limit store returned an invalid bucket.")

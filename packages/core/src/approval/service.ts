@@ -569,7 +569,10 @@ export function createApprovalService(options: ApprovalServiceOptions) {
 
   async function applyOnce(environment: OperationEnvironment, input: ApplyInput): Promise<ApplyOutcome> {
     const ready: { value?: Ready } = {}
-    await runComposedOperation({ operation: environment, definition: readiness(environment, ready), input })
+    // The caller's commit markers (an idempotency receipt) belong to the held change. Run with this check, which changes
+    // nothing, they would record the work as committed before it is.
+    const { commitMarkers: inherited = [], ...checking } = environment as OperationEnvironment & { readonly commitMarkers?: readonly unknown[] }
+    await runComposedOperation({ operation: checking, definition: readiness(environment, ready), input })
     const { record, parsed, proposer } = ready.value!
     const definition = definitionOf(record.operationKey)
     const applier = requireTenant(environment.request).request.identity
@@ -593,7 +596,6 @@ export function createApprovalService(options: ApprovalServiceOptions) {
         }
       },
     })
-    const inherited = (environment as { readonly commitMarkers?: readonly unknown[] }).commitMarkers ?? []
     const held = boundTo(proposer)
     const operation = {
       ...applierMembers(environment),

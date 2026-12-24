@@ -130,6 +130,17 @@ These differences are intentional. The differential suites accept exactly these 
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
+### Calls that never answer (0.13)
+
+- **An idempotency store, a rate limit that is not fail-open, or a database read or commit step that never answers can hold a
+  request or a dispatcher tick open.** Only best-effort work has a limit of its own (five seconds). Set timeouts on the clients
+  of your drivers.
+- **The hooks and best-effort effects of an application are awaited until they settle,** also after the commit.
+- **The cache service waits for its backend without a limit,** and reads of one key that share a load wait with it. Set a timeout
+  on the client of the cache.
+- **Handing work back at shutdown (`release`, `releaseSchedule`) is awaited without a limit** by the dispatcher; the deadline of
+  the shutdown coordinator ends it, and the claim lapses with its lease.
+
 ### Deadlines and in-flight cancellation
 
 Every I/O port accepts an `io` (`signal`, `deadline`) and an expired deadline or aborted signal fails before the

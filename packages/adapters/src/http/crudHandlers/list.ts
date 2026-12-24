@@ -27,6 +27,7 @@ import { frameworkJson } from "../handleFrameworkCoreError"
 import { frameworkErrorResponse } from "../requestErrorReporter"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
+import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { resolveListAbacProjection } from "./listAbacProjection"
@@ -628,34 +629,29 @@ export function createListHandler<
         options.audit?.readAudit &&
         options.auditSinkFactory &&
         requestContext.identity.actor.kind !== "anonymous"
-      ) {
-        try {
-          await options.auditSinkFactory(requestContext).write(
-            buildAuditRecord({
-              id: crypto.randomUUID(),
-              occurredAt: new Date(),
-              actor: requestContext.identity.actor,
-              action: `${options.audit.resource}.readList`,
-              resourceType: options.audit.resource,
-              resourceId: "",
-              tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
-              metadata: {
-                ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
-                userAgent: requestMetadata.userAgent,
-                scopeId: requestContext.scopeId,
-                page: result.page,
-                pageSize: result.pageSize,
-                resultCount: result.rowCount ?? result.rows.length,
-                // Bounded query fingerprint so audit records stay small and
-                // never dump the caller's filter values or record set.
-                 queryFingerprint: await fingerprintJson(validatedTransformedQuery),
-              },
-            })
-          )
-        } catch {
-          // Best-effort read audit: a sink or hashing failure must not fail the read.
-        }
-      }
+      )
+        await writeReadAudit(shared.deps.telemetry, async () => options.auditSinkFactory!(requestContext).write(
+          buildAuditRecord({
+            id: crypto.randomUUID(),
+            occurredAt: new Date(),
+            actor: requestContext.identity.actor,
+            action: `${options.audit!.resource}.readList`,
+            resourceType: options.audit!.resource,
+            resourceId: "",
+            tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
+            metadata: {
+              ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
+              userAgent: requestMetadata!.userAgent,
+              scopeId: requestContext.scopeId,
+              page: result.page,
+              pageSize: result.pageSize,
+              resultCount: result.rowCount ?? result.rows.length,
+              // Bounded query fingerprint so audit records stay small and
+              // never dump the caller's filter values or record set.
+              queryFingerprint: await fingerprintJson(validatedTransformedQuery),
+            },
+          })
+        ))
       // Included rows are never cached with the page: they depend on other entities' policies and data.
       const body = includes
         ? { ...result, rows: await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: result.rows }) }

@@ -33,6 +33,7 @@ import type { ReadConsistencyDeclaration } from "@xonava/core/query"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import type { AbacBundle } from "../../server"
+import { writeReadAudit } from "./readAudit"
 import type { CrudOptions, CrudShared, SelectableRow } from "./types"
 import { capabilityModeOf, createShared, crudRoutesOf, getRequestIp, withScopedPersistence } from "./shared"
 import { pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess, type PublicReadAccess } from "./publicRead"
@@ -213,25 +214,21 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
       // Only a target that was authorized is ever read, and every authorized target is one of the config's.
       const options = this.config.targets.get(target)!
       if (!options.audit?.readAudit || options.audit.enabled === false) continue
-      try {
-        await runtime.auditSinkFactory(this.context).write(buildAuditRecord({
-          id: crypto.randomUUID(),
-          occurredAt: new Date(),
-          actor: this.context.identity.actor,
-          action: `${options.audit.resource}.readList`,
-          resourceType: options.audit.resource,
-          resourceId: "",
-          tenantId: this.context.scope.kind === "tenant" ? this.context.scope.tenantId : null,
-          metadata: {
-            ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
-            scopeId: this.context.scopeId,
-            via: "include",
-            resultCount: rows,
-          },
-        }))
-      } catch {
-        // Best-effort read audit, as for list reads: a sink failure must not fail the read.
-      }
+      await writeReadAudit(shared.deps.telemetry, () => runtime.auditSinkFactory!(this.context).write(buildAuditRecord({
+        id: crypto.randomUUID(),
+        occurredAt: new Date(),
+        actor: this.context.identity.actor,
+        action: `${options.audit!.resource}.readList`,
+        resourceType: options.audit!.resource,
+        resourceId: "",
+        tenantId: this.context.scope.kind === "tenant" ? this.context.scope.tenantId : null,
+        metadata: {
+          ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
+          scopeId: this.context.scopeId,
+          via: "include",
+          resultCount: rows,
+        },
+      })))
     }
   }
 }
