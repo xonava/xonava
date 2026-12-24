@@ -594,7 +594,7 @@ export interface JobStore {
    * Optional. The jobs due at `now` that wait to be claimed, counted up to `limit`, and when the longest waiting of them
    * became due. Read by `collectQueueMetrics`; it claims nothing.
    */
-  queueStats?(args: { requester: JobRequester; reach?: "all-tenants"; limit: number; now?: Date } & IoArgs): Promise<import("../telemetry/queueMetrics").QueueStats>
+  queueStats?(args: { requester: JobRequester; reach?: "all-tenants"; limit: number; now?: Date } & IoArgs): Promise<import("./queueMetrics").QueueStats>
 }
 
 export class JobIdempotencyConflictError extends Error {

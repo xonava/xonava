@@ -1,9 +1,9 @@
 import { ConfigurationError } from "../domain/errors"
 import { MAX_DUE_DELIVERY_LIMIT, type ListDueDeliveriesArgs } from "../events/durability/delivery"
 import type { OutboxDeliveryRecord } from "../events/durability/outboxStore"
-import type { JobRequester, JobStore } from "../execution/types"
+import type { JobRequester, JobStore } from "./types"
 import type { WorkflowStore } from "../workflow/store"
-import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "./metrics"
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../telemetry/metrics"
 
 /** What waits in one queue. */
 export interface QueueStats {

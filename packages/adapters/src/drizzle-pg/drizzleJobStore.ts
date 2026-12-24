@@ -1,4 +1,4 @@
-import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/telemetry"
+import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, pgHoldTables, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { getTableConfig } from "drizzle-orm/pg-core"

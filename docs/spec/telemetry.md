@@ -153,5 +153,5 @@ await collectQueueMetrics({ metrics, jobs: { store: jobStore, requester }, workf
 
 The application calls it on its own interval; the framework never does. It needs `queueStats` on the job and workflow stores (the shipped pg, MySQL and D1 stores have it) and `listDue` on the delivery store, and refuses a store without them. It counts what is due and not taken, up to `limit` (default 1000, at most 10000; 1000 for the outbox): a depth equal to the limit means "at least". Each read is a range of an index. The oldest age is that of the counted items: exact below the limit for jobs and workflows; for the outbox it is the age of the oldest counted event. A pending workflow is measured from its last update.
 
-Traceability: `telemetry/metrics.ts`, `telemetry/queueMetrics.ts`; `metrics.test.ts`, `cacheMetrics.test.ts`, the dispatcher, delivery, operation and HTTP tests, `integration/*/traceEndToEnd.integration.test.ts` and the scale suites.
+Traceability: `telemetry/metrics.ts`, `execution/queueMetrics.ts`; `metrics.test.ts`, `cacheMetrics.test.ts`, the dispatcher, delivery, operation and HTTP tests, `integration/*/traceEndToEnd.integration.test.ts` and the scale suites.
 

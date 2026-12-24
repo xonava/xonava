@@ -4,7 +4,7 @@ import {
   MAX_METRIC_LABEL_LENGTH, MAX_METRIC_LABEL_VALUES, METRIC_LABELS, METRIC_NAMES, createNoopMetrics, guardMetrics, recordMetric, startTimer,
   type MetricDefinition, type MetricsPort,
 } from "../metrics"
-import { assertQueueStatsLimit, collectQueueMetrics, summarizeQueue } from "../queueMetrics"
+import { assertQueueStatsLimit, collectQueueMetrics, summarizeQueue } from "../../execution/queueMetrics"
 
 function recording() {
   const records: [string, number, Record<string, string>][] = []

@@ -89,7 +89,7 @@ export interface WorkflowStore {
    * Optional. The instances that wait for a worker, counted up to `limit`, and since when the longest waiting of them has.
    * Read by `collectQueueMetrics`; it claims nothing.
    */
-  queueStats?(args: { limit: number }, io?: IoContext): Promise<import("../telemetry/queueMetrics").QueueStats>
+  queueStats?(args: { limit: number }, io?: IoContext): Promise<import("../execution/queueMetrics").QueueStats>
   /** Proves that the claim is still current immediately before external activity execution. */
   assertLease(fence: WorkflowFence, io?: IoContext): Promise<boolean>
   /** Monotonically extends a current, unexpired claim. Returns false for a stale fence. */

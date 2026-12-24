@@ -3,5 +3,3 @@ export type { SpanAttributeValue, SpanFailure, SpanHandle, SpanKind, SpanStatus,
 export { MAX_SPAN_ATTRIBUTE_LENGTH, SPAN_ATTRIBUTES, SPAN_NAMES, createNoopTracing, guardTracing, isValidTraceparent, parseTraceContext, encodeStoredTraceContext, decodeStoredTraceContext, MAX_STORED_TRACE_CONTEXT_LENGTH, endSpanError, endSpanFailed, endSpanOk, injectTraceContext } from "./tracing"
 export type { MetricDefinition, MetricLabelKey, MetricLabels, MetricsPort } from "./metrics"
 export { MAX_METRIC_LABEL_LENGTH, MAX_METRIC_LABEL_VALUES, METRIC_LABELS, METRIC_NAMES, createNoopMetrics, guardMetrics, recordMetric, startTimer } from "./metrics"
-export type { CollectQueueMetricsArgs, QueueMetricsSnapshot, QueueStats } from "./queueMetrics"
-export { DEFAULT_QUEUE_STATS_LIMIT, MAX_QUEUE_STATS_LIMIT, assertQueueStatsLimit, collectQueueMetrics, summarizeQueue } from "./queueMetrics"
