@@ -8,6 +8,7 @@ import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactional
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
 import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { waitForBestEffort } from "@xonava/core/resilience"
 import { redactPhiDeep } from "./redact"
 import { revealingAuditSanitizer } from "@xonava/core/events"
 import { requestIo, systemIoClock } from "./requestIo"
@@ -545,8 +546,9 @@ export function createFrameworkWriteHandler<
           if (acquired.outcome === "business-committed") {
             const resource = acquired.resource
             // Replay the durable receipt, never tags recomputed for this retry.
-            // Replay the receipt's obligations before rebuilding the response.
-             if (acquired.invalidations && !atomicCacheGeneration) {
+            // Replay the receipt's obligations before rebuilding the response. Stores answer an empty list where nothing
+            // was owed, which needs no cache.
+             if (acquired.invalidations !== undefined && acquired.invalidations.length > 0 && !atomicCacheGeneration) {
               if (!cacheAdapter) {
                 throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
               }
@@ -601,7 +603,7 @@ export function createFrameworkWriteHandler<
         const abandonIdempotency = async (): Promise<void> => {
           if (!idempotency?.port.abandon) return
           try {
-            await idempotency.port.abandon({ ...idempotency.request, token: idempotency.token })
+            await waitForBestEffort(idempotency.port.abandon({ ...idempotency.request, token: idempotency.token }))
           } catch (error) {
             if (deps.telemetry) emitTelemetry(deps.telemetry, { name: "idempotency.abandon.failure", severity: "warn", timestamp: new Date(), attributes: explicitlySafeTelemetryAttributes({ phase: "idempotency-abandon", errorType: error instanceof Error ? error.name : "unknown" }) })
           }

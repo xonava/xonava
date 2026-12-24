@@ -20,6 +20,7 @@ import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { abortableSleep } from "./abortableSleep"
 import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled, JobCapacityError } from "./release"
+import { BEST_EFFORT_WAIT_MS, waitForBestEffort } from "../resilience/bestEffort"
 import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
@@ -303,7 +304,8 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const claimedAt = config.metrics === undefined ? undefined : clock.now().getTime()
   if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(config.store, config.workerId, clock.now(), config.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await gated.countWithoutAuthority({ requester: config.requester, ...(config.fairness?.reach === undefined ? {} : { reach: config.fairness.reach }) }).catch((error: unknown) => {
+    // Nor does it hold the claimed jobs back for longer than their leases allow.
+    const waiting = await waitForBestEffort(gated.countWithoutAuthority({ requester: config.requester, ...(config.fairness?.reach === undefined ? {} : { reach: config.fairness.reach }) }), Math.min(BEST_EFFORT_WAIT_MS, config.leaseDurationMs / 3)).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
       return 0
     })

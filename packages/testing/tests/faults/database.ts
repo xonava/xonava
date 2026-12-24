@@ -34,6 +34,8 @@ export async function openDatabase(setup: readonly string[]): Promise<Database> 
     .map((table) => table.name).filter((name) => (sqlite.prepare(`SELECT count(*) AS n FROM "${name}"`).get() as { n: number }).n === 0)
 
   let open = false
+  let waiting: (() => void)[] = []
+  const closed = (): void => { open = false; const next = waiting; waiting = []; for (const wake of next) wake() }
   const batch = binding.batch.bind(binding)
   // A batch inside an open transaction is part of it.
   binding.batch = async (statements) => {
@@ -45,21 +47,22 @@ export async function openDatabase(setup: readonly string[]): Promise<Database> 
     }
     return results
   }
-  const rollback = (): void => { if (open) { open = false; sqlite.exec("ROLLBACK") } }
+  const rollback = (): void => { if (open) { sqlite.exec("ROLLBACK"); closed() } }
   return {
     binding,
     db: drizzle(binding as never),
     rows: (query) => sqlite.prepare(query).all() as Record<string, unknown>[],
     transaction: async (work) => {
-      if (open) throw new Error("a transaction is already open")
+      // One at a time, as if every transaction touched the same row.
+      while (open) await new Promise<void>((resolve) => { waiting.push(resolve) })
       sqlite.exec("BEGIN")
       open = true
       try {
         const result = await work()
         // `dropConnection` may have ended it meanwhile.
         if (!open) throw new Error("the connection was closed")
-        open = false
         sqlite.exec("COMMIT")
+        closed()
         return result
       } catch (error) {
         rollback()

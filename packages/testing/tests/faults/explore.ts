@@ -147,7 +147,10 @@ async function brokenRun(flow: Flow, clean: CleanRun, index: number, mode: Fault
       if (!first.answered) report("extra blocks the work", "no answer")
       else if (!first.outcome!.ok || comparable(first.outcome!.answer) !== cleanAnswer) report("extra changes the answer", `${JSON.stringify(first.outcome!.answer)} instead of ${cleanAnswer}`)
       else if (comparable(state) !== cleanState) report("extra changes the answer", `the state is ${comparable(state)} instead of ${cleanState}`)
-    } else if (first.outcome?.ok === true && comparable(state) !== cleanState) report("false success", `the caller was told it is done, the state is ${comparable(state)}`)
+    } else if (first.outcome?.ok === true) {
+      if (comparable(state) !== cleanState) report("false success", `the caller was told it is done, the state is ${comparable(state)}`)
+      else if (comparable(first.outcome.answer) !== cleanAnswer) report("false success", `the caller was told ${JSON.stringify(first.outcome.answer)} instead of ${cleanAnswer}`)
+    }
     const partial = halfSaved(state, clean)
     if (partial !== undefined) report("half-saved", partial)
 

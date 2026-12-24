@@ -60,7 +60,7 @@ export function itemBundle(moduleKey: string) {
     mode: "platform", moduleKey,
     policies: [{
       source: { policyId: "items-allow", scopeType: "platform_default" }, moduleKey, effect: "allow", priority: 1,
-      payload: { actions: ["read", "create", "update", "delete", "manage"], capabilities: ["manage"], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } } },
+      payload: { actions: ["read", "create", "update", "delete", "manage", "rename"], capabilities: ["manage"], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } } },
       compiledConditions: Predicate.neq("owner", "locked"),
     }],
     context: {}, defaultEffect: "deny", cacheScopeKey: "not-locked",
@@ -134,7 +134,10 @@ export async function itemWorld(recorder: Recorder, options: ItemWorldOptions = 
     assertValidCsrf: () => undefined,
     createIdempotencyPort: (() => receipts) as never,
     getRateLimitStore: () => Promise.resolve(rateLimits),
-    resolveModuleAuthorizationFacts: allowAllModuleFacts,
+    resolveModuleAuthorizationFacts: (args) => {
+      const facts = allowAllModuleFacts(args)
+      return { ...facts, enabledModuleActions: { ...facts.enabledModuleActions, [MODULE]: ["read", "create", "update", "delete", "manage", "rename"] } }
+    },
     resolveAbacBundle: ({ moduleKey }) => itemBundle(moduleKey),
     telemetry, metrics, tracing,
   }
@@ -153,10 +156,17 @@ export async function itemWorld(recorder: Recorder, options: ItemWorldOptions = 
 
   const send = async (route: "list" | "detail" | "create" | "update" | "delete", path: string, init: RequestInit = {}): Promise<Response> => {
     const id = /\/items\/([^/?]+)/.exec(path)?.[1]
-    return crud[route](new Request(`https://faults.test${path}`, { ...init, headers: { "content-type": "application/json", ...init.headers } }), ...(id === undefined ? [] : [{ params: Promise.resolve({ id }) }]) as [])
+    const request = new Request(`https://faults.test${path}`, { ...init, headers: { "content-type": "application/json", ...init.headers } })
+    if (route === "detail") return crud.detail(request, { id: id! })
+    return crud[route](request, ...(id === undefined ? [] : [{ params: Promise.resolve({ id }) }]) as [])
+  }
+  /** A read that fills the cache, before the flow starts. */
+  const warm = async (route: "list" | "detail", path: string): Promise<void> => {
+    const response = await send(route, path)
+    if (!response.ok) throw new Error(`the ${route} before the flow failed: ${await response.text()}`)
   }
   return {
-    database, persistence, provider, receipts, cache, rateLimits, telemetry, metrics, tracing, auditSink, outboxSink, entity, runtime, crud, send,
+    database, persistence, provider, receipts, cache, rateLimits, telemetry, metrics, tracing, auditSink, outboxSink, entity, runtime, crud, send, warm,
     insertItem: (row: Partial<Item> = {}) => database.db.insert(items).values({ id: ITEM_ID, tenantId: TENANT, name: "one", owner: "amy", version: 1, ...row }).run(),
     /** The work and the records that commit with it, as one group; an in-progress reservation is not a saved thing. */
     committed: (audited = true): Record<string, unknown> => ({
