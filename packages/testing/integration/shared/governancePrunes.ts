@@ -5,6 +5,8 @@
 import { expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { Predicate } from "@xonava/core/domain"
+import { createFieldEncryption } from "@xonava/core/encryption"
+import type { FieldEncryption } from "@xonava/core/encryption"
 import { deleteCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import { WEBHOOK_ENDPOINT_ENTITY, type WebhookStore } from "@xonava/core/webhooks"
 import { LegalHoldError, newLegalHold, releaseFields, type FrameworkDataScrubber, type LegalHoldStore } from "@xonava/core/governance"
@@ -37,6 +39,8 @@ export interface GovernancePruneHarness {
   /** Has the webhook tables registered, so a delete goes through the guard of a semantic batch. */
   persistence: SemanticAtomicBatchProvider
   scrubber: FrameworkDataScrubber
+  /** The same scrubber, able to read the inputs the approval service sealed. */
+  sealedScrubber(fieldEncryption: FieldEncryption): FrameworkDataScrubber
 }
 
 interface Db {
@@ -167,4 +171,35 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     expect(JSON.stringify(rows)).not.toContain("marker")
     expect(rows[0]).toMatchObject({ status: "rejected", revision: 2, payload: "{}" })
   })
+
+  it("erasure reads a sealed input, and refuses to pass over an open one it cannot read", async () => {
+    const { db, tables, scrubber, sealedScrubber } = harness()
+    await harness().reset()
+    const key = { id: "v1", material: new Uint8Array(32).fill(1) }
+    const encryption = createFieldEncryption({ keys: { currentKey: async () => key, keyById: async () => key } })
+    const sealed = async (id: string, customerId: string) => ({
+      ...proposal(id, "approved"), expiresAtMs: Date.now() + DAY, resourceType: "order-draft", resourceId: id, proposerId: "u9",
+      payload: await encryption.session().sealDocument({ kind: "approval", tenantId: "t1", id }, JSON.stringify({ customerId, note: "marker" })),
+    })
+    for (const row of [await sealed("of-c1", "c1"), await sealed("of-c2", "c2")]) await (db as Db).insert(tables.approvals!).values(row)
+    const request = { tenantId: "t1", resources: [{ type: "customer", id: "c1" }], terms: ["c1"] }
+    const statuses = async () => Object.fromEntries((await (db as Db).select().from(tables.approvals!) as { id: string; status: string }[]).map((row) => [row.id, row.status]))
+
+    await expect(scrubber.scrub(request)).rejects.toThrow(/fieldEncryption/)
+    expect(await statuses()).toEqual({ "of-c1": "approved", "of-c2": "approved" })
+    expect(await sealedScrubber(encryption).scrub(request)).toEqual({ approvals: 1 })
+    expect(await statuses()).toEqual({ "of-c1": "rejected", "of-c2": "approved" })
+    const rows = await (db as Db).select().from(tables.approvals!) as { id: string; payload: string }[]
+    expect(rows.find((row) => row.id === "of-c1")!.payload).toBe("{}")
+  })
+
+  it("erasure removes the subject from every decision they took, past one page", async () => {
+    const { db, tables, scrubber } = harness()
+    await harness().reset()
+    for (let index = 0; index < 120; index += 1) await (db as Db).insert(tables.approvals!).values({ ...proposal(`other-${index}`, "applied"), proposerId: "u9", resourceId: "o9" })
+    for (let index = 0; index < 120; index += 1) await (db as Db).insert(tables.approvalDecisions!).values({ id: `d${index}`, tenantId: "t1", approvalId: `other-${index}`, approverId: "c1", approver: "{}", decision: "approve", inputDigest: "d1", reason: "marker", decidedAtMs: 1 })
+    await scrubber.scrub({ tenantId: "t1", resources: [], terms: ["c1"] })
+    const rows = await (db as Db).select().from(tables.approvalDecisions!) as { approverId: string; reason: string | null }[]
+    expect(rows.filter((row) => row.approverId === "c1" || row.reason !== null)).toEqual([])
+  }, 60_000)
 }

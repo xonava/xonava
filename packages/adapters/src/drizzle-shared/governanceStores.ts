@@ -1,6 +1,7 @@
 import { governanceRequestFromRow, governanceRequestRow } from "@xonava/core/governance"
-import { and, asc, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
+import { DOCUMENT_ENVELOPE_PREFIX, type FieldEncryption } from "@xonava/core/encryption"
 import { AUDIT_ERASED_TEXT, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
 import type { FrameworkDataScrubber, FrameworkScrubRequest, GovernanceRequest, GovernanceRequestStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
 import { ConfigurationError, PersistenceError } from "@xonava/core/domain"
@@ -95,6 +96,13 @@ export interface GovernanceScrubTables {
   readonly apiKeys?: object
 }
 
+export interface GovernanceScrubberOptions {
+  /** Needed to rewrite sealed audit records. */
+  readonly auditKeyring?: AuditKeyring
+  /** The approval service's `fieldEncryption`, needed when it has one: its stored inputs can be searched only opened. */
+  readonly fieldEncryption?: FieldEncryption
+}
+
 /** Ids per statement, so one statement stays below D1's 100 bound values. */
 const CHUNK = 5
 const PAGE = 100
@@ -108,7 +116,7 @@ const pattern = (term: string): string => `%${JSON.stringify(term).replace(/[!%_
  * Removes a subject's values from the framework's own tables: audit values (through erasure receipts, so the chain still
  * verifies), outbox, idempotency and job payloads, and temporal history. It checks no hold: the caller holds the shield.
  */
-export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTables, dialect: GovernanceDialect, options: { readonly auditKeyring?: AuditKeyring } = {}): FrameworkDataScrubber {
+export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTables, dialect: GovernanceDialect, options: GovernanceScrubberOptions = {}): FrameworkDataScrubber {
   const session = db as Session
   const contains = (column: AnyColumn, terms: readonly string[]): SQL[] => terms.map((term) => sql`${dialect.asText(column)} LIKE ${pattern(term)} ESCAPE '!'`)
   const emptied = (column: AnyColumn): unknown => (column.dataType === "string" ? "{}" : {})
@@ -161,8 +169,8 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
   }
 
   /**
-   * A proposal is the subject's when it targets one of their resources, they proposed it, or its input holds a term (sealed
-   * input cannot be searched). An open one is closed as rejected, so it is never applied; the input, its digest and the
+   * A proposal is the subject's when it targets one of their resources, they proposed it, or its input holds a term (a sealed
+   * input is searched by `scrubSealed`). An open one is closed as rejected, so it is never applied; the input, its digest and the
    * decision reasons are removed. The writes are conditional on the revision, so an apply running at the same time wins or loses whole.
    */
   async function scrubApprovals(tenantId: string, resources: FrameworkScrubRequest["resources"], terms: readonly string[], count: (name: string, changed: number) => void): Promise<void> {
@@ -178,14 +186,7 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
         const rows = await session.select().from(tables.approvals).where(and(eq(t.tenantId!, tenantId), sql`${t.inputDigest!} <> ${AUDIT_ERASED_TEXT}`, or(...match))).limit(PAGE)
         let progressed = 0
         for (const row of rows) {
-          const open = row.status === "pending" || row.status === "approved"
-          const set: Row = {
-            payload: "{}", inputDigest: AUDIT_ERASED_TEXT, revision: Number(row.revision) + 1,
-            ...(open ? { status: "rejected", closedAtMs: Date.now() } : {}),
-            ...(terms.includes(String(row.proposerId)) ? { proposerId: AUDIT_ERASED_TEXT, proposerAuthority: "{}" } : {}),
-          }
-          const changed = dialect.affectedRows(await session.update(tables.approvals).set(set).where(and(eq(t.tenantId!, tenantId), eq(t.id!, row.id), eq(t.revision!, row.revision))))
-          if (changed > 0 && d !== undefined) count("approvalDecisions", dialect.affectedRows(await session.update(tables.approvalDecisions).set({ reason: null, inputDigest: AUDIT_ERASED_TEXT }).where(and(eq(d.tenantId!, tenantId), eq(d.approvalId!, row.id)))))
+          const changed = await eraseProposal(tenantId, row, terms, count)
           progressed += changed
         }
         count("approvals", progressed)
@@ -193,11 +194,55 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       }
     }
     if (d !== undefined && terms.length > 0) {
-      // Decisions the subject took on other proposals: their identity and reason go, the decision stays counted.
-      const own = await session.select().from(tables.approvalDecisions).where(and(eq(d.tenantId!, tenantId), inArray(d.approverId!, [...terms]))).limit(PAGE)
-      for (const row of own) {
-        count("approvalDecisions", dialect.affectedRows(await session.update(tables.approvalDecisions).set({ approverId: `${AUDIT_ERASED_TEXT}:${String(row.id)}`, approver: "{}", reason: null }).where(and(eq(d.tenantId!, tenantId), eq(d.id!, row.id)))))
+      // Decisions the subject took on other proposals: their identity and reason go, the decision stays counted. A rewritten
+      // decision no longer matches, so the page is read again until a short one.
+      for (;;) {
+        const own = await session.select().from(tables.approvalDecisions).where(and(eq(d.tenantId!, tenantId), inArray(d.approverId!, [...terms]))).limit(PAGE)
+        let progressed = 0
+        for (const row of own) {
+          progressed += dialect.affectedRows(await session.update(tables.approvalDecisions).set({ approverId: `${AUDIT_ERASED_TEXT}:${String(row.id)}`, approver: "{}", reason: null }).where(and(eq(d.tenantId!, tenantId), eq(d.id!, row.id))))
+        }
+        count("approvalDecisions", progressed)
+        if (own.length < PAGE || progressed === 0) break
       }
+    }
+  }
+
+  /** Removes one proposal's input and, when the subject proposed it, their identity; 0 when the row moved meanwhile. */
+  async function eraseProposal(tenantId: string, row: Row, terms: readonly string[], count: (name: string, changed: number) => void): Promise<number> {
+    const t = tables.approvals as Table
+    const d = tables.approvalDecisions as Table | undefined
+    const open = row.status === "pending" || row.status === "approved"
+    const set: Row = {
+      payload: "{}", inputDigest: AUDIT_ERASED_TEXT, revision: Number(row.revision) + 1,
+      ...(open ? { status: "rejected", closedAtMs: Date.now() } : {}),
+      ...(terms.includes(String(row.proposerId)) ? { proposerId: AUDIT_ERASED_TEXT, proposerAuthority: "{}" } : {}),
+    }
+    const changed = dialect.affectedRows(await session.update(tables.approvals).set(set).where(and(eq(t.tenantId!, tenantId), eq(t.id!, row.id), eq(t.revision!, row.revision))))
+    if (changed > 0 && d !== undefined) count("approvalDecisions", dialect.affectedRows(await session.update(tables.approvalDecisions).set({ reason: null, inputDigest: AUDIT_ERASED_TEXT }).where(and(eq(d.tenantId!, tenantId), eq(d.approvalId!, row.id)))))
+    return changed
+  }
+
+  /**
+   * Sealed inputs, opened to be searched. Without the key they were sealed with, an open proposal could still be applied and
+   * bring the subject's data back, so the scrub is refused while one exists.
+   */
+  async function scrubSealed(tenantId: string, terms: readonly string[], count: (name: string, changed: number) => void): Promise<void> {
+    const t = tables.approvals as Table
+    const encryption = options.fieldEncryption?.session()
+    let after: string | undefined
+    for (;;) {
+      const rows = await session.select().from(tables.approvals).where(and(eq(t.tenantId!, tenantId), sql`${t.inputDigest!} <> ${AUDIT_ERASED_TEXT}`, sql`${t.payload!} LIKE ${`${DOCUMENT_ENVELOPE_PREFIX}%`}`, ...(after === undefined ? [] : [gt(t.id!, after)]))).orderBy(asc(t.id!)).limit(PAGE)
+      for (const row of rows) {
+        if (encryption === undefined) {
+          if ((row.status === "pending" || row.status === "approved") && Number(row.expiresAtMs) > Date.now()) throw new ConfigurationError("Erasure found a sealed input of an open proposal and cannot search it. Fix: pass the approval service's fieldEncryption to the framework scrubber.")
+          continue
+        }
+        const input = await encryption.openDocument({ kind: "approval", tenantId, id: String(row.id) }, String(row.payload))
+        if (terms.some((term) => input.includes(JSON.stringify(term)))) count("approvals", await eraseProposal(tenantId, row, terms, count))
+      }
+      if (rows.length < PAGE) return
+      after = String(rows[rows.length - 1]!.id)
     }
   }
 
@@ -244,6 +289,8 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       const resources = chunks(request.resources, CHUNK)
       const terms = chunks(request.terms, CHUNK)
       for (let index = 0; index < size; index += 1) await scrubChunk(request, resources[index] ?? [], terms[index] ?? [], counts)
+      // Once for all terms: every sealed input has to be opened.
+      if (tables.approvals !== undefined && request.terms.length > 0) await scrubSealed(request.tenantId, request.terms, (name, changed) => { if (changed > 0) counts[name] = (counts[name] ?? 0) + changed })
       return counts
     },
   })

@@ -623,8 +623,16 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   destroyed), logs and traces, external systems, delivered webhooks and messages, export files already downloaded, or tables
   you manage that declare no `governance`.
 - Framework payloads are found by the resource they name or by holding a row id or the subject id as a JSON string. A payload
-  that holds only a name or an email, or sealed (encrypted) input, is not found. Workflow variables, inbox and delivery
+  that holds only a name or an email, or sealed (encrypted) data, is not found; sealed approval inputs are the exception,
+  opened with the `fieldEncryption` you pass to the scrubber (without it, only an open one makes the erasure fail, and closed
+  ones are kept). Workflow variables, inbox and delivery
   records, tag generations, files in the object store and caches beyond your `invalidate` hook are not scrubbed.
+- Erasure is a sweep, not a ban. It does not stop later or concurrent writes: an import that is running or started
+  afterwards, an API call or a new proposal can create rows of the subject again, including rows the running erasure has
+  already passed. Stop the sources of the subject's data first, and run a new request if rows came back.
+- Bulk jobs are not erased by subject. An export's job keeps its query string, which may filter by the subject, and its
+  checkpoint keeps the list cursor, which holds the sort values and id of a row; `job_progress` is not scrubbed. They go with
+  the job and progress prunes. An import's error report holds row numbers, codes and column names only.
 - A webhook delivery being sent while it is erased still arrives. Endpoint URLs and descriptions, and service account
   names and attributes, are not scrubbed. On D1 a hold placed during an endpoint deletion can leave the deliveries in place
   after the endpoint is gone.
