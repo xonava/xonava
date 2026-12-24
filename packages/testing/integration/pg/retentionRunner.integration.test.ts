@@ -1,4 +1,5 @@
 import pg from "pg"
+import { governanceTablesSql } from "../shared/governanceTables.js"
 import { afterAll, beforeAll, describe } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
@@ -39,7 +40,7 @@ CREATE TABLE ${SCHEMA}.audit(id text PRIMARY KEY, created_at timestamptz NOT NUL
 describe("PostgreSQL retention runner", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
   const session = createPgSession(drizzle(pool) as never)
-  beforeAll(async () => { await pool.query(DDL) })
+  beforeAll(async () => { await pool.query(DDL); await pool.query((await governanceTablesSql("postgres")).replaceAll("framework_test.", `${SCHEMA}.`)) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineRetentionRunnerScenarios({
     label: "postgres",

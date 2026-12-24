@@ -22,3 +22,5 @@ export { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts,
 export type { WebhookHttpHandlers, WebhookHttpHandlersOptions } from "./webhooks"
 export { createApprovalHandlers } from "./approvalHandlers"
 export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"
+export { createGovernanceHandlers } from "./governance"
+export type { GovernanceHandlerOptions, GovernanceHandlers } from "./governance"

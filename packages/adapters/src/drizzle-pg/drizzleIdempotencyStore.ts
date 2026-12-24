@@ -1,3 +1,5 @@
+import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
+import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { validateIdempotencyPrune, type ClaimedPendingInvalidation, type IdempotencyAcquireResult, type IdempotencyCompletion, type IdempotencyCommitItem, type IdempotencyFinalizationPort, type IdempotencyPruneRequest, type IdempotencyPruneResult, type IdempotencyRequest, type IdempotencyRetentionPort, type TransactionalIdempotencyPort } from "@xonava/core/events"
@@ -50,7 +52,8 @@ export class DrizzlePgIdempotencyStore<TResult>
     // ARRAY(...) runs the locking subquery once (an InitPlan). A plain IN (...) subquery may be re-run per row, and each
     // run skips rows this statement already deleted, so its LIMIT would not bound the delete. ctid is stable while the
     // row stays locked by this statement.
-    const result = await this.db.delete(this.table).where(sql`ctid = ANY(ARRAY(SELECT ctid FROM ${this.table} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
+    const unheld = sql.raw(notHeld(pgHoldTables(getTableConfig(this.table as never).schema), { scope: "scope" }))
+    const result = await this.db.delete(this.table).where(sql`ctid = ANY(ARRAY(SELECT ctid FROM ${this.table} WHERE ${expired} AND ${unheld} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired} AND ${unheld}`)
     return { deleted: getAffectedRows(result) }
   }
 

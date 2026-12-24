@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm"
+import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import type { WebhookStore } from "@xonava/core/webhooks"
 import { createSqlWebhookStore, type WebhookTables } from "../drizzle-shared/webhookStore"
 import { getAffectedRows } from "./d1Utils"
@@ -16,6 +17,7 @@ export function createDrizzleD1WebhookStore(database: object, tables: WebhookTab
   return createSqlWebhookStore({
     db,
     tables,
+    holds: D1_HOLD_TABLES,
     insertIgnore: (table, values) => db.insert(table).values(values).onConflictDoNothing(),
     affected: getAffectedRows,
     async increment(table, where: SQL) {

@@ -3,6 +3,7 @@ import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import type { WorkflowFence, WorkflowInstance } from "@xonava/core/workflow"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 
+import { withoutHoldGuard } from "../../__tests__/support/holdGuard"
 interface Prepared { readonly sql: string; binds: unknown[] }
 interface Script {
   first?: (sql: string, binds: readonly unknown[]) => unknown
@@ -16,7 +17,7 @@ function stub(script: Script = {}) {
   const db = {
     prepare(sql: string) {
       const statement: Prepared & Record<string, unknown> = {
-        sql, binds: [],
+        sql: withoutHoldGuard(sql), binds: [],
         bind(...values: unknown[]) { statement.binds = values; return statement },
         first: async () => (script.first ? script.first(sql, statement.binds) : null),
         all: async () => (script.all ? script.all(sql, statement.binds) : { success: true, results: [] }),

@@ -33,3 +33,6 @@ export { registerMachineIdentityEntities, type MachineIdentityTables } from "../
 export * from "./drizzleWebhookStore"
 export { registerWebhookEntities } from "../drizzle-shared/webhookStore"
 export * from "./approvalEntities"
+export * from "./drizzleLegalHoldStore"
+export { createDrizzleD1GovernanceRequestStore, createDrizzleD1SubjectKeyStore, createDrizzleD1GovernanceScrubber, registerD1GovernanceEntities } from "./drizzleGovernanceStores"
+export type { GovernanceScrubTables } from "../drizzle-shared/governanceStores"

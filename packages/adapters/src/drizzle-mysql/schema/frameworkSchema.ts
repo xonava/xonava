@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -39,6 +39,10 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   approvals: "approval_proposals",
   approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+  governanceHolds: "governance_holds",
+  governanceGate: "governance_gate",
+  governanceRequests: "governance_requests",
+  governanceSubjectKeys: "governance_subject_keys",
 })
 
 export type MySqlFrameworkTableKey = keyof typeof MYSQL_FRAMEWORK_TABLES
@@ -120,6 +124,25 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     check(`${names.sequences}_chk_1`, sql.raw("value > 0")),
     index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
+
+  const governanceHolds = table(names.governanceHolds, {
+    id: id("id", 64).notNull(),
+    tenantId: id("tenant_id", 255).notNull(),
+    scopeId: id("scope_id", 1024).notNull(),
+    kind: id("kind", 16).notNull(),
+    targetType: id("target_type", 255),
+    targetId: id("target_id", 255),
+    reason: text("reason").notNull(),
+    placedBy: id("placed_by", 255).notNull(),
+    placedAt: ms("placed_at").notNull(),
+    releasedAt: ms("released_at"),
+    releasedBy: id("released_by", 255),
+    releaseReason: text("release_reason"),
+  }, (t) => [
+    primaryKey({ columns: [t.id] }),
+    index(`${names.governanceHolds}_active_idx`).on(t.releasedAt, t.tenantId, t.id),
+  ])
+  const governanceGate = table(names.governanceGate, { id: int("id").notNull() }, (t) => [primaryKey({ columns: [t.id] })])
 
   const audit = table(names.audit, {
     id: id("id", 100).primaryKey(),
@@ -513,7 +536,30 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion }
+  const governanceRequests = table(names.governanceRequests, {
+    id: id("id", 64).notNull(),
+    tenantId: id("tenant_id", 255).notNull(),
+    kind: id("kind", 16).notNull(),
+    subjectType: id("subject_type", 255).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    state: id("state", 16).notNull(),
+    revision: int("revision").notNull(),
+    reason: text("reason").notNull(),
+    requestedBy: id("requested_by", 255).notNull(),
+    progress: mediumtext("progress").notNull(),
+    createdAt: ms("created_at").notNull(),
+    updatedAt: ms("updated_at").notNull(),
+    expiresAt: ms("expires_at"),
+  }, (t) => [primaryKey({ columns: [t.id] }), index("governance_requests_subject_idx").on(t.tenantId, t.subjectType, t.subjectId)])
+  const governanceSubjectKeys = table(names.governanceSubjectKeys, {
+    tenantId: id("tenant_id", 255).notNull(),
+    subjectType: id("subject_type", 191).notNull(),
+    subjectId: id("subject_id", 255).notNull(),
+    wrappedBy: id("wrapped_by", 255),
+    wrapped: text("wrapped"),
+  }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
+
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -545,3 +591,7 @@ export const xonavaWebhookDeliveries: MySqlFrameworkSchema["webhookDeliveries"] 
 export const xonavaApprovals: MySqlFrameworkSchema["approvals"] = defaults.approvals
 export const xonavaApprovalDecisions: MySqlFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion
+export const xonavaGovernanceHolds: MySqlFrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceGate: MySqlFrameworkSchema["governanceGate"] = defaults.governanceGate
+export const xonavaGovernanceRequests: MySqlFrameworkSchema["governanceRequests"] = defaults.governanceRequests
+export const xonavaGovernanceSubjectKeys: MySqlFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

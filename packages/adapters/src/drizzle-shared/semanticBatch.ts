@@ -1,3 +1,5 @@
+import { LEGAL_HOLD_ENTITY } from "@xonava/core/governance"
+import { governedDelete, type SemanticHolds } from "./holdGuard"
 import { encryptedFieldsOf, FIELD_ENVELOPE_PREFIX } from "@xonava/core/encryption"
 import type { ResolvedMemberships } from "./membership"
 import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
@@ -45,7 +47,11 @@ export type PlannedSemanticWrite<TTable> =
 /** The dialect-specific half of a semantic batch. Every method runs inside the batch's one atomic unit. */
 export interface SemanticBatchDialect<TTable> {
   readonly predicates: PredicateDialect
+  /** How this database reads holds: a delete of a governed entity carries the condition. */
+  readonly holds?: SemanticHolds
   resolve(entity: AtomicBatchEntityRef): SemanticEntityMapping<TTable> | undefined
+  /** Takes the lock that makes a hold placement wait for the deletes already running. Absent where writes are serialized anyway. */
+  lockHoldPlacement?(table: TTable): Promise<void>
   /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws; a check writes nothing). */
   write(plan: PlannedSemanticWrite<TTable>): Promise<number>
   audit(record: Extract<AtomicBatchCommand, { kind: "audit" }>["record"]): Promise<void>
@@ -92,7 +98,7 @@ function columnOf(mapping: SemanticEntityMapping<unknown>, field: string): AnyCo
  * same predicate compiler the repositories use. An update, delete or check is `WHERE pk = ? [AND version = ?] AND <condition>`;
  * a versioned entity's update also increments its version.
  */
-export function planSemanticWrite<TTable>(command: AtomicBatchRowCommand, mapping: SemanticEntityMapping<TTable>, predicates: PredicateDialect): PlannedSemanticWrite<TTable> {
+export function planSemanticWrite<TTable>(command: AtomicBatchRowCommand, mapping: SemanticEntityMapping<TTable>, predicates: PredicateDialect, holds?: SemanticHolds): PlannedSemanticWrite<TTable> {
   const { entity } = command
   // The reference may list fields that are not columns (derived output fields); only a field a command writes must be mapped.
   if ("values" in command) {
@@ -135,7 +141,11 @@ export function planSemanticWrite<TTable>(command: AtomicBatchRowCommand, mappin
   }
   if (command.condition !== undefined) conditions.push(new DrizzlePredicateCompiler(mapping.columnMap, { dialect: predicates, memberships: mapping.memberships?.() }).compileWhere(command.condition))
   const where = and(...conditions)!
-  if (command.kind === "delete") return { kind: "delete", table: mapping.table, where }
+  if (command.kind === "delete") {
+    const guard = holds === undefined ? undefined : governedDelete({ tables: holds.tables(mapping.table), entity: mapping.entity as never, columns: mapping.columnMap as never, asText: holds.asText })
+    // A held row matches nothing, so the batch rolls back as for any missed delete.
+    return { kind: "delete", table: mapping.table, where: guard === undefined ? where : and(where, guard.allowed)! }
+  }
   if (command.kind === "check") return { kind: "check", table: mapping.table, key: columnOf(mapping, entity.primaryKey), where }
   const values: Record<string, unknown> = { ...command.values }
   if (versionField !== undefined) values[versionField] = sql`${columnOf(mapping, versionField)} + 1`
@@ -155,13 +165,16 @@ function missedWrite(command: AtomicBatchRowCommand, dialect: string): ConflictE
 export async function applySemanticCommands<TTable>(items: readonly AtomicBatchCommand[], dialect: SemanticBatchDialect<TTable>, dialectName: string): Promise<AtomicBatchCommandResult[]> {
   const commands = items.map((item) => normalizeAtomicBatchCommand(item))
   const results: AtomicBatchCommandResult[] = []
+  // Before anything else in the transaction, so the lock is held by the time the hold row is written.
+  const placement = commands.find((command) => command.kind === "insert" && command.entity.name === LEGAL_HOLD_ENTITY.name)
+  if (placement?.kind === "insert") await dialect.lockHoldPlacement?.(mappingFor(dialect, placement.entity).table)
   for (const command of commands) {
     switch (command.kind) {
       case "insert":
       case "update":
       case "delete":
       case "check": {
-        const plan = planSemanticWrite(command, mappingFor(dialect, command.entity), dialect.predicates)
+        const plan = planSemanticWrite(command, mappingFor(dialect, command.entity), dialect.predicates, dialect.holds)
         const affectedRows = await dialect.write(plan)
         if (command.kind !== "insert" && affectedRows !== 1) throw missedWrite(command, dialectName)
         results.push({ kind: command.kind, result: { affectedRows: command.kind === "check" ? 0 : affectedRows } })

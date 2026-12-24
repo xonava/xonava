@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { eq, and, sql, type AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { validateIdempotencyPrune, type AtomicBatchIdempotencyPort, type ClaimedPendingInvalidation, type IdempotencyAcquireResult, type IdempotencyCompletion, type IdempotencyCommitItem, type IdempotencyFinalizationPort, type IdempotencyPruneRequest, type IdempotencyPruneResult, type IdempotencyRequest, type IdempotencyRetentionPort } from "@xonava/core/events"
@@ -55,7 +56,7 @@ export class DrizzleD1IdempotencyStore<TResult>
   async prune(request: IdempotencyPruneRequest): Promise<IdempotencyPruneResult> {
     const { completedTtlMs, abandonedTtlMs, limit } = validateIdempotencyPrune(request)
     const columns = this.table as IdempotencyColumns
-    const expired = sql`((${columns.status} = 'completed' AND ${columns.completedAt} < ${d1EpochMillisecondsAfter(-completedTtlMs)}) OR (${columns.status} = 'in-progress' AND ${columns.createdAt} < ${d1EpochMillisecondsAfter(-abandonedTtlMs)}))`
+    const expired = sql`((${columns.status} = 'completed' AND ${columns.completedAt} < ${d1EpochMillisecondsAfter(-completedTtlMs)}) OR (${columns.status} = 'in-progress' AND ${columns.createdAt} < ${d1EpochMillisecondsAfter(-abandonedTtlMs)})) AND ${sql.raw(notHeld(D1_HOLD_TABLES, { scope: "scope" }))}`
     const result = await this.db.delete(this.table).where(sql`(${columns.scope}, ${columns.key}) IN (SELECT ${columns.scope}, ${columns.key} FROM ${this.table} WHERE ${expired} LIMIT ${limit}) AND ${expired}`)
     return { deleted: getAffectedRows(result) }
   }

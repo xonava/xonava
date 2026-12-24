@@ -1,3 +1,5 @@
+import { getTableConfig } from "drizzle-orm/pg-core"
+import { auditNotHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -44,7 +46,7 @@ export class DrizzlePgAuditRetention implements AuditRetentionPort {
   }
 
   private async deleteExpired(extra: SQL | undefined, olderThanMs: number, limit: number): Promise<number> {
-    const expired = sql`${this.createdAt} < now() - (${olderThanMs} * interval '1 millisecond')`
+    const expired = sql`${this.createdAt} < now() - (${olderThanMs} * interval '1 millisecond') AND ${auditNotHeld(this.table, pgHoldTables(getTableConfig(this.table).schema))}`
     const result = await this.db.delete(this.table).where(sql`${this.id} = ANY(ARRAY(SELECT ${this.id} FROM ${this.table} WHERE ${expired}${extra === undefined ? sql`` : sql` AND ${extra}`} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
     return getAffectedRows(result)
   }

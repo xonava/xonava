@@ -1,3 +1,4 @@
+import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
@@ -67,7 +68,7 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     assertDeliveryPruneSpec(spec)
     const now = (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
     const cutoff = deliveryPruneCutoff(new Date(now), spec.ttlMs)
-    const expired = `json_extract(record, '$.state') = ? AND json_extract(record, '$.${spec.timeField}') < ?`
+    const expired = `json_extract(record, '$.state') = ? AND json_extract(record, '$.${spec.timeField}') < ? AND ${notHeld(D1_HOLD_TABLES, "any")}`
     const result = await this.config.database.prepare(`DELETE FROM ${this.table} WHERE record_key IN (SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT ?) AND ${expired}`)
       .bind(spec.state, cutoff, spec.limit, spec.state, cutoff).run()
     return result.meta?.changes ?? 0

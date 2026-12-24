@@ -19,6 +19,8 @@ export interface OutboxTableRetentionOptions {
 export interface OutboxTableRetentionDialect {
   readonly label: string
   olderThan(column: AnyColumn, olderThanMs: number): SQL
+  /** Keeps rows a legal hold covers (by `tenantId`, or every row for a table without one). */
+  unheld(table: unknown): SQL
   affectedRows(result: unknown): number
   /**
    * For a timestamp column more precise than a JavaScript Date: how to read it back losslessly (as text) and how to turn that text
@@ -73,7 +75,7 @@ export class OutboxTableRetention implements OutboxTableRetentionPort {
 
   async prune(request: OutboxTablePruneRequest): Promise<OutboxTablePruneResult> {
     const { olderThanMs, limit } = validateOutboxTablePrune(request)
-    const aged = this.dialect.olderThan(this.createdAt, olderThanMs)
+    const aged = and(this.dialect.olderThan(this.createdAt, olderThanMs), this.dialect.unheld(this.table))!
     const after = this.resumeAfter
     const resumeAt = after === undefined ? undefined : this.dialect.exactTime ? this.dialect.exactTime.param(this.createdAt, String(after.createdAt)) : after.createdAt as never
     const unseen = after === undefined ? aged : and(aged, or(gt(this.createdAt, resumeAt), and(eq(this.createdAt, resumeAt), gt(this.id, after.id as never))))

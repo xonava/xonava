@@ -1,3 +1,4 @@
+import { notHeld, pgHoldTables, type HeldBy } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import type { Pool } from "pg"
@@ -30,6 +31,7 @@ function columnName(columns: DrizzleColumnMap, key: string): string | undefined 
 export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRetentionPort {
   private readonly schema: string
   private readonly jobsTable: string
+  private readonly tenantColumn: string | undefined
   private readonly fence: Record<keyof JobProgressFenceColumns, string>
   private readonly status: string
   /**
@@ -49,11 +51,18 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
       attempt: columnName(options.jobColumns, "attempts"), leaseExpiresAt: columnName(options.jobColumns, "leaseExpiresAt"),
     } as Partial<JobProgressFenceColumns> : {}
     const merged = { ...DEFAULT_FENCE_COLUMNS, ...(options.jobColumns ? fromJobStore : {}), ...(options.fenceColumns ?? {}) }
+    const tenant = options.jobColumns ? (options.jobColumns as Record<string, { name?: string } | undefined>).tenantId?.name : options.fenceColumns === undefined && options.jobsTable === undefined ? "tenant_id" : undefined
+    this.tenantColumn = tenant === undefined ? undefined : quotedColumn(tenant, "tenantId" as never)
     this.fence = {
       id: quotedColumn(merged.id, "id"), workerId: quotedColumn(merged.workerId, "workerId"), claimToken: quotedColumn(merged.claimToken, "claimToken"),
       attempt: quotedColumn(merged.attempt, "attempt"), leaseExpiresAt: quotedColumn(merged.leaseExpiresAt, "leaseExpiresAt"),
     }
     this.status = quotedColumn(options.statusColumn ?? (options.jobColumns ? columnName(options.jobColumns, "status") : undefined) ?? "status", "status")
+  }
+
+  /** A progress row belongs to its job's tenant; without a tenant column, or without the job, any hold keeps it. */
+  private heldBy(alias: string): HeldBy {
+    return this.tenantColumn === undefined ? "any" : { tenant: `(SELECT hj.${this.tenantColumn} FROM ${this.schema}.${this.jobsTable} hj WHERE hj.${this.fence.id} = ${alias}.job_id)` }
   }
 
   /** The progress rows a prune selects: those whose job is gone or no longer pending, retrying or running. The prune and its dry-run count both use it. */
@@ -64,7 +73,7 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
   /** Dry run: how many progress rows `prune` would select now, at most `cap`; reads only, takes no lock. */
   async countPrunable(request: JobProgressPruneRequest & PruneCountRequest): Promise<PruneCount> {
     validateJobProgressPrune(request)
-    const result = await this.pool.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.job_progress q WHERE ${this.idleProgress("q")} LIMIT $1) AS selected`, [request.cap])
+    const result = await this.pool.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.job_progress q WHERE ${this.idleProgress("q")} AND ${notHeld(pgHoldTables(this.schema), this.heldBy("q"))} LIMIT $1) AS selected`, [request.cap])
     return pruneCountOf(Number(result.rows[0]?.n), request.cap)
   }
 
@@ -74,7 +83,7 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
    */
   async prune(request?: JobProgressPruneRequest): Promise<JobPruneResult> {
     const { limit } = validateJobProgressPrune(request)
-    const idle = (alias: string) => this.idleProgress(alias)
+    const idle = (alias: string) => `${this.idleProgress(alias)} AND ${notHeld(pgHoldTables(this.schema), this.heldBy(alias))}`
     const result = await this.pool.query(`DELETE FROM ${this.schema}.job_progress p WHERE p.job_id = ANY(ARRAY(SELECT q.job_id FROM ${this.schema}.job_progress q WHERE ${idle("q")} LIMIT $1 FOR UPDATE SKIP LOCKED)) AND ${idle("p")}`, [limit])
     return { deleted: result.rowCount ?? 0 }
   }

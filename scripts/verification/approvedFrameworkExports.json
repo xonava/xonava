@@ -16,6 +16,7 @@
       "./entity",
       "./events",
       "./execution",
+      "./governance",
       "./operation",
       "./health", "./machine-identity",
       "./webhooks",

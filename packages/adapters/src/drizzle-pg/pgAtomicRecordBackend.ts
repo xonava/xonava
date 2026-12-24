@@ -1,3 +1,4 @@
+import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import type { Pool, PoolClient } from "pg"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
@@ -71,7 +72,7 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
   private async pruneSelection(client: PoolClient, spec: DeliveryPruneSpec): Promise<{ cutoff: string; expired: string }> {
     const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now
     // The field is one of two validated literals, inlined so the predicate has the shape of the expression index (0013).
-    return { cutoff: deliveryPruneCutoff(now, spec.ttlMs), expired: `record->>'state' = $1::text AND record->>'${spec.timeField}' < $2::text` }
+    return { cutoff: deliveryPruneCutoff(now, spec.ttlMs), expired: `record->>'state' = $1::text AND record->>'${spec.timeField}' < $2::text AND ${notHeld(pgHoldTables(this.table.includes(".") ? this.table.slice(0, this.table.lastIndexOf(".")) : undefined), "any")}` }
   }
 
   /** Dry run: how many records `prune` would select now, at most `cap`; reads only, takes no lock. */

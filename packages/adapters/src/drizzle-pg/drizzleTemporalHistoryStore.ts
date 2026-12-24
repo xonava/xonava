@@ -1,3 +1,4 @@
+import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
@@ -31,7 +32,7 @@ export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unk
   private pruneSelection() {
     const snapshots = `${this.schema}.temporal_snapshots`, revisions = `${this.schema}.temporal_revisions`
     const floors = `SELECT scope_id, entity_type, entity_id, MAX(revision) AS revision FROM ${snapshots} WHERE occurred_at < clock_timestamp() - ($1 * interval '1 millisecond') GROUP BY scope_id, entity_type, entity_id`
-    const doomed = (table: string, comparison: "<=" | "<") => `SELECT t.scope_id, t.entity_type, t.entity_id, t.revision FROM (${floors}) f JOIN ${table} t ON t.scope_id = f.scope_id AND t.entity_type = f.entity_type AND t.entity_id = f.entity_id AND t.revision ${comparison} f.revision LIMIT $2`
+    const doomed = (table: string, comparison: "<=" | "<") => `SELECT t.scope_id, t.entity_type, t.entity_id, t.revision FROM (${floors}) f JOIN ${table} t ON t.scope_id = f.scope_id AND t.entity_type = f.entity_type AND t.entity_id = f.entity_id AND t.revision ${comparison} f.revision WHERE ${notHeld(pgHoldTables(this.schema), { scope: "t.scope_id" })} LIMIT $2`
     return { snapshots, revisions, doomed }
   }
   /** Dry run: how many history rows (revisions, then older snapshots) `prune` would select now, at most `cap`; reads only. */

@@ -1,4 +1,5 @@
 import mysql from "mysql2/promise"
+import { governanceTablesStatements } from "../shared/governanceTables.js"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { drizzle } from "drizzle-orm/mysql2"
 import { afterAll, beforeAll, describe } from "vitest"
@@ -66,6 +67,7 @@ describe("MySQL idempotency store differential", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
     await pool.query(DDL)
+    for (const statement of await governanceTablesStatements("mysql")) await pool.query(statement)
   })
   afterAll(async () => {
     printCoverage("mysql")

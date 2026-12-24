@@ -33,4 +33,4 @@ export type {
   OpenApiServer,
 } from "./types"
 export { createApprovalRouteContracts } from "./approvalRoutes"
-export { createMachineIdentityRouteContracts } from "./machineIdentityRoutes"
+export { createMachineIdentityRouteContracts, createGovernanceRouteContracts } from "./machineIdentityRoutes", "./governanceRoutes"
