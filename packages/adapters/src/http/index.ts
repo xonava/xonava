@@ -18,5 +18,7 @@ export { createOverloadProtection, DEFAULT_HEALTH_PATHS } from "./overloadProtec
 export type { OverloadProtection, OverloadProtectionOptions, OverloadStats, OverloadRefusalReason } from "./overloadProtection"
 export { API_KEY_SECURITY_SCHEME, createApiKeySessionResolver, createMachineIdentityHandlers } from "./machineIdentity"
 export type { MachineIdentityHandlerOptions, MachineIdentityHandlers, SessionResolver } from "./machineIdentity"
+export { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts, DEFAULT_WEBHOOK_BASE_PATH } from "./webhooks"
+export type { WebhookHttpHandlers, WebhookHttpHandlersOptions } from "./webhooks"
 export { createApprovalHandlers } from "./approvalHandlers"
 export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"

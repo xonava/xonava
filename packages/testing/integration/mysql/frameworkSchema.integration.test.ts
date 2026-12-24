@@ -109,7 +109,7 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     const catalog = await catalogShapes(pool, DATABASE)
     const drizzle = drizzleShapes(Object.values(createMySqlFrameworkSchema({ database: DATABASE })), DATABASE, collation)
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(23)
+    expect(Object.keys(drizzle)).toHaveLength(25)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertMySqlFrameworkSchemaColumns(pool, { database: DATABASE })).resolves.toBeUndefined()
   })

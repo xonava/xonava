@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, pgSchema, text } from "drizzle-orm/pg-core"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import {
+import { createDrizzlePgWebhookStore,
   DrizzleEntityRegistry, registerPgApprovalEntities, PgAtomicRecordBackend, DrizzlePgWorkflowStore, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgAuditRetention, createDrizzlePgInboxStore,
   createDrizzlePgOutboxStore, createDrizzlePgOutboxTableRetention, createDrizzleScheduleStore, createPgFullTextSearchPort, createPgSession, pgCursorSortIndexSql, pgFullTextIndexSql, pgPrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-pg"
@@ -88,7 +88,7 @@ beforeAll(async () => {
   // The indexes a deployment adds for its list routes, and the ones the framework generates from the entity.
   await planner.query(`CREATE INDEX scale_items_grp_seq_idx ON ${SCHEMA}.scale_items (grp, seq, id); CREATE INDEX scale_items_seq_idx ON ${SCHEMA}.scale_items (seq, id); CREATE UNIQUE INDEX scale_items_name_uq ON ${SCHEMA}.scale_items (name)`)
   for (const statement of [...pgCursorSortIndexSql(itemsEntity as never, { schema: SCHEMA }), ...pgPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"], schema: SCHEMA } as never), ...pgFullTextIndexSql(docsEntity, { fields: ["title", "body"], schema: SCHEMA } as never)]) await planner.query(statement)
-  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, sealed: `${SCHEMA}.scale_sealed`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records`, approvals: `${SCHEMA}.approval_proposals` }, sizes)
+  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, sealed: `${SCHEMA}.scale_sealed`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records`, webhookDeliveries: `${SCHEMA}.webhook_deliveries`, approvals: `${SCHEMA}.approval_proposals` }, sizes)
   await planner.query(`CREATE TABLE ${SCHEMA}.scale_links (id text NOT NULL, row_id text NOT NULL, member_id text NOT NULL, PRIMARY KEY (row_id, member_id)); CREATE INDEX scale_links_member_idx ON ${SCHEMA}.scale_links (member_id, row_id)`)
   for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", `${SCHEMA}.scale_links`).replace("{items}", `${SCHEMA}.scale_items`))
   await planner.query(`ANALYZE ${SCHEMA}.scale_links`)
@@ -115,6 +115,7 @@ const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildSce
   outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),
   seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
   seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
+  webhooks: createDrizzlePgWebhookStore(drizzle(pool) as never, schema),
   fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })]
 defineScaleSuite({ label: "pg", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

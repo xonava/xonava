@@ -391,6 +391,16 @@ None at present.
 - **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
 - **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
+## Webhooks
+
+- **Workers cannot resolve or pin a destination.** The `fetch` transport refuses IP literals and local names, but a public
+  name that resolves to an internal address is not detected. The Node transport has no such gap.
+- **At least once.** A crash between sending and recording repeats the request with the same `webhook-id`.
+- A replay or test send whose enqueue is lost after the commit stays `pending` until [replayed](spec/webhooks.md#management).
+- On D1, `endpoints.delete` removes the delivery rows after its batch.
+- Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
+- No event ordering: retries let a later event arrive first.
+
 ## Jobs and schedules
 
 - Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).

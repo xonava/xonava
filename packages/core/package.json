@@ -129,6 +129,10 @@
       "types": "./dist/object-store/index.d.ts",
       "default": "./dist/object-store/index.js"
     },
+    "./webhooks": {
+      "types": "./dist/webhooks/index.d.ts",
+      "default": "./dist/webhooks/index.js"
+    },
     "./health": {
       "types": "./dist/health/index.d.ts",
       "default": "./dist/health/index.js"

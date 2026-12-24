@@ -25,4 +25,5 @@ export { mysqlCursorSortIndexSql, type CursorSortIndexEntity, type CursorSortInd
 export * from "./fullTextSearch"
 export * from "./drizzleAuditChain"
 export { registerMachineIdentityEntities, type MachineIdentityTables } from "../drizzle-shared/machineIdentity"
+export * from "./drizzleWebhookStore"
 export * from "./approvalEntities"
