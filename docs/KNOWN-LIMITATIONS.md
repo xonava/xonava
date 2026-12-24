@@ -593,8 +593,11 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   `BULK_ROW_STATE_UNKNOWN` instead of guessing.
 - An import of a CSV file cannot set a field to null or to an empty string.
 - An export is not a snapshot across pages.
-- Expired export files are deleted when someone next asks to download one; nothing sweeps the bucket. Uploaded source files
-  are not deleted. Use a bucket lifecycle rule.
+- A finished export is a snapshot. A download checks that the caller may still export and list, not each row or field again, so
+  rights narrowed after the export do not change the file. Shorten `lifetimeMs` or cancel the job.
+- Legal holds and erasure do not reach bulk files. The `bulk.cleanup.<module>` job bounds how long they live, and only while it
+  is registered and dispatched. A cleanup job that exhausts its attempts leaves its files; watch dead-lettered jobs, or set a
+  bucket lifecycle rule as a backstop.
 - Parsing runs in the job process, not in the worker-thread pool.
 
 ## Secrets providers (0.10)

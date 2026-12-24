@@ -42,7 +42,14 @@ generated handlers, HTTP). Guide: [bulk import and export](../guides/bulk-import
    stored query.
 2. The result is parts plus `manifest.json` with each part's row count, byte count and SHA-256.
 3. Pages are separate reads: the export is not a snapshot.
-4. Files are served only until `expiresAt`.
+4. Files are served only until `expiresAt`. A download rechecks the export right and the list, not the rows of the file.
+
+## File removal
+
+1. Every upload and export MUST have a `bulk.cleanup.<module>` job stored before its files; if that fails, the request fails.
+2. The cleanup MUST NOT delete while a job using the files is queued or running, or before an export's `expiresAt`; it enqueues
+   itself again. Deleting a missing object is success.
+3. A successful import MUST delete the uploaded data, keeping its description until the cleanup.
 
 ## Access
 

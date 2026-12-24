@@ -62,8 +62,8 @@ The requester needs the module actions `import` or `export` (ABAC allow and modu
 4. `GET .../imports?jobId=` shows progress; `GET .../imports/report?jobId=` is the NDJSON list of refused rows (row, column,
    code); `POST .../imports/cancel` `{ "jobId" }` stops it at the next row or batch. Rows already written stay.
 
-A CSV file needs a header row. An empty cell means "no value": the field is left out, so an import cannot set a field to null or
-to an empty string (use NDJSON). Numbers, booleans (`true`, `false`) and JSON columns are converted from their text.
+A CSV file needs a header row. An empty cell means "not given": the field is left out of the row, so CSV cannot clear a field or
+set an empty string. An NDJSON `null` does clear a field that your validation accepts as null. Numbers, booleans (`true`, `false`) and JSON columns are converted from their text.
 
 A file that is not valid UTF-8 or CSV, has an unknown, repeated or missing column, or is over a limit is refused before the
 first row is written. `onError: "stop"` ends the job at the first refused row; rows written before it stay.
@@ -77,8 +77,23 @@ parts of a CSV export joined in order are one file. Rows, masked values and hidd
 **An export is not a snapshot.** Each page is a separate read, so a row changed while the job runs may appear in its old or new
 state, and rows added or removed may or may not appear.
 
-Files are downloadable for `lifetimeMs` (24 hours by default) and are deleted on the first download attempt after that. Set a
-lifecycle rule on the bucket for files nobody asks for again.
+A finished export is a snapshot of what its requester could see when the pages were read. A download checks again that the
+caller may still export and list, but not each row or field, so rights narrowed after the export do not change the file. Shorten
+`lifetimeMs` or cancel the job if that matters.
+
+## When files are removed
+
+The `bulk.cleanup.<module>` job, one of the returned job definitions, deletes the files. Register it like the others; without
+it nothing is removed and, because it is enqueued first, you will see its jobs waiting.
+
+| File | Removed |
+| --- | --- |
+| Uploaded data | When an import of it succeeds; otherwise `uploadLifetimeMs` after the upload (7 days by default), later if a job still uses it. |
+| Upload description (`.json`) | `uploadLifetimeMs` after the upload, so that a repeated start still returns the same job. |
+| Export parts and manifest | `lifetimeMs` (24 hours by default) after the export finishes. A failed or cancelled export is removed `lifetimeMs` plus the job timeout after it was started. |
+
+A successful import removes its data, so a second import of the same upload needs a new upload. If the cleanup cannot be
+enqueued, the upload or the export start fails.
 
 ## Spreadsheet formulas
 
