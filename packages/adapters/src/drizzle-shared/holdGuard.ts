@@ -95,11 +95,13 @@ export function governedDelete(args: {
   }
   if (entity.governance === undefined) {
     // Framework rows: any hold of their tenant keeps them.
-    const tenantField = entity.namespace === APPROVAL_NAMESPACE ? entity.tenantField : WEBHOOK_ENTITIES.has(name) ? "tenantId" : undefined
+    const tenantField = entity.namespace === APPROVAL_NAMESPACE ? entity.tenantField : WEBHOOK_ENTITIES.has(name) || name === "xonava.admin:jobs" ? "tenantId" : undefined
     if (tenantField !== undefined) {
       const tenant = column(tenantField)
       return Object.freeze({ allowed: tenantNotHeld(tables, tenant), held: sql`NOT ${tenantNotHeld(tables, tenant, false)}`, refusal: () => new LegalHoldError(name) })
     }
+    // The operator prunes on D1 delete through these. A job's history has no guard of its own: it goes in the batch of its job.
+    if (name === "xonava.admin:outboxDeliveryRecords") return Object.freeze({ allowed: tenantNotHeld(tables, undefined), held: sql`NOT ${tenantNotHeld(tables, undefined, false)}`, refusal: () => new LegalHoldError(name) })
     if (!SCOPED_ENTITIES.has(name)) return undefined
     const scope = column("scopeId")
     return Object.freeze({ allowed: scopeColumnNotHeld(tables, scope), held: sql`NOT ${scopeColumnNotHeld(tables, scope, false)}`, refusal: () => new LegalHoldError(name) })

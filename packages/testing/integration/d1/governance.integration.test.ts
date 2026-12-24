@@ -1,9 +1,9 @@
 import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
-import { afterAll, beforeAll, describe } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import {
   createDrizzleD1AuditRetention, createDrizzleD1IdempotencyStore, createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleD1LegalHoldStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry, createDrizzleD1GovernanceScrubber, registerD1ApprovalEntities, createDrizzleD1GovernanceRequestStore, createDrizzleD1SubjectKeyStore, createDrizzleD1OutboxTableRetention,
-  D1AtomicRecordBackend, DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore,
+  D1AtomicRecordBackend, createD1JobAdminBatch, createD1OutboxAdminBatch, DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
@@ -12,6 +12,8 @@ import { createDrizzleD1WebhookStore, registerMachineIdentityEntities } from "@x
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
+import { newLegalHold, releaseFields } from "@xonava/core/governance"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const tables = createD1FrameworkSchema()
@@ -60,6 +62,35 @@ describe("D1 legal holds", () => {
   }, 120_000)
   afterAll(async () => { await fixture.close(); await fixture.cleanup() })
   registerGovernancePruneTests(() => harness)
+
+  it("a hold stops the operator batch prunes of jobs and delivery records, also one placed after they were planned", async () => {
+    await harness.reset()
+    const db = drizzle(fixture.db as never)
+    await db.delete(tables.outboxDeliveryRecords)
+    const old = new Date(Date.now() - 30 * DAY)
+    await db.insert(tables.jobs).values({ id: "j1", jobType: "work", jobVersion: 1, tenantId: "t1", scope: "tenant", scopeKey: "t1", payload: "{}", status: "succeeded", runAt: old, idempotencyScope: encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" }), fingerprint: "f1", completedAt: old, createdAt: old } as never)
+    await db.insert(tables.jobExecutions).values({ id: "x1", jobId: "j1", attempt: 1, workerId: "w", status: "succeeded", startedAt: old, finishedAt: old } as never)
+    await db.insert(tables.outboxDeliveryRecords).values({ recordKey: "r1", record: JSON.stringify({ state: "published", publishedAt: old.toISOString() }), revision: 1 } as never)
+    const registry = new DrizzleEntityRegistry()
+    const jobs = createD1JobAdminBatch({ registry, db: db as never, jobsTable: tables.jobs, executionsTable: tables.jobExecutions, columnMap: { jobs: getTableColumns(tables.jobs) as never, executions: getTableColumns(tables.jobExecutions) as never } })
+    const outbox = createD1OutboxAdminBatch({ registry, database: fixture.db as never, recordsTable: tables.outboxDeliveryRecords, tableName: "framework_outbox_delivery_records" })
+    const provider = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never, mutationAssertionTable: tables.idempotencyAssertions })
+    const window = { completedTtlMs: DAY, publishedTtlMs: DAY, limit: 10, cap: 10, now: new Date() }
+    const left = async () => [(await db.select().from(tables.jobs)).length, (await db.select().from(tables.jobExecutions)).length, (await db.select().from(tables.outboxDeliveryRecords)).length]
+    const planned = [await jobs.prune(window), await outbox.prune(window)]
+
+    const hold = newLegalHold({ tenantId: "t1", target: { kind: "tenant" }, reason: "case 1", actorId: "u1" }, 0, { id: "hold-admin", at: new Date() })
+    await harness.holds.place(hold)
+    for (const plan of planned) await expect((provider as never as { executeSemanticAtomicBatch(commands: unknown): Promise<unknown> }).executeSemanticAtomicBatch(plan.commands)).rejects.toThrow()
+    expect(await left()).toEqual([1, 1, 1])
+    expect((await jobs.prune(window)).commands).toEqual([])
+    expect((await outbox.prune(window)).commands).toEqual([])
+    expect([await jobs.countPrunable!(window), await outbox.countPrunable!(window)].map((counted) => (counted as { count: number }).count)).toEqual([0, 0])
+
+    await harness.holds.release({ tenantId: "t1", id: hold.id, ...releaseFields({ id: hold.id, reason: "closed", actorId: "u1" }, new Date()) })
+    for (const plan of [await jobs.prune(window), await outbox.prune(window)]) await (provider as never as { executeSemanticAtomicBatch(commands: unknown): Promise<unknown> }).executeSemanticAtomicBatch(plan.commands)
+    expect(await left()).toEqual([0, 0, 0])
+  }, 60_000)
   describe("store contract", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleD1GovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleD1SubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
