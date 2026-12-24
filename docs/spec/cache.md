@@ -57,7 +57,7 @@ Not done, because the counts do not support it:
 
 ## Errors
 
-Invalid keys produce canonicalization/validation failure. Missing correctness-critical capabilities produce capability/configuration failure. Provider failure MUST remain distinct from absence. Telemetry MUST NOT disclose unsafe key/value data.
+Invalid keys produce canonicalization/validation failure. Missing correctness-critical capabilities produce capability/configuration failure. Provider failure MUST remain distinct from absence. A resolved value that the backend refuses to store MUST still be returned to the caller, and the refusal reported, in a correctness-critical cache too: the value is only resolved again. A failure to read a generation, to invalidate or to remove an entry MUST NOT be hidden this way. Telemetry MUST NOT disclose unsafe key/value data.
 
 ## Evolution and conformance
 
