@@ -21,6 +21,7 @@ export type {
   ListQueryInput,
   EntityAuditConfig,
   EntityCacheConfig,
+  EntityRouteCacheSetting,
   EntityIdempotencyConfig,
   EntityAuditSetting,
   EntityCacheSetting,

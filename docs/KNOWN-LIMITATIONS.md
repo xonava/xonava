@@ -370,6 +370,12 @@ None at present.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
 
+### Choosing what is cached (0.13)
+
+- **A size limit still pays the lookup.** `cache.maxEntryBytes` is checked after the data was read, so a route whose answers are always larger costs less with `list: false` or `detail: false`.
+- **A key nonce that stays unreadable keeps its key uncached.** Nothing is stored while it cannot be read. Deleting the key, or the nonce's own expiry, ends it.
+- **The invalidation state is still required.** With permission rules, a read fails when the tag generations cannot be read. A rate limit counted in the same backend keeps its own failure rule.
+
 ### Cache writes (0.12)
 
 - **`KvCacheAdapter` alone still writes a tag list per tag and fill.** Its generations are eventual and an advance can be refused (KV allows one write per key and second), so the lists stay as the second path. `SharedGenerationCacheAdapter` and the in-memory adapter write none.

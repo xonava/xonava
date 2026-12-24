@@ -108,7 +108,19 @@ export interface EntityCacheConfig {
    * entities that this entity's writes cannot see.
    */
   invalidation?: "entity" | "entity+scope"
+  /** The list route's answers: `false` reads fresh data every time and never touches the cache; `ttlMs` sets their expiry. */
+  list?: EntityRouteCacheSetting
+  /** The detail route's answers, as `list`. */
+  detail?: EntityRouteCacheSetting
+  /**
+   * An answer larger than this many UTF-8 bytes as JSON is returned and not stored. The lookup before it is still paid, so
+   * a route whose answers are always larger is better set to `false`.
+   */
+  maxEntryBytes?: number
 }
+
+/** How one read route is cached. `false`: not at all. Without `ttlMs` the cache service's default expiry applies. */
+export type EntityRouteCacheSetting = false | { ttlMs?: number }
 
 export interface EntityIdempotencyConfig {
   namespace?: string
@@ -387,6 +399,7 @@ const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", 
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
 const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "link", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
+const CACHE_KEYS = ["tag", "keyPrefix", "invalidation", "list", "detail", "maxEntryBytes"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -443,6 +456,24 @@ function defaultCacheNamespace(moduleKey: string, entity: { readonly name: strin
   return `${ENTITY_CACHE_NAMESPACE_PREFIX}${defaultEntityNamespace(moduleKey, entity)}`
 }
 
+/** Checks which answers a read cache keeps. The section is rebuilt from known keys afterwards, so an unknown one is refused here. */
+function assertCacheChoice(entityName: string, cache: Partial<EntityCacheConfig>): void {
+  assertKnownKeys(entityName, "cache", cache, CACHE_KEYS)
+  for (const route of ["list", "detail"] as const) {
+    const setting = cache[route] as unknown
+    if (setting === undefined || setting === false) continue
+    if (setting === null || typeof setting !== "object" || Array.isArray(setting)) throw new ConfigurationError(`Entity "${entityName}" cache.${route} must be false or an object. Fix: use false to always read fresh data, { ttlMs } to set an expiry, or omit it.`)
+    assertKnownKeys(entityName, `cache.${route}`, setting, ["ttlMs"])
+    assertPositiveInteger(entityName, `cache.${route}.ttlMs`, (setting as { ttlMs?: unknown }).ttlMs, "milliseconds")
+  }
+  assertPositiveInteger(entityName, "cache.maxEntryBytes", cache.maxEntryBytes, "bytes")
+  if (cache.list === false && cache.detail === false) throw new ConfigurationError(`Entity "${entityName}" turns the cache off for both list and detail, so nothing would be cached. Fix: use cache: false.`)
+}
+
+function assertPositiveInteger(entityName: string, setting: string, value: unknown, unit: string): void {
+  if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) <= 0)) throw new ConfigurationError(`Entity "${entityName}" ${setting} must be a positive safe integer of ${unit}. Fix: set a whole number of at least 1, or omit it.`)
+}
+
 export function defineEntity<
   TRow,
   TCreateBody = TRow,
@@ -465,6 +496,7 @@ export function defineEntity<
   // A global entity tag in the tenant tag namespace could be advanced by that tenant's atomic batches.
   if (input.cache && typeof input.cache.tag === "string" && input.cache.tag.startsWith(TENANT_CACHE_TAG_PREFIX)) throw new ConfigurationError(`Entity "${input.entity.name}" cache tag must not start with the reserved "${TENANT_CACHE_TAG_PREFIX}" prefix.`)
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)
+  if (input.cache) assertCacheChoice(input.entity.name, input.cache)
   if (input.idempotency && Object.hasOwn(input.idempotency, "required")) throw new ConfigurationError(`Entity "${input.entity.name}" idempotency must use false or a configuration object without required.`)
   // Rebuilt below from known keys, so a malformed section must be refused before it is normalized away.
   if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.`)
@@ -519,6 +551,9 @@ export function defineEntity<
       tag: input.cache?.tag ?? defaultCacheNamespace(input.moduleKey, input.entity),
       keyPrefix: input.cache?.keyPrefix ?? defaultCacheNamespace(input.moduleKey, input.entity),
       ...(input.cache?.invalidation !== undefined ? { invalidation: input.cache.invalidation } : {}),
+      ...(input.cache?.list !== undefined ? { list: cloneAndFreezeDefinition(input.cache.list) } : {}),
+      ...(input.cache?.detail !== undefined ? { detail: cloneAndFreezeDefinition(input.cache.detail) } : {}),
+      ...(input.cache?.maxEntryBytes !== undefined ? { maxEntryBytes: input.cache.maxEntryBytes } : {}),
     },
     idempotency: input.idempotency === false ? false : cloneAndFreezeDefinition(input.idempotency ?? {}),
     rateLimit: input.rateLimit ? cloneAndFreezeDefinition(input.rateLimit) : {},

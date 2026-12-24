@@ -1,10 +1,12 @@
 import { z } from "zod"
 import { bindAbacSecurityDigest, evaluatePredicate, Predicate, type NormalizedAbacPolicy, type PredicateNode } from "@xonava/core/domain"
-import { defineEntity, type CompiledEntityDefinition } from "@xonava/core/entity"
+import { defineEntity, type CompiledEntityDefinition, type EntityCacheConfig } from "@xonava/core/entity"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 import { hmacSha256 } from "@xonava/core/serialization"
 import { CRUD } from "../crud"
+import type { CacheAdapter } from "@xonava/core/cache"
+import type { TelemetryPort } from "@xonava/core/telemetry"
 import { InMemoryCacheAdapter } from "../../cache/inMemoryCacheAdapter"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 
@@ -124,7 +126,7 @@ export interface PushdownAppOptions {
   readonly abacProjection?: "pushdown" | "full" | undefined
   readonly cursor?: boolean
   readonly hook?: HookMode
-  readonly cache?: InMemoryCacheAdapter
+  readonly cache?: CacheAdapter
   /** False: no query grants, so a field a policy masks or omits cannot be asked for, filtered or sorted by. Default true. */
   readonly grants?: boolean
   /** The tenant the session belongs to. Default {@link TENANT}. */
@@ -133,6 +135,9 @@ export interface PushdownAppOptions {
   readonly docEntity?: EntityDescriptor<any>
   /** The entity's cache invalidation mode. Default: the framework's. */
   readonly invalidation?: "entity" | "entity+scope"
+  /** Which answers the entity caches. Default: every list and detail. */
+  readonly cacheChoice?: Pick<EntityCacheConfig, "list" | "detail" | "maxEntryBytes">
+  readonly telemetry?: TelemetryPort
 }
 
 /** The hook reads `body`: a title is suffixed by whether a body exists. It must see the column it declares. */
@@ -146,7 +151,7 @@ export function pushdownEntities(options: Omit<PushdownAppOptions, "provider" | 
   } as never)
   const doc: Def = defineEntity({
     moduleKey: DOC_MODULE, routes: { create: false, update: false, delete: false },
-    cache: options.docEntity ? false : { tag: "pd-doc", keyPrefix: "pd-doc", ...(options.invalidation !== undefined ? { invalidation: options.invalidation } : {}) }, audit: false, validation: { idParams },
+    cache: options.docEntity ? false : { tag: "pd-doc", keyPrefix: "pd-doc", ...(options.invalidation !== undefined ? { invalidation: options.invalidation } : {}), ...options.cacheChoice }, audit: false, validation: { idParams },
     entity: options.docEntity ?? docDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "title", "status", "owner", "classification", "ranking", "secret"],
     sortableColumns: ["id", "title", "status", "ranking", "secret"], searchableColumns: ["title", "secret"], listDefaults: { sortColumn: "id" },
@@ -170,6 +175,7 @@ export function pushdownApp(options: PushdownAppOptions) {
       assertValidCsrf: () => undefined,
       resolveModuleAuthorizationFacts: ({ moduleKey: asked }: { moduleKey: string }) => allowAllModuleFacts({ moduleKey: asked }),
       resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => bundleFor(options.scenario, asked, options.grants !== false),
+      ...(options.telemetry !== undefined ? { telemetry: options.telemetry } : {}),
     } as never,
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: options.tenant ?? TENANT }), moduleKey),
     scope: { scope: "tenant" as const },

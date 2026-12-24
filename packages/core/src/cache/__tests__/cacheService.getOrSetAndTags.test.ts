@@ -437,7 +437,8 @@ describe("adapter failure handling", () => {
     expect(await rejection(cache.delete("k"))).toBe(boom)
     expect(await rejection(cache.has("k"))).toBe(boom)
     expect(await rejection(cache.addToTag("t", "k"))).toBe(boom)
-    expect(await rejection(cache.getOrSet("k", async () => 1))).toBe(boom)
+    // A read has the resolver's answer, so neither the failed lookup nor the failed store costs it.
+    await expect(cache.getOrSet("k", async () => 1)).resolves.toBe(1)
     await expect(cache.clear()).resolves.toBeUndefined()
   })
 

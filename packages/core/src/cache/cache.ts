@@ -3,6 +3,7 @@ import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain"
+import { exceedsEntryBytes } from "./entrySize"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_CACHE_KEY_DEPTH = 100
@@ -325,6 +326,21 @@ export interface CacheTelemetry {
   onError?: (event: { operation: string; key?: string; error: unknown }) => void
 }
 
+/** Settings of one `getOrSet` call. A lookup that joins one in flight takes the settings of the call that started it. */
+export interface GetOrSetOptions {
+  /**
+   * A resolved value larger than this many UTF-8 bytes as JSON is returned and not stored: nothing at all is written for
+   * it. A value that cannot be measured counts as larger. Unset: nothing is measured. The limit is about the answer and
+   * the same over every adapter; the lookup that comes before it is still paid.
+   */
+  maxEntryBytes?: number
+  /** Where failures of this lookup are reported, instead of the service's own `telemetry`. */
+  telemetry?: TelemetryPort | CacheTelemetry
+}
+
+/** What a backend answered: a value (`undefined` is a miss), or that it could not be read. */
+type BackendRead<T> = { readonly readable: true; readonly value: T | undefined } | { readonly readable: false; readonly error: unknown }
+
 /**
  * A joinable single-flight lookup. `invalidated` lives on the entry itself, so
  * fencing a key retains no state once its resolver settles.
@@ -387,30 +403,42 @@ export class CacheService {
     }
   }
 
+  /**
+   * The cached value of `key`, or the resolver's, which is then stored.
+   *
+   * A stored value or key nonce that cannot be read, and a value that cannot be stored, are reported and never fail the
+   * call, also in a correctness-critical cache: the resolver has the answer. While the nonce cannot be read nothing is
+   * stored, because a delete on another instance could not be told from it. A tag generation that cannot be read still
+   * fails a correctness-critical call, because it decides which value is valid.
+   */
   async getOrSet<T>(
     key: string,
     resolver: () => Promise<T>,
     tags: string[] = [],
-    ttlMs?: number
+    ttlMs?: number,
+    options: GetOrSetOptions = {}
   ): Promise<T> {
     assertCacheKey(key)
     assertTags(tags)
     const clearEpoch = this.localClearEpoch
     const effectiveTtlMs = ttlMs ?? this.defaultTtlMs
     assertPositiveSafeInteger(effectiveTtlMs, "Cache TTL", ValidationError)
+    const { maxEntryBytes, telemetry = this.telemetry } = options
+    if (maxEntryBytes !== undefined) assertPositiveSafeInteger(maxEntryBytes, "Cache maxEntryBytes", ValidationError)
     this.requireSharedGeneration(tags)
     // A tagged entry is stored under its generation and the key's nonce. delete() and set() cannot derive the
     // generation (they are not given the tags), so they retire the nonce instead; see keyNonceKey. The two reads do
     // not depend on each other, so they run together; the nonce is checked again before any write.
-    const [generation, nonceAtStart] = tags.length > 0
-      ? await Promise.all([this.getTagGeneration(tags), this.readKeyNonce(key)])
+    const [generation, nonceRead] = tags.length > 0
+      ? await Promise.all([this.getTagGeneration(tags), this.readKeyNonce(key, telemetry)])
       : [undefined, undefined]
     const joinKey = generation === undefined ? key : this.generationKey(key, generation)
-    let unreadable = false
-    const onUnreadable = () => { unreadable = true }
-    const existing = generation === undefined
-      ? await this.read<T>(key, onUnreadable)
-      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart), onUnreadable)
+    const nonceAtStart = nonceRead?.readable ? nonceRead.value : undefined
+    const payload: BackendRead<T> = generation === undefined
+      ? await this.read<T>(key, telemetry)
+      : nonceAtStart === undefined ? { readable: true, value: undefined } : await this.read<T>(this.generationKey(key, generation, nonceAtStart), telemetry)
+    const existing = payload.readable ? payload.value : undefined
+    const unreadable = !payload.readable || nonceRead?.readable === false
     if (existing !== undefined && this.localClearEpoch === clearEpoch) {
       const currentGeneration = tags.length > 0 && this.recheckOnHit ? await this.getTagGeneration(tags) : generation
       if (this.localClearEpoch === clearEpoch && currentGeneration === generation) {
@@ -435,6 +463,9 @@ export class CacheService {
       // `undefined` is how a miss reads back, so storing it would create an entry that can never be served (has() true,
       // every lookup re-running the resolver). It is returned to the caller and not cached.
       if (value === undefined) return value
+      if (maxEntryBytes !== undefined && exceedsEntryBytes(value, maxEntryBytes)) return value
+      // A delete elsewhere while the resolver ran would leave no trace: a nonce that is gone now looks like one that never was.
+      if (nonceRead?.readable === false) return value
       if (tags.length > 0) {
         const currentGeneration = await this.getTagGeneration(tags)
         if (currentGeneration !== generation) return value
@@ -446,12 +477,13 @@ export class CacheService {
       if (generation !== undefined) {
         // The key was deleted or set (here or on another instance) while the resolver ran: `value` may predate
         // that change, so it is not written.
-        let nonce = await this.readKeyNonce(key)
-        if (nonce !== nonceAtStart) return value
+        const nonceNow = await this.readKeyNonce(key, telemetry)
+        if (!nonceNow.readable || nonceNow.value !== nonceAtStart) return value
+        let nonce = nonceNow.value
         if (nonce === undefined) {
           nonce = crypto.randomUUID()
           const lifetime = Math.max(effectiveTtlMs, this.defaultTtlMs) * KEY_NONCE_LIFETIMES
-          if (!await this.store(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER))) return value
+          if (!await this.store(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER), telemetry)) return value
           if (stale()) return value
         }
         storageKey = this.generationKey(key, generation, nonce)
@@ -459,11 +491,11 @@ export class CacheService {
       // A resolver may have started before a write invalidated its tags. Its
       // generation-qualified key is intentionally no longer readable.
       // A refused write may still have landed, so it is fenced and listed like any other.
-      await this.store(storageKey, value, effectiveTtlMs)
+      await this.store(storageKey, value, effectiveTtlMs, telemetry)
       if (stale()) {
         // The invalidation raced the backend write and may have landed first.
         // Evicting is always safe; leaving the older value behind is not.
-        await this.remove(storageKey)
+        await this.remove(storageKey, telemetry)
         return value
       }
 
@@ -504,24 +536,27 @@ export class CacheService {
 
   async get<T>(key: string): Promise<T | undefined> {
     assertCacheKey(key)
-    let unreadable = false
-    const value = await this.read<T>(key, () => { unreadable = true })
-    this.countLookup(unreadable ? "bypass" : value === undefined ? "miss" : "hit")
-    return value
+    const read = await this.read<T>(key)
+    if (!read.readable) {
+      if (this.correctnessCritical) throw read.error
+      this.countLookup("bypass")
+      return undefined
+    }
+    this.countLookup(read.value === undefined ? "miss" : "hit")
+    return read.value
   }
 
   private countLookup(result: "hit" | "miss" | "stale" | "bypass"): void {
     if (this.metrics !== undefined) recordMetric(this.metrics, METRIC_NAMES.cacheLookups, 1, { [METRIC_LABELS.cacheResult]: result })
   }
 
-  private async read<T>(key: string, onUnreadable?: () => void): Promise<T | undefined> {
+  /** Reports a failure and leaves what follows from it to the caller. */
+  private async read<T>(key: string, telemetry = this.telemetry): Promise<BackendRead<T>> {
     try {
-      return await this.adapter.get<T>(key)
+      return { readable: true, value: await this.adapter.get<T>(key) }
     } catch (error) {
-      onUnreadable?.()
-      this.reportError("get", key, error)
-      if (this.correctnessCritical) throw error
-      return undefined
+      this.reportError("get", key, error, telemetry)
+      return { readable: false, error }
     }
   }
 
@@ -539,12 +574,12 @@ export class CacheService {
    * Keeps a value that was just resolved. The caller already has it, and a value that is not kept is only resolved again, so a
    * backend that refuses (down, throttled, value too large) never fails the read, also in a correctness-critical cache.
    */
-  private async store(key: string, value: unknown, ttlMs: number): Promise<boolean> {
+  private async store(key: string, value: unknown, ttlMs: number, telemetry: CacheConfig["telemetry"]): Promise<boolean> {
     try {
       await this.adapter.set(key, value, ttlMs)
       return true
     } catch (error) {
-      this.reportError("set", key, error)
+      this.reportError("set", key, error, telemetry)
       return false
     }
   }
@@ -570,11 +605,11 @@ export class CacheService {
     return removedPlain || removedTagged
   }
 
-  private async remove(key: string): Promise<boolean> {
+  private async remove(key: string, telemetry = this.telemetry): Promise<boolean> {
     try {
       return await this.adapter.delete(key)
     } catch (error) {
-      this.reportError("delete", key, error)
+      this.reportError("delete", key, error, telemetry)
       if (this.correctnessCritical) throw error
       return false
     }
@@ -677,9 +712,12 @@ export class CacheService {
     return `__generation__:${serializeCacheKeyPart("nonce")}:${key}`
   }
 
-  private async readKeyNonce(key: string): Promise<string | undefined> {
-    const nonce = await this.read<unknown>(this.keyNonceKey(key))
-    return typeof nonce === "string" && nonce.length > 0 && nonce.length <= KEY_NONCE_MAX_LENGTH ? nonce : undefined
+  private async readKeyNonce(key: string, telemetry: CacheConfig["telemetry"]): Promise<BackendRead<string>> {
+    const read = await this.read<unknown>(this.keyNonceKey(key), telemetry)
+    if (!read.readable) return read
+    const nonce = read.value
+    const value = typeof nonce === "string" && nonce.length > 0 && nonce.length <= KEY_NONCE_MAX_LENGTH ? nonce : undefined
+    return { readable: true, value }
   }
 
   private async getTagGeneration(tags: string[]): Promise<string | undefined> {
@@ -775,13 +813,13 @@ export class CacheService {
     }
   }
 
-  private reportError(operation: string, key: string | undefined, error: unknown): void {
-    if (this.telemetry && "emit" in this.telemetry) {
-      emitTelemetry(this.telemetry,{name:"cache.operation.failure",severity:"error",timestamp:new Date(),attributes:explicitlySafeTelemetryAttributes({operation,hasKey:key!==undefined,errorType:error instanceof Error?error.name:"unknown"})})
+  private reportError(operation: string, key: string | undefined, error: unknown, telemetry = this.telemetry): void {
+    if (telemetry && "emit" in telemetry) {
+      emitTelemetry(telemetry,{name:"cache.operation.failure",severity:"error",timestamp:new Date(),attributes:explicitlySafeTelemetryAttributes({operation,hasKey:key!==undefined,errorType:error instanceof Error?error.name:"unknown"})})
       return
     }
     try {
-      this.telemetry?.onError?.({ operation, ...(key !== undefined ? { key } : {}), error })
+      telemetry?.onError?.({ operation, ...(key !== undefined ? { key } : {}), error })
     } catch {
       // Telemetry must never change cache semantics.
     }
