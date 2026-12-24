@@ -35,6 +35,16 @@ describe("outbox seal", () => {
     expect(await checkOutboxSeal(keyring, facts, { mac: seal.mac, kid: "gone" })).toBe("unknown-key")
   })
 
+  it("a row adopted without a stored provenance covers everything else, also after erasure", async () => {
+    for (const [erased, form] of [[false, "a1:"], [true, "b1:"]] as const) {
+      const seal = await sealer.sealFacts({ ...facts, provenance: null }, { withoutProvenance: true, erased })
+      expect(seal.mac.slice(0, 3)).toBe(form)
+      expect(await checkOutboxSeal(keyring, facts, seal)).toBe("valid")
+      expect(await checkOutboxSeal(keyring, { ...facts, payload: {} }, seal)).toBe("invalid")
+      expect(await checkOutboxSeal(keyring, facts, { ...seal, mac: seal.mac.replace(form, "s1:") })).toBe("invalid")
+    }
+  })
+
   it.each(["messageId", "eventType", "payloadVersion", "scopeId", "occurredAt", "provenance", "payload"] as const)("notices a changed %s", async (field) => {
     const seal = await sealer.sealFacts(facts)
     expect(await checkOutboxSeal(keyring, { ...facts, [field]: field === "payloadVersion" ? 2 : "other" }, seal)).toBe("invalid")

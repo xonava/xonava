@@ -65,4 +65,20 @@ database on it, so read the ratios and not the absolute numbers. D1 was not meas
 
 Linked writes of one tenant do not scale with writers. Tenants have separate chains and do not wait for each other.
 
+## Seal the outbox
+
+The same keyring seals outbox rows, so an edited or forged event is not published ([what is covered](../spec/audit-chain.md#outbox-rows)).
+Apply the 0.12 migration, then in this order:
+
+```ts
+const outboxSinkFactory = createDrizzleOutboxSinkFactory(outboxEvents, mapOutboxRecord, createOutboxSealer(keyring))
+const sealing = createDrizzlePgOutboxSealing({ db, table: outboxEvents, markers: xonavaAuditChainMarkers, keyring })
+// relay: build the envelope from createEnvelopeFromOutboxRecord({ ...record, ...outboxRowSeal(row) })
+await deliverOutboxMessage({ store, publisher, key, owner, leaseMs, seals: sealing.verifier })
+// once every writer and relay runs the above:
+await sealing.activate({ delivery: store })
+```
+
+Refused messages are dead-lettered with `OUTBOX_SEAL_*` codes; alert on them. After activation set `required: true`.
+
 To rotate, add a key id, move `activeKeyId` and keep the old key configured.

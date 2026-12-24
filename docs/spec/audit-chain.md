@@ -97,6 +97,38 @@ Without an anchor the result says `anchored: false` and tail truncation is not d
 
 **The unprotected window** (deferred linking; [linking in the transaction](#linking-in-the-transaction-012) closes it). A record is protected by its seal from the moment it commits and by the chain from the moment the chainer links it. Between commit and linking, an attacker without the key cannot forge or edit it (the seal fails) but can delete it. Stripping its seal is detected after activation (the record is then unsealed: `unsealed-record`), but not before. Between activation and the first checkpoint that includes the activation anchor, removing the activation record is also not detected. Run `audit link` at an interval no longer than the window you accept; the chainer holds no lock the writers see.
 
+## Outbox rows
+
+Opt-in (0.12): the same keyring seals outbox rows. Give the sink a sealer (`createDrizzleOutboxSinkFactory(table, map,
+createOutboxSealer(keyring))`, on MySQL `createDrizzleMySqlOutboxSinkFactory`; batches take `outboxSealer`), give the
+delivery runner a verifier (`deliverOutboxMessage({ seals })`), and have the relay put the row's seal on the envelope
+(`{ ...createEnvelopeFromOutboxRecord({ ...record, ...outboxRowSeal(row) }) }`). Without these, rows are as in 0.11.
+
+**Covered:** message id, event type, payload version, scope, occurrence time, authority provenance (with the correlation
+and causation ids) and payload, as canonical bytes. **Not covered:** producer identity, trace context, aggregate and
+idempotency key; the relay supplies the first two, and none of them changes what the message says. The sealed table stores
+the provenance it covers (`sealed_provenance` on the MySQL framework table).
+
+**At delivery** the seal is verified after the claim and before the publisher. A wrong seal, or a missing one after
+activation, is dead-lettered with `OUTBOX_SEAL_INVALID` or `OUTBOX_SEAL_MISSING`; `outbox.list` with state
+`dead_lettered` shows it, and a requeue verifies again. A key the process does not hold is `OUTBOX_SEAL_KEY_UNKNOWN` and is
+retried. The seal is removed before publishing, so consumers see the envelope of 0.11. An application with its own publish
+loop must call `verifier.check(envelope, key)` itself; nothing else protects it.
+
+**Activation.** `createDrizzle{Pg,MySql,D1}OutboxSealing({ db, table, markers, keyring })` gives the `verifier` and
+`activate({ delivery })`. Until activation an unsealed message is published. `activate` seals the rows and unpublished
+deliveries that exist, then writes a signed record to the marker table (scope `@outbox-activation`); from then on a
+missing seal is refused. Run it when every writer and relay has the sealer. A database writer can delete the record:
+`required: true` in configuration pins it. Whatever was altered before activation is adopted as it is. A table that never stored the provenance (the MySQL
+framework table, for rows written without a sealer) is adopted with a seal that does not cover it (`a1:`).
+
+**Erasure.** The governance scrubber (with `auditKeyring`) verifies a sealed row, empties its payload and re-seals the
+emptied form (`e1:`). A row whose seal was already wrong is emptied and keeps it, so it stays refused. Delivery records
+are not scrubbed (as before). Legal holds are unchanged: a held subject is not scrubbed, and its seals still verify.
+
+**Not detected:** deleting a row or delivery record that was not yet published, and putting back an identical earlier row
+after its delivery record is gone (consumers deduplicate by message id through the inbox).
+
 ## Retention and prune
 
 Chain-aware retention (`createDrizzle{Pg,MySql,D1}AuditRetention(db, table, { keyring, markers })`) deletes only an expired **prefix** of each chain and, in the same atomic step, inserts a signed marker `(scope, through_seq, through_mac, at, kid, mac)` into `audit_chain_markers`. The verifier starts after the highest valid marker and checks the first remaining link against `through_mac`. A deletion without a marker is a `chain-gap`; a deletion with a valid marker is a prune and is reported as `prunedThroughSeq`. Sealed-but-unlinked rows are never pruned. Unprotected legacy rows are pruned by age as before. **Plain retention without the chain option never deletes a record that has a seal or a chain sequence.** The chainer refuses to extend a chain whose head fails verification.

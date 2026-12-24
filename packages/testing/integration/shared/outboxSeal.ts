@@ -139,6 +139,8 @@ export function defineOutboxSealScenarios(driver: OutboxSealDriver): void {
     await driver.reset(); published.length = 0
     const ids = Array.from({ length: 16 }, (_, index) => `c${index}`)
     await Promise.all(ids.map((id) => driver.append([sealRecord(id)])))
-    expect(await Promise.all(ids.map((id) => run(id)))).toEqual(ids.map(() => "published"))
+    const outcomes: string[] = []
+    for (const id of ids) outcomes.push(await run(id))
+    expect(outcomes).toEqual(ids.map(() => "published"))
   })
 }

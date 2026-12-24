@@ -295,6 +295,8 @@ Audit coverage needs one migration. Both features are opt-in; without them rows 
 It creates the `audit_chain_heads` table (PostgreSQL and MySQL) and adds nullable seal columns to the framework outbox
 table (`seal`, `seal_kid`; on MySQL also `sealed_provenance`). Before an operation declares `audit.link: "transaction"`,
 upgrade every process, the chainer included: see [linking in the transaction](../spec/audit-chain.md#linking-in-the-transaction-012).
+Before activating sealed outbox rows, run a sealer on every writer and a verifier on every relay: see
+[outbox rows](../spec/audit-chain.md#outbox-rows).
 
 ### Upgrading to 0.11.0: from 0.10.x
 

@@ -192,7 +192,7 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
         const facts = outboxRowFacts(table, row)
         const intact = await checkOutboxSeal(keyring, facts, { mac: String(row.seal), kid: String(row.sealKid) })
         if (intact === "unknown-key") throw new ConfigurationError(`A sealed outbox row is sealed with key ${String(row.sealKid)}, which the keyring does not hold. Fix: keep retired keys in the keyring while rows sealed with them exist.`)
-        const erased = intact === "valid" ? await createOutboxSealer(keyring).sealFacts({ ...facts, payload: {} }, { erased: true }) : undefined
+        const erased = intact === "valid" ? await createOutboxSealer(keyring).sealFacts({ ...facts, payload: {} }, { erased: true, withoutProvenance: /^[ab]1:/.test(String(row.seal)) }) : undefined
         progressed += dialect.affectedRows(await session.update(table).set({ payload: emptied(t.payload!), ...(erased ? { seal: erased.mac, sealKid: erased.kid } : {}) }).where(and(eq(t.id!, row.id), eq(t.seal!, row.seal))))
       }
       if (progressed === 0) throw new PersistenceError("Sealed outbox rows could not be erased: they changed under the scrub. Fix: run the erasure again.")

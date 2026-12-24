@@ -28,31 +28,41 @@ export interface OutboxSealFacts {
   readonly payload: unknown
 }
 
-/** `mac` carries its form: `s1:` sealed at write (or adopted at activation), `e1:` re-sealed after a governance erasure. */
+/**
+ * `mac` carries its form: `s1:` sealed at write or adopted at activation, `e1:` re-sealed after a governance erasure. `a1:` and
+ * `b1:` are the same two for a row adopted from a table that never stored the provenance, which they therefore do not cover.
+ */
 export interface OutboxSeal { readonly mac: string; readonly kid: string }
 
 export type OutboxSealFailure = "OUTBOX_SEAL_MISSING" | "OUTBOX_SEAL_INVALID" | "OUTBOX_SEAL_KEY_UNKNOWN"
 
-type SealForm = "s1" | "e1"
+type SealForm = "s1" | "e1" | "a1" | "b1"
+const SEAL_FORMS: ReadonlySet<string> = new Set<SealForm>(["s1", "e1", "a1", "b1"])
+const coversProvenance = (form: SealForm): boolean => form === "s1" || form === "e1"
 const textEncoder = new TextEncoder()
 const stored = (value: unknown): unknown => (value === undefined || value === null ? null : (JSON.parse(JSON.stringify(value)) as unknown))
 
 function outboxMac(key: Uint8Array, keyId: string, form: SealForm, facts: OutboxSealFacts): string {
-  return `${form}:${hmacSha256Hex(key, textEncoder.encode(canonicalJsonString(["xonava.outbox.seal.v1", form, keyId, facts.messageId, facts.eventType, facts.payloadVersion, facts.scopeId, facts.occurredAt, stored(facts.provenance), stored(facts.payload)])))}`
+  return `${form}:${hmacSha256Hex(key, textEncoder.encode(canonicalJsonString(["xonava.outbox.seal.v1", form, keyId, facts.messageId, facts.eventType, facts.payloadVersion, facts.scopeId, facts.occurredAt, coversProvenance(form) ? stored(facts.provenance) : null, stored(facts.payload)])))}`
 }
 
 export interface OutboxSealer {
   seal(record: OutboxRecord): Promise<OutboxSeal>
-  /** Seals what is already stored (activation adopts it), or with `erased` the emptied form a governance erasure leaves. */
-  sealFacts(facts: OutboxSealFacts, options?: { readonly erased?: boolean }): Promise<OutboxSeal>
+  /**
+   * Seals what is already stored (activation adopts it), or with `erased` the emptied form a governance erasure leaves.
+   * `withoutProvenance` is only for a stored row whose table never held it.
+   */
+  sealFacts(facts: OutboxSealFacts, options?: { readonly erased?: boolean; readonly withoutProvenance?: boolean }): Promise<OutboxSeal>
 }
 
 export function createOutboxSealer(keyring: AuditKeyring): OutboxSealer {
-  const sealFacts = async (facts: OutboxSealFacts, options?: { readonly erased?: boolean }): Promise<OutboxSeal> => {
+  const sealFacts: OutboxSealer["sealFacts"] = async (facts, options) => {
     const kid = keyring.activeKeyId
     const key = await keyring.key(kid)
     if (!key) throw new ConfigurationError("The active outbox seal key is not available. Fix: check the audit keyring configuration.")
-    return Object.freeze({ mac: outboxMac(key, kid, options?.erased === true ? "e1" : "s1", facts), kid })
+    const erased = options?.erased === true
+    const form: SealForm = options?.withoutProvenance === true ? (erased ? "b1" : "a1") : (erased ? "e1" : "s1")
+    return Object.freeze({ mac: outboxMac(key, kid, form, facts), kid })
   }
   return Object.freeze({
     sealFacts,
@@ -62,7 +72,7 @@ export function createOutboxSealer(keyring: AuditKeyring): OutboxSealer {
 
 export async function checkOutboxSeal(keyring: AuditKeyring, facts: OutboxSealFacts, seal: OutboxSeal): Promise<"valid" | "invalid" | "unknown-key"> {
   const form = typeof seal.mac === "string" ? seal.mac.slice(0, 3) : ""
-  if ((form !== "s1:" && form !== "e1:") || typeof seal.kid !== "string") return "invalid"
+  if (form[2] !== ":" || !SEAL_FORMS.has(form.slice(0, 2)) || typeof seal.kid !== "string") return "invalid"
   const key = await keyring.key(seal.kid)
   if (!key) return "unknown-key"
   return seal.mac === outboxMac(key, seal.kid, form.slice(0, 2) as SealForm, facts) ? "valid" : "invalid"

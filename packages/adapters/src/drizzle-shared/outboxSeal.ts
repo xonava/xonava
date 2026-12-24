@@ -44,6 +44,11 @@ export function outboxRowFacts(table: unknown, row: Record<string, unknown>): Ou
   }
 }
 
+/** A stored row whose table keeps no provenance for it: a MySQL framework row written before it was sealed. */
+export function outboxRowLacksProvenance(table: unknown, row: Record<string, unknown>): boolean {
+  return columnsOf(table).provenance === undefined && (row.sealedProvenance ?? null) === null
+}
+
 /** The seal a relay puts on the envelope it rebuilds from `row`: `{ ...(outboxRowSeal(row) ?? {}) }` is absent on an unsealed row. */
 export function outboxRowSeal(row: Record<string, unknown>): { readonly seal: OutboxSeal } | undefined {
   return typeof row.seal === "string" && typeof row.sealKid === "string" ? { seal: { mac: row.seal, kid: row.sealKid } } : undefined
@@ -70,7 +75,7 @@ export function createDrizzleOutboxSealing(args: { readonly dialect: DrizzleAudi
     const t = sealedColumnsOf(table)
     const rows = (await db.select().from(table).where(isNull(t.seal!)).orderBy(asc(t.id!)).limit(limit)) as Record<string, unknown>[]
     if (rows.length === 0) return 0
-    const seals = await Promise.all(rows.map(async (row) => ({ row, seal: await sealer.sealFacts(outboxRowFacts(table, row)) })))
+    const seals = await Promise.all(rows.map(async (row) => ({ row, seal: await sealer.sealFacts(outboxRowFacts(table, row), { withoutProvenance: outboxRowLacksProvenance(table, row) }) })))
     const results = await dialect.atomic((tx) => seals.map(({ row, seal }) => tx.update(table).set({ seal: seal.mac, sealKid: seal.kid }).where(and(eq(t.id!, row.id), isNull(t.seal!)))))
     const written = results.reduce<number>((total, result) => total + dialect.affectedRows(result), 0)
     if (written === 0) throw new ConfigurationError("Outbox activation made no progress: rows could not be sealed. Fix: check that the outbox table accepts updates and that no process writes unsealed rows.")

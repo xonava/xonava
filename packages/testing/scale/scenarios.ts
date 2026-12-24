@@ -63,7 +63,7 @@ export interface ScaleStores {
   inbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   auditRetention: { prune(request: unknown): Promise<unknown> }
   /** The tamper-evident audit chain: `seal` writes sealed records through the real sink, `link` is the chainer, `prune` the chain-aware retention. */
-  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
+  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown>; inline(count: number): Promise<void> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
   webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
@@ -132,6 +132,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "approval retention prune", touches: /approval_/i, rowsReadBudget: 4000, run: () => approvalRetentionPrune(stores.approvals(), { olderThanMs: 30 * DAY }).run(50) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
+    { name: "audit link in the transaction: the head lock or read, the pending rows and the link updates", touches: /audit/i, rowsReadBudget: 600, run: () => stores.auditChain.inline(5) },
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
