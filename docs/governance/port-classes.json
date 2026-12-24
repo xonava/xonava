@@ -1,0 +1,973 @@
+{
+  "comment": "What a failure of each port method may do. extra: the answer never changes. safety: the work stops. data: the work fails with nothing half-saved. `when` names a declared setting that changes the class. Checked by npm run verify:hardening; read by the failure tests (docs/guides/writing-and-testing-adapters.md).",
+  "ports": {
+    "BusinessCalendarPort": {
+      "file": "business-calendar/businessCalendar.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["isBusinessDay", "nextBusinessDay", "workingWindows"],
+          "reason": "A due date computed without the calendar would be a wrong date, so the work waits for it."
+        }
+      ]
+    },
+    "CacheAdapter": {
+      "file": "cache/cache.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["get", "has", "set", "delete", "clear", "addToTag", "getTagKeys", "deleteTag"],
+          "reason": "A stored value and its membership lists only save work; the generation decides whether a stored value may be served."
+        },
+        {
+          "class": "safety",
+          "methods": ["getTagGeneration", "getTagGenerations"],
+          "reason": "A read that must be current cannot use the cache without knowing the generation."
+        },
+        {
+          "class": "data",
+          "methods": ["advanceTagGeneration"],
+          "reason": "The invalidation a committed write owes; it is retried from the receipt until it is done."
+        }
+      ]
+    },
+    "AuthorizedIncludeReader": {
+      "file": "entity/includeExecutor.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["authorize"],
+          "reason": "Decides which related rows the caller may read."
+        },
+        {
+          "class": "data",
+          "methods": ["readPage"],
+          "reason": "Reads the related rows of the answer."
+        }
+      ]
+    },
+    "AuditSink": {
+      "file": "events/durability/audit.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["write"],
+          "reason": "A required audit record commits with the work or stops it.",
+          "when": {
+            "best-effort": "extra"
+          }
+        }
+      ]
+    },
+    "AuditRetentionPort": {
+      "file": "events/durability/audit.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune"],
+          "reason": "Deletes expired records in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "AssertionRetentionPort": {
+      "file": "events/durability/audit.ts",
+      "inherits": ["AuditRetentionPort"]
+    },
+    "AuditChainReader": {
+      "file": "events/durability/auditChain.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["scopes", "linked", "pending", "markers", "unprotected", "activation", "unsealed"],
+          "reason": "The verification of the chain; an unread part is never reported as verified."
+        }
+      ]
+    },
+    "AuditChainWriter": {
+      "file": "events/durability/auditChain.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["pendingScopes", "head", "pendingOf", "append", "exclusive"],
+          "reason": "Links stored records into the chain in one atomic step."
+        }
+      ]
+    },
+    "AuditChainPruneStore": {
+      "file": "events/durability/auditChain.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["deleteUnprotectedExpired", "scopes", "leading", "deleteThrough"],
+          "reason": "Deletes a verified, expired part of the chain and moves its start in one step."
+        }
+      ]
+    },
+    "AuditAnchorSink": {
+      "file": "events/durability/auditChain.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["publish"],
+          "reason": "The published checkpoint is the evidence; one that was not published is published again."
+        }
+      ]
+    },
+    "AuditActivationStore": {
+      "file": "events/durability/auditChain.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["activation", "unsealed"],
+          "reason": "Decides whether unsealed records are still accepted."
+        },
+        {
+          "class": "data",
+          "methods": ["adopt", "writeActivation"],
+          "reason": "Seals old records and stores the activation marker."
+        }
+      ]
+    },
+    "OutboxRetentionPort": {
+      "file": "events/durability/deliveryRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes delivered rows in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "InboxRetentionPort": {
+      "file": "events/durability/deliveryRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune"],
+          "reason": "Deletes handled rows in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "OutboxTableRetentionPort": {
+      "file": "events/durability/deliveryRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes delivered rows in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "IdempotencyPort": {
+      "file": "events/durability/idempotency.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["acquire"],
+          "reason": "Decides whether this request may do the work, or whether it was already done."
+        },
+        {
+          "class": "data",
+          "methods": ["complete"],
+          "reason": "Stores the answer of a finished request for its retries."
+        },
+        {
+          "class": "extra",
+          "methods": ["renew", "abandon"],
+          "reason": "Keeps or gives back a reservation early; without it the reservation lapses by itself."
+        }
+      ]
+    },
+    "IdempotencyFinalizationPort": {
+      "file": "events/durability/idempotency.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["claimPendingInvalidations", "ackClaimedInvalidation", "completeClaimedInvalidation"],
+          "reason": "Finishes the invalidation a committed write still owes."
+        }
+      ]
+    },
+    "IdempotencyRetentionPort": {
+      "file": "events/durability/idempotency.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune"],
+          "reason": "Deletes expired receipts in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "FinalizerPort": {
+      "file": "events/durability/idempotency.ts",
+      "inherits": ["IdempotencyPort", "IdempotencyFinalizationPort"]
+    },
+    "TransactionalIdempotencyPort": {
+      "file": "events/durability/idempotency.ts",
+      "inherits": ["IdempotencyPort"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["markCommittedInTransaction"],
+          "reason": "The receipt that commits with the work."
+        }
+      ]
+    },
+    "AtomicBatchIdempotencyPort": {
+      "file": "events/durability/idempotency.ts",
+      "inherits": ["IdempotencyPort"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["createCommitBatchItem"],
+          "reason": "The receipt that commits with the work."
+        }
+      ]
+    },
+    "DurableIdempotencyPort": {
+      "file": "events/durability/idempotency.ts",
+      "inherits": ["TransactionalIdempotencyPort", "AtomicBatchIdempotencyPort"]
+    },
+    "InboxPort": {
+      "file": "events/durability/inbox.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["observe", "claim"],
+          "reason": "Decides whether a message was already handled."
+        },
+        {
+          "class": "data",
+          "methods": ["get", "listDue", "acknowledge", "scheduleRetry", "deadLetter", "release", "replay"],
+          "reason": "The delivery state of a message."
+        },
+        {
+          "class": "extra",
+          "methods": ["renew"],
+          "reason": "Keeps a claim longer; without it the claim lapses and the message is delivered again."
+        }
+      ]
+    },
+    "LeasePort": {
+      "file": "events/durability/lease.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["acquire", "assertCurrent"],
+          "reason": "Decides who may do the work."
+        },
+        {
+          "class": "extra",
+          "methods": ["renew", "release"],
+          "reason": "Keeps or gives back a lease early; without it the lease lapses by itself."
+        }
+      ]
+    },
+    "OutboxSink": {
+      "file": "events/durability/outbox.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["append", "appendMany"],
+          "reason": "The messages that commit with the work."
+        }
+      ]
+    },
+    "OutboxAdminPort": {
+      "file": "events/durability/outboxAdmin.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["list", "requeue"],
+          "reason": "What an operator reads and requeues."
+        }
+      ]
+    },
+    "OutboxActivationStore": {
+      "file": "events/durability/outboxSeal.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["activation"],
+          "reason": "Decides whether unsealed messages are still accepted."
+        },
+        {
+          "class": "data",
+          "methods": ["writeActivation", "adoptRows"],
+          "reason": "Seals old messages and stores the activation marker."
+        }
+      ]
+    },
+    "OutboxStore": {
+      "file": "events/durability/outboxStore.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["append", "get", "getMany", "claim", "listDue", "markPublished", "recordFailure", "release"],
+          "reason": "The delivery state of a message; an unrecorded outcome means it is delivered again."
+        }
+      ]
+    },
+    "EventPublisher": {
+      "file": "events/durability/outboxStore.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["publish"],
+          "reason": "The delivery itself."
+        }
+      ]
+    },
+    "JobAdminPort": {
+      "file": "execution/jobAdmin.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["list", "requeue"],
+          "reason": "What an operator reads and requeues."
+        }
+      ]
+    },
+    "JobProgressPort": {
+      "file": "execution/jobProgress.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["read", "write"],
+          "reason": "The checkpoint a job resumes from."
+        }
+      ]
+    },
+    "JobRetentionPort": {
+      "file": "execution/jobRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes finished jobs in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "JobProgressRetentionPort": {
+      "file": "execution/jobRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes old checkpoints in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "ScheduleWriteStore": {
+      "file": "execution/scheduleCreate.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["createSchedule", "getSchedule", "disableSchedule"],
+          "reason": "The stored schedule."
+        }
+      ]
+    },
+    "ScheduleStore": {
+      "file": "execution/scheduleStore.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["claimDueSchedules", "advanceSchedule"],
+          "reason": "Which firing is next."
+        },
+        {
+          "class": "safety",
+          "methods": ["renewScheduleLease"],
+          "reason": "Proves the claim is still held before a job is created."
+        },
+        {
+          "class": "extra",
+          "methods": ["releaseSchedule"],
+          "reason": "Gives a claim back early; without it the claim lapses by itself."
+        }
+      ]
+    },
+    "CronTimezoneAdapter": {
+      "file": "execution/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["toLocalDateTimeParts", "localToUtc"],
+          "reason": "A firing computed without the time zone would be at a wrong time."
+        }
+      ]
+    },
+    "JobStore": {
+      "file": "execution/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["enqueue", "getById", "getByCorrelationId", "getLatestPriorScheduleExecution", "getByIdempotencyKey", "claimDue", "markSucceeded", "markRetrying", "markFailed", "cancel", "findPending"],
+          "reason": "The stored job and its outcome."
+        },
+        {
+          "class": "safety",
+          "methods": ["start", "renewLease"],
+          "reason": "Proves the claim is still held before the handler runs."
+        },
+        {
+          "class": "extra",
+          "methods": ["release", "countWithoutAuthority", "queueStats"],
+          "reason": "Early release and operator counts; the lease lapses by itself and a count changes no job."
+        }
+      ]
+    },
+    "FeatureFlagProvider": {
+      "file": "feature-flags/featureFlags.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["evaluate"],
+          "reason": "A flag may guard an operation, so an unknown flag is off."
+        }
+      ]
+    },
+    "LegalHoldStore": {
+      "file": "governance/holds.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["active", "shield"],
+          "reason": "Decides whether data may be deleted."
+        },
+        {
+          "class": "data",
+          "methods": ["place", "release"],
+          "reason": "The stored hold."
+        }
+      ]
+    },
+    "GovernanceRequestStore": {
+      "file": "governance/requests.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["insert", "get", "ofSubject", "update"],
+          "reason": "The stored request and its outcome."
+        }
+      ]
+    },
+    "SubjectKeyStore": {
+      "file": "governance/subjectKeys.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["get"],
+          "reason": "Without the key a value stays sealed."
+        },
+        {
+          "class": "data",
+          "methods": ["create", "destroy"],
+          "reason": "The stored key; its deletion is the erasure."
+        }
+      ]
+    },
+    "HealthPort": {
+      "file": "health/health.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["checkLiveness", "checkReadiness"],
+          "reason": "A component that does not answer is not healthy."
+        }
+      ]
+    },
+    "MachineIdentityStore": {
+      "file": "machine-identity/store.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["find"],
+          "reason": "Decides who the caller is."
+        }
+      ]
+    },
+    "ObjectStore": {
+      "file": "object-store/objectStore.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["put", "get", "head", "delete", "signUpload", "signDownload"],
+          "reason": "The stored files."
+        }
+      ]
+    },
+    "OperationAuthorizationPort": {
+      "file": "operation/operationDefinition.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["authorize"],
+          "reason": "Decides whether the caller may do the operation."
+        }
+      ]
+    },
+    "SemanticAtomicBatchProvider": {
+      "file": "persistence/atomicBatchCommands.ts",
+      "inherits": ["PersistenceProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["executeSemanticAtomicBatch"],
+          "reason": "The commit itself."
+        }
+      ]
+    },
+    "ReadRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["findById", "findOneWhere", "countUpTo", "findMany"],
+          "reason": "The rows of the answer."
+        }
+      ]
+    },
+    "InsertRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["insert", "bulkInsert"],
+          "reason": "The write itself."
+        }
+      ]
+    },
+    "VersionedMutationRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["update", "updateOneWhere", "updateOneWhereReturning", "delete", "deleteWhere"],
+          "reason": "The write itself."
+        }
+      ]
+    },
+    "UnversionedMutationRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["update", "updateOneWhere", "updateOneWhereReturning", "updateManyWhere", "delete", "deleteWhere"],
+          "reason": "The write itself."
+        }
+      ]
+    },
+    "VersionedRepository": {
+      "file": "persistence/provider.ts",
+      "inherits": ["ReadRepository", "InsertRepository", "VersionedMutationRepository"]
+    },
+    "UnversionedRepository": {
+      "file": "persistence/provider.ts",
+      "inherits": ["ReadRepository", "InsertRepository", "UnversionedMutationRepository"]
+    },
+    "ConditionalReturningRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["updateOneWhereReturning"],
+          "reason": "The write itself."
+        }
+      ]
+    },
+    "PessimisticLockingRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["findByIdForUpdate"],
+          "reason": "The lock that keeps two writers apart."
+        }
+      ]
+    },
+    "PersistenceProvider": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["repository"],
+          "reason": "Hands out the repositories of the work."
+        }
+      ]
+    },
+    "ScopedPersistenceProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["PersistenceProvider"]
+    },
+    "TenantScopedPersistenceProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["ScopedPersistenceProvider"]
+    },
+    "TenantPersistenceProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["TenantScopedPersistenceProvider"]
+    },
+    "ReadOnlyRepository": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["findById", "findOneWhere", "countUpTo", "findMany"],
+          "reason": "The rows of the answer."
+        }
+      ]
+    },
+    "ReadOnlyPersistenceProvider": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["repository"],
+          "reason": "Hands out the repositories of the work."
+        }
+      ]
+    },
+    "ReadOnlyInteractiveTransactionProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["ReadOnlyPersistenceProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["runInTransaction"],
+          "reason": "The consistent read itself."
+        }
+      ]
+    },
+    "InteractiveTransactionProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["PersistenceProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["runInTransaction"],
+          "reason": "The commit itself."
+        }
+      ]
+    },
+    "TenantScopedAtomicBatchCommandProvider": {
+      "file": "persistence/provider.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["createTenantScopedCommandEncoder"],
+          "reason": "Pins every command to the caller's tenant."
+        }
+      ]
+    },
+    "AtomicBatchProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["PersistenceProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["executeAtomicBatch"],
+          "reason": "The commit itself."
+        }
+      ]
+    },
+    "TenantScopedAtomicBatchProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["PersistenceProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["executeAtomicBatch"],
+          "reason": "The commit itself."
+        }
+      ]
+    },
+    "AtomicBatchCapableProvider": {
+      "file": "persistence/provider.ts",
+      "inherits": ["AtomicBatchProvider", "TenantScopedAtomicBatchProvider"]
+    },
+    "SourceLagPort": {
+      "file": "persistence/readSource.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["readLag"],
+          "reason": "Proves that a replica is fresh enough for the declared consistency."
+        }
+      ]
+    },
+    "SavepointProvider": {
+      "file": "persistence/savepoint.ts",
+      "inherits": ["InteractiveTransactionProvider"],
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["runInSavepoint"],
+          "reason": "A part of the work that can be undone alone."
+        }
+      ]
+    },
+    "TenantScopedIdempotencyPort": {
+      "file": "persistence/scoped.ts",
+      "inherits": ["IdempotencyPort", "TPort", "TransactionalIdempotencyPort", "AtomicBatchIdempotencyPort"]
+    },
+    "StreamingReadRepository": {
+      "file": "persistence/streaming.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["stream"],
+          "reason": "The rows of the answer."
+        }
+      ]
+    },
+    "CursorIntegrityPort": {
+      "file": "query/cursorCodec.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["sign", "verify"],
+          "reason": "Proves that a cursor was issued by this application."
+        }
+      ]
+    },
+    "SearchPort": {
+      "file": "query/search.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["search"],
+          "reason": "The matching keys of the answer."
+        }
+      ]
+    },
+    "QuotaPort": {
+      "file": "quota/quota.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["consume", "inspect"],
+          "reason": "Decides whether the caller may use more."
+        }
+      ]
+    },
+    "RateLimitStore": {
+      "file": "rate-limit/rateLimit.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["increment", "consume"],
+          "reason": "Decides whether the caller may send another request.",
+          "when": {
+            "fail-open": "extra"
+          }
+        }
+      ]
+    },
+    "AtomicRateLimitStore": {
+      "file": "rate-limit/rateLimit.ts",
+      "inherits": ["RateLimitStore"],
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["incrementAtomically", "consumeAtomically"],
+          "reason": "Decides whether the caller may send another request.",
+          "when": {
+            "fail-open": "extra"
+          }
+        }
+      ]
+    },
+    "SecretProvider": {
+      "file": "secrets/secrets.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["resolve"],
+          "reason": "Without the secret nothing is signed, verified or opened."
+        }
+      ]
+    },
+    "AbacPolicyProvider": {
+      "file": "security/abacPolicyProvider.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["resolve"],
+          "reason": "Decides what the caller may read and write."
+        }
+      ]
+    },
+    "EntitlementProvider": {
+      "file": "security/authorizationFacts.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["getEntitlements"],
+          "reason": "Decides what the caller may use."
+        }
+      ]
+    },
+    "RelationshipProvider": {
+      "file": "security/authorizationFacts.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["getRelationshipFacts"],
+          "reason": "Decides what the caller may reach."
+        }
+      ]
+    },
+    "SequenceRetentionPort": {
+      "file": "sequence/retention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes old counters in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "SequenceStore": {
+      "file": "sequence/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["next"],
+          "reason": "The number that is stored with the work."
+        }
+      ]
+    },
+    "MetricsPort": {
+      "file": "telemetry/metrics.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["record"],
+          "reason": "Observes the work."
+        }
+      ]
+    },
+    "TelemetryPort": {
+      "file": "telemetry/telemetry.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["emit"],
+          "reason": "Observes the work."
+        }
+      ]
+    },
+    "TracingPort": {
+      "file": "telemetry/tracing.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["startSpan", "inject", "extract"],
+          "reason": "Observes the work."
+        }
+      ]
+    },
+    "TemporalRetentionPort": {
+      "file": "temporal/retention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes old revisions in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "TemporalHistoryStore": {
+      "file": "temporal/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["append", "saveSnapshot", "latestSnapshot", "revisions"],
+          "reason": "The revisions that are stored with the work."
+        }
+      ]
+    },
+    "WebhookStore": {
+      "file": "webhooks/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["bind", "insertEndpoint", "getEndpoint", "listEndpoints", "updateEndpoint", "deleteDeliveries", "assertDeletable", "deleteEndpoint", "recordEndpointOutcome", "insertDelivery", "getDelivery", "listDeliveries", "updateDelivery", "pruneDeliveries"],
+          "reason": "The endpoints and the delivery state of a webhook."
+        }
+      ]
+    },
+    "WebhookTransport": {
+      "file": "webhooks/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["send"],
+          "reason": "The delivery itself."
+        }
+      ]
+    },
+    "WorkflowChildStore": {
+      "file": "workflow/childWorkflows.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["commitWithChildren", "listUnsettledChildren", "markChildSettled", "listChildren"],
+          "reason": "The children that are created and settled with a step."
+        }
+      ]
+    },
+    "WorkflowInstanceRetentionPort": {
+      "file": "workflow/instanceRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["pruneInstances", "countPrunableInstances"],
+          "reason": "Deletes finished workflows in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "WorkflowSignalRetentionPort": {
+      "file": "workflow/signalRetention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes old signals in bounded steps; a failed step is run again."
+        }
+      ]
+    },
+    "WorkflowStore": {
+      "file": "workflow/store.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["start", "get", "claimDue", "commit", "deliverSignal", "cancel", "getSignal", "getSignalById"],
+          "reason": "The stored workflow and the outcome of its steps."
+        },
+        {
+          "class": "safety",
+          "methods": ["assertLease", "renewLease"],
+          "reason": "Proves the claim is still held before and while a step runs."
+        },
+        {
+          "class": "extra",
+          "methods": ["countWithoutAuthority", "queueStats"],
+          "reason": "Operator counts; a count changes no workflow."
+        }
+      ]
+    },
+    "WorkflowAdminPort": {
+      "file": "workflow/workflowAdmin.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["list", "reopenCompensation", "migrateVersion"],
+          "reason": "What an operator reads and repairs."
+        }
+      ]
+    }
+  }
+}
