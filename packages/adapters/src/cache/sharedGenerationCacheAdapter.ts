@@ -15,7 +15,7 @@ export interface SharedGenerationCacheAdapterArgs {
  * single atomic counter table in the application DB.
  */
 export class SharedGenerationCacheAdapter implements CacheAdapter {
-  readonly capabilities = { tagGenerationConsistency: "linearizable" as const, coherenceScope: "shared" as const }
+  readonly capabilities = { tagGenerationConsistency: "linearizable" as const, coherenceScope: "shared" as const, generationsDecideValidity: true }
   private readonly payload: CacheAdapter
   private readonly generations: TagGenerationStore
 

@@ -56,7 +56,7 @@ export class InMemoryCacheAdapter implements CacheAdapter {
   // tag generations are linearizable, but only within a single JS process.
   // Correctness-critical callers must compose this adapter with a shared
   // generation store (SharedGenerationCacheAdapter) to fence across instances.
-  readonly capabilities = { tagGenerationConsistency: "linearizable" as const, coherenceScope: "process" as const }
+  readonly capabilities = { tagGenerationConsistency: "linearizable" as const, coherenceScope: "process" as const, generationsDecideValidity: true }
   private readonly limits: Record<Namespace, number>
   private readonly maxBytes: number | undefined
   private readonly maxEntryBytes: number | undefined

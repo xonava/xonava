@@ -368,6 +368,14 @@ None at present.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
 
+### Cache writes (0.12)
+
+- **`KvCacheAdapter` alone still writes a tag list per tag and fill.** Its generations are eventual and an advance can be refused (KV allows one write per key and second), so the lists stay as the second path. `SharedGenerationCacheAdapter` and the in-memory adapter write none.
+- **Without lists, `adapter.deleteTag` and `getTagKeys` do not see entries written by `getOrSet`.** Use `CacheService.invalidateTag`. In a best-effort service over those adapters it now throws when the generation cannot be advanced. Invalidated in-memory entries stay until their TTL or eviction.
+- **A KV tag list and value read from before a `deleteTag` can leave a retagged key out of the list,** as in 0.11, until the edge sees the delete. KV tag lists still have no TTL.
+- **A key nonce lives ten value lifetimes.** A value written shortly before its nonce expires is missed early and filled again.
+- **Rolling upgrade from 0.11 (one KV namespace).** Entries, deletes and tag invalidations work in both directions. Three edges: while a 0.11 best-effort service cannot advance a shared generation, its `deleteTag` does not reach entries 0.12 stored without a list; a 0.11 `addToTag` of a value that 0.12 wrote is not covered (both calls of one fill come from one process); and a 0.11 value without a TTL that 0.12 overwrites leaves its `__revision__:` key behind until `clear()`.
+
 ### Cache (0.9)
 
 - **Single-flight is per process.** One `CacheService` per adapter and mode serves every CRUD read and invalidation, so concurrent misses of one key in one process run one resolver. Different processes still each resolve a miss; it is an optimization, never a correctness mechanism.

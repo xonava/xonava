@@ -122,3 +122,61 @@ describe("CacheService round trips", () => {
     expect(peak).toBe(3)
   })
 })
+
+describe("generationsDecideValidity", () => {
+  function declared() {
+    const b = backend()
+    return { ...b, adapter: { ...b.adapter, capabilities: { ...b.adapter.capabilities, generationsDecideValidity: true } } as CacheAdapter }
+  }
+
+  it("writes no membership and still deletes what was listed on invalidation", async () => {
+    const b = declared()
+    const cache = new CacheService({ adapter: b.adapter })
+    await cache.getOrSet("k", async () => 1, ["a"])
+    await cache.invalidateTag("a")
+    expect(b.calls).not.toContain("addToTag")
+    expect(b.calls).toContain("deleteTag")
+  })
+
+  it("is ignored by an adapter without both generation methods", async () => {
+    for (const missing of ["getTagGeneration", "advanceTagGeneration"] as const) {
+      const b = declared()
+      delete b.adapter[missing]
+      const cache = new CacheService({ adapter: b.adapter })
+      await cache.getOrSet("k", async () => 1, ["a"])
+      expect(b.calls).toContain("addToTag")
+      await expect(cache.invalidateTag("a")).resolves.toBeUndefined()
+    }
+  })
+
+  it("lists an entry stored while generations could not be read", async () => {
+    const b = declared()
+    b.adapter.getTagGeneration = async () => { throw new Error("down") }
+    await new CacheService({ adapter: b.adapter }).getOrSet("k", async () => 1, ["a"])
+    expect(b.calls).toContain("addToTag")
+  })
+
+  it("reports a failed advance, with its cause, after deleting what was listed", async () => {
+    const b = declared()
+    const down = new Error("down")
+    b.adapter.advanceTagGeneration = async () => { throw down }
+    const failure = await new CacheService({ adapter: b.adapter }).invalidateTag("a").catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(CacheAdapterError)
+    expect(failure).toMatchObject({ operation: "advanceTagGeneration", cause: down })
+    expect(b.calls).toContain("deleteTag")
+  })
+
+  it("keeps a failed advance best effort on an adapter that does not declare it", async () => {
+    const b = backend()
+    b.adapter.advanceTagGeneration = async () => { throw new Error("down") }
+    await expect(new CacheService({ adapter: b.adapter }).invalidateTag("a")).resolves.toBeUndefined()
+  })
+
+  it.each([[60_000, 1_200_000], [600_000, 6_000_000], [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]])("keeps the nonce ten lifetimes of a %i ms value", async (ttl, nonceTtl) => {
+    const b = backend()
+    const ttls: (number | undefined)[] = []
+    b.adapter.set = async (_key, _value, ttlMs) => { ttls.push(ttlMs) }
+    await new CacheService({ adapter: b.adapter }).getOrSet("k", async () => 1, ["a"], ttl)
+    expect(ttls).toEqual([nonceTtl, ttl])
+  })
+})
