@@ -590,6 +590,11 @@ export interface JobStore {
    * bound (the built-in stores stop at 1000): read any positive value as "some are waiting", not as the exact number.
    */
   countWithoutAuthority?(args: { requester: JobRequester; reach?: "all-tenants" } & IoArgs): Promise<number>
+  /**
+   * Optional. The jobs due at `now` that wait to be claimed, counted up to `limit`, and when the longest waiting of them
+   * became due. Read by `collectQueueMetrics`; it claims nothing.
+   */
+  queueStats?(args: { requester: JobRequester; reach?: "all-tenants"; limit: number; now?: Date } & IoArgs): Promise<import("../telemetry/queueMetrics").QueueStats>
 }
 
 export class JobIdempotencyConflictError extends Error {

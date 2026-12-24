@@ -251,6 +251,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "index jobs_claim_idx (claimable, priority, run_at, id)",
     "index jobs_tenant_claim_idx (claimable, tenant_id, priority, run_at, id)",
     "index jobs_due_idx (status, next_attempt_at, priority)",
+    "index jobs_waiting_idx (status, (COALESCE(next_attempt_at, run_at)))",
     "index jobs_correlation_idx (correlation_id, run_at)",
     "index jobs_completed_idx (status, completed_at)",
     "index jobs_list_idx (scope, tenant_id, id)",

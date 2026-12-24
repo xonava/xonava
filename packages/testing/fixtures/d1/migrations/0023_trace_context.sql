@@ -3,4 +3,5 @@
 -- SQLite cannot guard ADD COLUMN: apply each ALTER once. One statement per line (D1 exec). Apply after 0022.
 ALTER TABLE framework_workflows ADD COLUMN trace_context TEXT;
 ALTER TABLE jobs ADD COLUMN trace_context TEXT;
+CREATE INDEX IF NOT EXISTS jobs_waiting_idx ON jobs (status, COALESCE(next_attempt_at, run_at));
 INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0023_trace_context', CAST(unixepoch('subsec')*1000 AS INTEGER));

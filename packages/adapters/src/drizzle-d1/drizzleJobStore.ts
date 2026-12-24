@@ -1,3 +1,4 @@
+import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/telemetry"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
@@ -671,6 +672,21 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       .set({ status: "pending", attempts: 0, nextAttemptAt: new Date(), startedAt: null, completedAt: null, resultPayload: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
       .where(and(eq(this.jobs.id!, args.jobId), inArray(this.jobs.status!, [...REQUEUEABLE_JOB_STATUSES]), ...this.requesterFilters(args.requester)))
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "INVALID_STATE" }
+  }
+
+  async queueStats(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants"; limit: number; now?: Date }): Promise<QueueStats> {
+    assertQueueStatsLimit(args.limit)
+    const reach = args.reach === undefined ? undefined : validateJobClaimFairness({ reach: args.reach }, args.requester).reach
+    const j = this.jobs
+    const due = sql`COALESCE(${j.nextAttemptAt ?? j.runAt!}, ${j.runAt!})`
+    const now = sql.param(args.now ?? new Date(), j.runAt!)
+    const times: Date[] = []
+    // One read per status, so each is a range of the (status, due) index in due order.
+    for (const status of ["pending", "retrying"]) {
+      const rows = await this.db.select({ due: due.mapWith(j.runAt!) }).from(this.jobsTable).where(and(eq(j.status!, status), sql`${due} <= ${now}`, this.claimScope(args.requester, reach))).orderBy(sql`${due}`).limit(args.limit).offset(0)
+      for (const row of rows as { due: Date }[]) times.push(row.due)
+    }
+    return summarizeQueue(times, args.limit)
   }
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants" }): Promise<number> {

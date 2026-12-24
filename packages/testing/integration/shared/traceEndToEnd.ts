@@ -2,6 +2,7 @@ import { expect } from "vitest"
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace-base"
 import { createOpenTelemetryTracing } from "@xonava/adapters/opentelemetry"
 import { createEnvelopeFromOutboxRecord, createDurableOutboxRecord, deliverOutboxMessage, type OutboxRecord, type OutboxStore } from "@xonava/core/events"
+import { collectQueueMetrics } from "@xonava/core/telemetry"
 import { createJobRegistry, createScheduleFromOperation, dispatchDueJobs, materializeDueSchedules, type JobExecutionContext, type JobStore, type ScheduleStore, type ScheduleWriteStore } from "@xonava/core/execution"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, workflowChildSignalName, type WorkflowStepContext, type WorkflowStore } from "@xonava/core/workflow"
@@ -155,4 +156,25 @@ export async function assertTraceFromRequestToScheduledChildJob(harness: TraceEn
   // No request data in any span.
   const serialized = JSON.stringify(spans.map((span) => ({ name: span.name, attributes: span.attributes, events: span.events })))
   for (const secret of [`${prefix}-order`, `${prefix}-key`, scheduleId, names.parentId, "actor-1", "trace.test"]) expect(serialized).not.toContain(secret)
+
+  // Queue metrics over what now waits in the same stores: due items only, oldest first, claimed ones excluded.
+  const measured: [string, number, Record<string, string>][] = []
+  const metrics = { record: (metric: { name: string }, value: number, labels: Record<string, string>) => { measured.push([metric.name, value, { ...labels }]) } }
+  const queues = { metrics, jobs: { store: harness.jobStore, requester }, workflows: { store: harness.workflowStore }, outbox: { store: harness.deliveryStore } }
+  expect(await collectQueueMetrics(queues)).toEqual({ jobs: { depth: 0, oldestDueAt: null }, workflows: { depth: 0, oldestDueAt: null }, outbox: { depth: 0, oldestDueAt: null } })
+  const now = Date.now()
+  const due = [new Date(now - 60_000), new Date(now - 30_000), new Date(now + 3_600_000)]
+  for (const runAt of due) await harness.jobStore.enqueue({ requester, job: { executionScope: { kind: "platform", platformKey: "test" } as never, jobType: names.child, jobVersion: 1, payload: {}, runAt }, authority: authority! })
+  for (const id of ["a", "b"]) await harness.workflowStore.start({ id: `${prefix}-wait-${id}`, workflowType: names.spawned, workflowVersion: 1, executionScope: { kind: "platform", platformKey: "test" } as never, initialStep: "only", variables: {} })
+  await harness.deliveryStore.append({ envelope: createEnvelopeFromOutboxRecord({ ...record, id: `${prefix}-second`, occurredAt: new Date(now - 45_000) } as OutboxRecord), scopeId: record.scopeId!, idempotencyKey: `${prefix}-second`, state: "pending", attempt: 0, claim: null })
+  const waiting = await collectQueueMetrics(queues)
+  expect(waiting.jobs!.depth).toBe(2)
+  expect(Math.abs(waiting.jobs!.oldestDueAt!.getTime() - due[0]!.getTime())).toBeLessThan(1_000)
+  expect(waiting.workflows!.depth).toBe(2)
+  expect(Math.abs(waiting.workflows!.oldestDueAt!.getTime() - now)).toBeLessThan(60_000)
+  expect(waiting.outbox).toEqual({ depth: 1, oldestDueAt: new Date(now - 45_000) })
+  expect((await collectQueueMetrics({ ...queues, limit: 1 })).jobs!.depth).toBe(1)
+  expect(measured.filter(([name]) => name === "xonava.queue.depth").length).toBe(9)
+  await harness.workflowStore.claimDue({ workerId: `${prefix}-holder`, limit: 1, leaseDurationMs: 60_000 })
+  expect((await collectQueueMetrics(queues)).workflows!.depth).toBe(1)
 }

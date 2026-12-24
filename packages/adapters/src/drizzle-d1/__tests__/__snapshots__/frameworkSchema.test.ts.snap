@@ -242,6 +242,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column completed_at integer [SQLiteTimestamp]",
     "unique index jobs_idempotency_uq (idempotency_scope, idempotency_key)",
     "index jobs_due_idx (status, next_attempt_at, priority)",
+    "index jobs_waiting_idx (status, COALESCE(next_attempt_at, run_at))",
     "index jobs_correlation_idx (correlation_id, run_at)",
     "index jobs_completed_idx (status, completed_at)",
     "index jobs_list_idx (scope, tenant_id, id)",

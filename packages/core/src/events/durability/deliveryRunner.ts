@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../../telemetry/metrics"
 import { guardStop } from "../../operation/ioGuard"
 import { INBOX_IO, OUTBOX_STORE_IO } from "../../operation/ioPorts"
 import { CancelledError, ConfigurationError, FrameworkCoreError, StaleClaimError, TimeoutError } from "../../domain/errors"
@@ -98,13 +99,17 @@ export interface DeliverOutboxMessageArgs {
   readonly random?: () => number
   /** Optional tracing: a consumer span, child of the span that appended the record (its envelope's `traceContext`). */
   readonly tracing?: TracingPort
+  /** Optional metrics: the attempt count and the lag behind the event, per event type and outcome, of each claimed delivery. */
+  readonly metrics?: MetricsPort
 }
 
 export async function deliverOutboxMessage(args: DeliverOutboxMessageArgs): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord | null }> {
   // The span starts once the claim yields the envelope (its trace context is the parent) and ends with the delivery outcome.
   let span: SpanHandle | undefined
+  let claimed: EventEnvelope | undefined
   try {
     const result = await deliverOutboxMessageTraced(args, (envelope) => {
+      claimed = envelope
       const tracing = guardTracing(args.tracing)
       const parent = tracing.extract(envelope.traceContext ?? {})
       span = tracing.startSpan(SPAN_NAMES.outboxDeliver, { kind: "consumer", ...(parent !== undefined ? { parent } : {}), attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(envelope.eventType) } })
@@ -114,11 +119,18 @@ export async function deliverOutboxMessage(args: DeliverOutboxMessageArgs): Prom
       if (result.outcome === "published") endSpanOk(span)
       else endSpanFailed(span, { code: `DELIVERY_${result.outcome.toUpperCase()}`, className: "DeliveryOutcome" })
     }
+    if (args.metrics !== undefined && claimed !== undefined) recordDeliveryMetrics(args.metrics, claimed, result.outcome, result.record?.attempt)
     return result
   } catch (error) {
     if (span) endSpanError(span, error)
     throw error
   }
+}
+
+function recordDeliveryMetrics(metrics: MetricsPort, envelope: EventEnvelope, outcome: DeliveryOutcome, attempt: number | undefined): void {
+  const labels = { [METRIC_LABELS.eventType]: String(envelope.eventType), [METRIC_LABELS.outcome]: outcome }
+  if (attempt !== undefined) recordMetric(metrics, METRIC_NAMES.outboxDeliveryAttempts, attempt, labels)
+  recordMetric(metrics, METRIC_NAMES.outboxDeliveryLag, Math.max(0, Date.now() - Date.parse(envelope.occurredAt)) / 1000, labels)
 }
 
 async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startDeliverSpan: (envelope: EventEnvelope) => SpanHandle): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord | null }> {

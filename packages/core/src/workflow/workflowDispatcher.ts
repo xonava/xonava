@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, startTimer, type MetricsPort } from "../telemetry/metrics"
 import { guardStop } from "../operation/ioGuard"
 import { WORKFLOW_STORE_IO } from "../operation/ioPorts"
 import { systemClock, type TimerClock } from "../kernel/clock"
@@ -73,6 +74,8 @@ export interface WorkflowDispatchOptions {
   telemetry?: TelemetryPort
   /** Optional tracing: a `xonava.workflow.claim` span per tick and a `xonava.workflow.step` span per claimed instance. */
   tracing?: TracingPort
+  /** Optional metrics: step duration per workflow type and outcome. */
+  metrics?: MetricsPort
   /**
    * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
@@ -563,12 +566,14 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       const startedIn = parseTraceContext(instance.traceContext)
       const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", ...(startedIn !== undefined ? { parent: startedIn } : {}), attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
       const stepTrace = args.tracing === undefined ? undefined : injectTraceContext(args.tracing, stepSpan)
+      const elapsed = args.metrics === undefined ? undefined : startTimer()
       try { outcome = await runClaim(args, instance, fence, clock, now, stepTrace) } catch (error) {
         endSpanError(stepSpan, error)
         // Counted as failed, and reported: a bare count hides what went wrong.
         outcome = "failed"
         if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.claim_failed", severity: "error", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       }
+      if (elapsed !== undefined) recordMetric(args.metrics, METRIC_NAMES.workflowStepDuration, elapsed(), { [METRIC_LABELS.workflowType]: String(instance.workflowType), [METRIC_LABELS.outcome]: outcome })
       if (outcome === "advanced" || outcome === "compensated") endSpanOk(stepSpan)
       else endSpanFailed(stepSpan, { code: `WORKFLOW_${outcome.toUpperCase().replace("-", "_")}`, className: "WorkflowOutcome" })
       if (outcome === "advanced") result.advanced++

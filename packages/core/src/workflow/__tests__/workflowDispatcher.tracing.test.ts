@@ -17,7 +17,7 @@ function instance(): WorkflowInstance {
   return { id: "wf-SECRET-1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "tenant", tenantId: "tenant-SECRET" }, status: "pending", currentStep: "reserve", variables: { note: "variables-SECRET" }, stepAttempt: 1, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 1, leaseOwner: "worker", claimToken: "token", leaseExpiresAt: new Date(at.getTime() + 600), createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "tenant-SECRET" }) } as WorkflowInstance
 }
 
-function run(execute: (context: WorkflowStepContext) => Promise<WorkflowStepResult>, tracing: TracingPort | undefined, failClaim = false, stored: Partial<WorkflowInstance> = {}) {
+function run(execute: (context: WorkflowStepContext) => Promise<WorkflowStepResult>, tracing: TracingPort | undefined, failClaim = false, stored: Partial<WorkflowInstance> = {}, metrics?: import("../../telemetry/metrics").MetricsPort) {
   const claim: WorkflowClaim = { instance: { ...instance(), ...stored }, fence: workflowFence("wf-SECRET-1", "worker", "token") }
   const store = {
     claimDue: async () => { if (failClaim) throw new TypeError("db down"); return [claim] },
@@ -25,7 +25,7 @@ function run(execute: (context: WorkflowStepContext) => Promise<WorkflowStepResu
   } as unknown as WorkflowStore
   const registry = createWorkflowRegistry()
   registry.register(defineWorkflow({ type: "order", version: 2, initialStep: "reserve", steps: { reserve: { name: "reserve", datasource: "primary", execute, retry: { maxAttempts: 1, initialDelayMs: 1, backoffMultiplier: 1, maxDelayMs: 1, jitter: "none" } } }, decodeVariables: (value) => value as Record<string, unknown> }))
-  return dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, ...(tracing === undefined ? {} : { tracing }) })
+  return dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, ...(tracing === undefined ? {} : { tracing }), ...(metrics === undefined ? {} : { metrics }) })
 }
 
 describe("workflow dispatcher spans", () => {
@@ -73,5 +73,13 @@ describe("workflow dispatcher spans", () => {
     let present = true
     await run(async (context) => { present = "traceContext" in context; return { kind: "complete" } }, undefined)
     expect(present).toBe(false)
+  })
+})
+
+describe("workflow dispatcher metrics", () => {
+  it("records the step duration by workflow type and outcome", async () => {
+    const records: [string, Record<string, string>][] = []
+    await run(async () => ({ kind: "complete" }), undefined, false, {}, { record: (metric, _value, labels) => { records.push([metric.name, { ...labels } as Record<string, string>]) } })
+    expect(records).toEqual([["xonava.workflow.step.duration", { "xonava.workflow.type": "order", "xonava.outcome": "advanced" }]])
   })
 })

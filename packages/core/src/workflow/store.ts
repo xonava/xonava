@@ -85,6 +85,11 @@ export interface WorkflowStore {
   claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }, io?: IoContext): Promise<readonly WorkflowClaim[]>
   /** Optional: how many non-terminal instances have no stored execution authority (what `requireAuthority` leaves unclaimed). A store may stop counting at a bound; read any positive value as "some are waiting". */
   countWithoutAuthority?(io?: IoContext): Promise<number>
+  /**
+   * Optional. The instances that wait for a worker, counted up to `limit`, and since when the longest waiting of them has.
+   * Read by `collectQueueMetrics`; it claims nothing.
+   */
+  queueStats?(args: { limit: number }, io?: IoContext): Promise<import("../telemetry/queueMetrics").QueueStats>
   /** Proves that the claim is still current immediately before external activity execution. */
   assertLease(fence: WorkflowFence, io?: IoContext): Promise<boolean>
   /** Monotonically extends a current, unexpired claim. Returns false for a stale fence. */

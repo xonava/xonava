@@ -166,6 +166,8 @@ export interface CreateOperationContextArgs {
   telemetry?: TelemetryPort
   /** Optional distributed tracing (see TracingPort); no spans without it. */
   tracing?: import("../telemetry/tracing").TracingPort
+  /** Optional metrics (see MetricsPort). */
+  metrics?: import("../telemetry/metrics").MetricsPort
   /**
    * The span or context each operation run of this environment is a child of: an HTTP request span, or the `traceContext` of a
    * job or workflow step. Never pass a caller's header here unless you trust the caller.
@@ -187,12 +189,14 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
       idGenerator: providedServices.idGenerator,
       telemetry: providedServices.telemetry,
       ...(providedServices.tracing !== undefined ? { tracing: providedServices.tracing } : {}),
+      ...(providedServices.metrics !== undefined ? { metrics: providedServices.metrics } : {}),
     })
     : createOperationServices({
     ...(args.clock !== undefined ? { clock: args.clock } : {}),
     ...(args.idGenerator !== undefined ? { idGenerator: args.idGenerator } : {}),
     ...(args.telemetry !== undefined ? { telemetry: args.telemetry } : {}),
     ...(args.tracing !== undefined ? { tracing: args.tracing } : {}),
+    ...(args.metrics !== undefined ? { metrics: args.metrics } : {}),
   })
   const executionBudget = validateExecutionBudget(args.executionBudget ?? DEFAULT_EXECUTION_BUDGET)
   return {

@@ -169,6 +169,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     uniqueIndex(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_waiting_idx`).on(t.status, sql`COALESCE(next_attempt_at, run_at)`),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
     index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),

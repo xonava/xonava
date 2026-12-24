@@ -285,7 +285,9 @@ Newest version first. Each note names what fails after the upgrade and the steps
 ### Upgrading to 0.12.0: from 0.11.x
 
 Apply one migration on your database before deploying; the schema version check lists it. It adds the nullable `trace_context`
-text column to the framework's job and workflow tables, for [tracing](../spec/telemetry.md#distributed-tracing).
+text column to the framework's job and workflow tables, for [tracing](../spec/telemetry.md#distributed-tracing), and the
+`jobs_waiting_idx` index that [queue metrics](../spec/telemetry.md#queue-depth-and-age) read. On PostgreSQL the index build blocks
+writes to `jobs` while it runs; on a large table create it beforehand with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 
 | Database   | Migration                | Notes                              |
 |------------|--------------------------|------------------------------------|
@@ -294,7 +296,7 @@ text column to the framework's job and workflow tables, for [tracing](../spec/te
 | D1         | `0023_trace_context.sql` | Apply exactly once, after `0022`   |
 
 If you declare these tables yourself and map no `traceContext` column, nothing breaks: jobs and instances start new traces.
-Nothing else changes until you configure a tracing port. If an exhaustive `switch` of yours covers `SpanKind`, add `server`.
+Nothing else changes until you configure a tracing or metrics port. If an exhaustive `switch` of yours covers `SpanKind`, add `server`.
 
 ### Upgrading to 0.11.0: from 0.10.x
 

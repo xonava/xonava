@@ -129,3 +129,31 @@ describe("handler helpers", () => {
     expect(() => assertFrameworkAdapterDeps({ ...deps, trustIncomingTrace: true })).not.toThrow()
   })
 })
+
+describe("request metrics", () => {
+  const recordingMetrics = () => {
+    const records: [string, Record<string, string>][] = []
+    return { records, metrics: { record: (metric: { name: string }, _value: number, labels: Record<string, string>) => { records.push([metric.name, { ...labels }]) } } }
+  }
+
+  it("records the duration by route key, method and status class, with or without tracing", async () => {
+    const { records, metrics } = recordingMetrics()
+    let handed: unknown = "unset"
+    await observeHttpRequest({ metrics }, request(), "items.create", async (span) => { handed = span; return ok() })
+    await expect(observeHttpRequest({ metrics, tracing: recording().port }, request({}, "PROPFIND"), "items.create", async () => { throw new Error("down") })).rejects.toThrow("down")
+    expect(handed).toBeUndefined()
+    expect(records).toEqual([
+      ["xonava.http.request.duration", { "xonava.http.route": "items.create", "xonava.http.method": "POST", "xonava.http.status_class": "2xx" }],
+      ["xonava.http.request.duration", { "xonava.http.route": "items.create", "xonava.http.method": "_OTHER", "xonava.http.status_class": "5xx" }],
+    ])
+    expect(JSON.stringify(records)).not.toContain("SECRET")
+  })
+
+  it("hands the metrics port to the operations and observes handler sets", async () => {
+    const { records, metrics } = recordingMetrics()
+    expect(operationTracing({ metrics }, undefined)).toEqual({ metrics })
+    const observed = observeHttpHandlers({ metrics }, "holds", { list: async (_request: Request) => new Response("") })
+    await observed.list(request())
+    expect(records[0]![1]["xonava.http.route"]).toBe("holds.list")
+  })
+})

@@ -1,3 +1,4 @@
+import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/telemetry"
 import { decodeStoredTraceContext,encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
@@ -59,6 +60,13 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   /** Applies a migration plan issued by core in one compare-and-set on the revision, version, type and status it was read at and on the lease being free (by the database clock); see `WorkflowAdminPort.migrateVersion`. */
   async migrateVersion(plan:WorkflowMigrationPlan):Promise<boolean>{assertIssuedWorkflowMigrationPlan(plan);const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.workflows} SET workflow_version=?,variables=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND workflow_type=? AND workflow_version=? AND revision=? AND status IN (${WORKFLOW_MIGRATABLE_STATUSES.map(()=>"?").join(",")}) AND (lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))`,[plan.toVersion,JSON.stringify(plan.variables),plan.instanceId,plan.workflowType,plan.fromVersion,plan.expectedRevision,...WORKFLOW_MIGRATABLE_STATUSES]);return changed.affectedRows===1}
   async get(id:string){const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.workflows} WHERE id=?`,[id]);return rows[0]?decode(rows[0]):null}
+  async queueStats(args:{limit:number}):Promise<QueueStats>{
+    assertQueueStatsLimit(args.limit)
+    const free="(lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))"
+    const reads=await Promise.all([["updated_at","status='pending'","updated_at"],["wake_at","status='waiting' AND wake_at<=UTC_TIMESTAMP(3)","wake_at"],["COALESCE(wake_at,updated_at)","status='compensating' AND (wake_at IS NULL OR wake_at<=UTC_TIMESTAMP(3))","wake_at"]]
+      .map(([due,where,order])=>this.pool.query<Row[]>(`SELECT ${due} AS due FROM ${this.t.workflows} WHERE ${where} AND ${free} ORDER BY ${order} LIMIT ?`,[args.limit])))
+    return summarizeQueue(reads.flatMap(([rows])=>rows.map((row)=>new Date(row.due as string|Date))),args.limit)
+  }
   async countWithoutAuthority():Promise<number>{const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) AS waiting FROM (SELECT 1 FROM ${this.t.workflows} WHERE authority IS NULL AND status NOT IN ('succeeded','failed','cancelled','compensation_failed') LIMIT ${AUTHORITY_GAP_PROBE_LIMIT}) AS authority_gap`);return Number(rows[0]?.waiting??0)}
   /** The claim transaction rolls back whole on a deadlock, so it is retried: the due-poll keys make concurrent claims lock index entries in different orders. */
   async claimDue(args:{workerId:string;limit:number;leaseDurationMs:number;now?:Date;requireAuthority?:boolean}):Promise<readonly WorkflowClaim[]>{return retryOnMySqlDeadlock(()=>this.claimDueOnce(args),PRUNE_DEADLOCK_RETRIES)}

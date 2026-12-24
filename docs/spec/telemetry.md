@@ -114,3 +114,44 @@ Format, enforced on every read and write (`parseTraceContext`): `traceparent` is
 - The OpenTelemetry bridge leaves a successful span's status unset (OpenTelemetry instrumentation guidance), sets `ERROR` with the framework code as its message on failure, and records an `exception` event with the class name and code.
 
 Traceability: `packages/core/src/telemetry/tracing.ts`; `tracing.test.ts`, `operationTracing.test.ts`, `deliveryTracing.test.ts`, the dispatcher tracing tests, `tracePropagation.test.ts`, `httpTelemetry.test.ts`, the bridge tests and `integration/*/tracePropagation.integration.test.ts` and `traceEndToEnd.integration.test.ts`.
+
+## Metrics
+
+Core has no metrics dependency either. It defines `MetricsPort` (`@xonava/core/telemetry`), and `createOpenTelemetryMetrics(meter)` in `@xonava/adapters/opentelemetry` implements it over an OpenTelemetry meter. Metrics are off until you pass `metrics` to `createOperationContext` / `createOperationServices`, `dispatchDueJobs`, `dispatchWorkflows`, `deliverOutboxMessage`, `new CacheService` and the HTTP adapter dependencies.
+
+```ts
+interface MetricsPort {
+  // Adds to a counter, or records into a histogram or gauge, as metric.kind says. Synchronous; never awaited.
+  record(metric: MetricDefinition, value: number, labels: Readonly<Record<string, string>>): void
+}
+```
+
+`METRIC_NAMES` defines every metric; `createOpenTelemetryMetrics` creates each instrument with that name and unit.
+
+| Metric | Kind, unit | Labels | Recorded |
+|---|---|---|---|
+| `xonava.http.request.duration` | histogram, s | `xonava.http.route`, `xonava.http.method`, `xonava.http.status_class` | every framework HTTP handler call (a thrown error is `5xx`) |
+| `xonava.operation.duration` | histogram, s | `xonava.operation.key`, `xonava.outcome` (`ok`, `error`) | every operation run |
+| `xonava.job.run.duration` | histogram, s | `xonava.job.type`, `xonava.outcome` (the dispatcher's outcome: `succeeded`, `retried`, `dead_letter`, ...) | every claimed job |
+| `xonava.job.attempts` | histogram, {attempt} | the same | the attempt number of the run |
+| `xonava.job.wait.duration` | histogram, s | the same | due to claim, first attempts only (a claim clears the retry time) |
+| `xonava.outbox.delivery.attempts` | histogram, {attempt} | `xonava.event.type`, `xonava.outcome` (the delivery outcome) | every claimed delivery |
+| `xonava.outbox.delivery.lag` | histogram, s | the same | from the event's `occurredAt` to the end of the attempt |
+| `xonava.workflow.step.duration` | histogram, s | `xonava.workflow.type`, `xonava.outcome` | every claimed instance |
+| `xonava.cache.lookups` | counter, {lookup} | `xonava.cache.result` | every `get` and `getOrSet`: `hit`, `miss`, `stale` (invalidated while read), `bypass` (the backend could not be read) |
+| `xonava.queue.depth` | gauge, {item} | `xonava.queue` (`jobs`, `workflows`, `outbox`) | `collectQueueMetrics` |
+| `xonava.queue.oldest_age` | gauge, s | `xonava.queue` | `collectQueueMetrics`; 0 for an empty queue |
+| `xonava.db.duration` | histogram, s | none | reserved; nothing records it yet |
+
+`guardMetrics` wraps every port: it drops a metric outside `METRIC_NAMES`, a label the metric does not declare, a value that is not an identifier (`A-Z a-z 0-9 _ . : / -`, at most 128 characters) and a negative or non-finite number; a label key that reaches 500 distinct values records later new ones as `_OTHER`. A port that throws, rejects or never settles changes no result. No label carries a tenant, user, record id or free text.
+
+### Queue depth and age
+
+```ts
+await collectQueueMetrics({ metrics, jobs: { store: jobStore, requester }, workflows: { store: workflowStore }, outbox: { store: deliveryStore } })
+```
+
+The application calls it on its own interval; the framework never does. It needs `queueStats` on the job and workflow stores (the shipped pg, MySQL and D1 stores have it) and `listDue` on the delivery store, and refuses a store without them. It counts what is due and not taken, up to `limit` (default 1000, at most 10000; 1000 for the outbox): a depth equal to the limit means "at least". Each read is a range of an index. The oldest age is that of the counted items: exact below the limit for jobs and workflows; for the outbox it is the age of the oldest counted event. A pending workflow is measured from its last update.
+
+Traceability: `telemetry/metrics.ts`, `telemetry/queueMetrics.ts`; `metrics.test.ts`, `cacheMetrics.test.ts`, the dispatcher, delivery, operation and HTTP tests, `integration/*/traceEndToEnd.integration.test.ts` and the scale suites.
+

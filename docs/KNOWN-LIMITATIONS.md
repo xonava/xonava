@@ -150,14 +150,15 @@ its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io`
 shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
 existing `signal` and numeric `deadline` options. The atomic-batch execution methods take `io` like every other port: PostgreSQL and MySQL run them in a transaction and inherit its deadline handling, and D1 checks before its batch.
 
-### Tracing
+### Tracing and metrics
 
 - **A schedule's trace starts at its occurrence.** The job continues `xonava.schedule.run`, which is not linked to the request that created the schedule. Rows written before 0.12, and a custom store that drops `traceContext`, start new traces.
 - **Some handlers trace the request only.** Webhook, governance, machine identity and bulk handlers run operations through services with their own environment; those operations are not children of the request span.
 - **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
 - **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
 - **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
-- **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+- **No span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+- **Metrics gaps.** No database time yet. Job wait time is recorded for first attempts only. Queue depth stops at the limit of the call, and its age is that of the counted items. Inbox consumption and schedule runs record no metric.
 
 ### OpenFeature
 

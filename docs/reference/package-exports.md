@@ -15,7 +15,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/bulk` | Bulk import and export: file parsers, definition and job definitions ([guide](../guides/bulk-import-export.md)) |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
-| `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
+| `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation; `MetricsPort`, `METRIC_NAMES`, `collectQueueMetrics` |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
 | `@xonava/core/approval` | Approvals: `createApprovalService`, `approvalRetentionPrune` and the two stored entities ([approvals guide](../guides/approvals.md)) |
@@ -67,7 +67,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 | `@xonava/adapters/secrets` | Secret providers on `fetch` and Web Crypto, no SDK: `createEnvSecretProvider`, `createVaultSecretProvider` (KV v2), `createAwsSecretsManagerProvider`, `createCachingSecretProvider` (`refresh`, `invalidate`), `createSecretValue` ([secrets guide](../guides/secrets.md)) |
-| `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
+| `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator`; `createOpenTelemetryMetrics(meter)`, the core `MetricsPort` |
 | `@xonava/adapters/openfeature` | `createOpenFeatureFlagProvider({ client, flags, ... })`: a Xonava `FeatureFlagProvider` backed by an OpenFeature client; `createXonavaOpenFeatureProvider({ provider })`: an OpenFeature server `Provider` backed by a Xonava provider; `createOpenFeatureTelemetryHook({ telemetry })` (`@openfeature/server-sdk` is an optional peer dependency, loaded only by this subpath; core has no OpenFeature dependency) |
 
 ## Testing

@@ -325,3 +325,18 @@ describe("atomic-batch operations", () => {
     expect("traceContext" in plans[0]!.items.find((item) => item.kind === "outbox")!.record!).toBe(false)
   })
 })
+
+describe("operation metrics", () => {
+  it("records the duration by operation key and outcome", async () => {
+    const records: [string, Record<string, string>][] = []
+    const metrics = { record: (metric: { name: string }, _value: number, labels: Record<string, string>) => { records.push([metric.name, { ...labels }]) } }
+    const { env } = environment({ metrics, auditSinkFactory: undefined })
+    await runOperation({ operation: env, definition: mutation(), input: {} })
+    await expect(runOperation({ operation: env, definition: mutation({ execute: async () => { throw new ValidationError("no") } }), input: {} })).rejects.toThrow("no")
+    expect(records).toEqual([
+      ["xonava.operation.duration", { "xonava.operation.key": "orders.place", "xonava.outcome": "ok" }],
+      ["xonava.operation.duration", { "xonava.operation.key": "orders.place", "xonava.outcome": "error" }],
+    ])
+    expect(JSON.stringify(records)).not.toContain("MARKER")
+  })
+})
