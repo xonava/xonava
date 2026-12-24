@@ -21,7 +21,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 - [Upgrading](guides/upgrading.md): the schema migrations to apply, deployment order, and the breaking-change notes for each version
 - [Find slow and repeated queries](guides/find-slow-queries.md): per-route statement statistics and index advice
 - [Access through related rows](guides/access-through-related-rows.md): "only the appointments you are assigned to", through a link table
-- [Roadmap](ROADMAP.md): what shipped by release, the pace, and what comes next (0.11 and beyond)
+- [Roadmap](ROADMAP.md): what shipped by release, the pace, and what comes next (0.13 and beyond)
 - [Changelog](../CHANGELOG.md): notable changes by release
 - [Contributing](../CONTRIBUTING.md): setup, build, test, and verification commands
 - [Contributor architecture rules](architecture.md#contributor-rules): where code belongs and what it must not import
