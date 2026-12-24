@@ -79,7 +79,7 @@ function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultC
         ...config.uniqueConstraints.map((unique): [string, string[]] => [unique.name!, unique.columns.map((column) => column.name)]),
         ...config.indexes.filter((index) => index.config.unique).map((index): [string, string[]] => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)]),
       ]),
-      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: null }])),
+      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.flatMap((column) => typeof (column as { name?: unknown }).name === "string" ? [(column as { name: string }).name] : []), where: null }])),
       checks: sortedRecord(config.checks.map((check) => [check.name, normalizeSqlExpression(render(check.value))])),
       foreignKeys: sortedRecord(config.foreignKeys.map((key) => [key.getName(), "?"])),
     }]
@@ -109,7 +109,7 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     const catalog = await catalogShapes(pool, DATABASE)
     const drizzle = drizzleShapes(Object.values(createMySqlFrameworkSchema({ database: DATABASE })), DATABASE, collation)
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(29)
+    expect(Object.keys(drizzle)).toHaveLength(30)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertMySqlFrameworkSchemaColumns(pool, { database: DATABASE })).resolves.toBeUndefined()
   })

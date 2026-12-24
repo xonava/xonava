@@ -1,3 +1,5 @@
+import type { SpanHandle } from "@xonava/core/telemetry"
+import { observeHttpRequest, operationTracing } from "../httpTelemetry"
 import { buildBoundedKey } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
@@ -47,10 +49,8 @@ export function createDetailHandler<
   const publicRoute = shared.routes.detail && isPublicRouteBinding(options.requestNormalization, "detail")
   if (publicRoute) assertPublicReadRoute(options, "detail")
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "detail", publicRoute)
-  return async (
-    request: Request,
-    params: Record<string, string>
-  ): Promise<Response> => {
+  const handle = async (request: Request,
+    params: Record<string, string>, traceParent: SpanHandle | undefined): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
       if (!shared.routes.detail)
@@ -103,6 +103,7 @@ export function createDetailHandler<
         runtimeCapabilities: shared.writeRuntimeCapabilities,
         request: requestContext,
         signal: request.signal,
+        ...operationTracing(shared.deps, traceParent),
       })
 
       const structural = buildStructuralScope(
@@ -232,6 +233,8 @@ export function createDetailHandler<
       return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
+  return (request: Request,
+    params: Record<string, string>) => observeHttpRequest(shared.deps, request, options.requestNormalization.routeBindings.detail?.routeKey ?? `${options.moduleKey}.detail`, (traceParent) => handle(request, params, traceParent))
 }
 
 function withReadMetadata(

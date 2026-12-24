@@ -231,7 +231,7 @@ describe("getOrSet cache hits and misses", () => {
     expect(storageKey).toBe(genKey("k", `${nonce}|${generation}`))
     // No nonce existed, so no entry could be read; the service created the nonce, then stored the entry under it.
     expect(vi.mocked(adapter.get).mock.calls).toEqual([[nonceKey("k")], [nonceKey("k")]])
-    expect(vi.mocked(adapter.set).mock.calls).toEqual([[nonceKey("k"), nonce, 120_000], [storageKey, "v", 120_000]])
+    expect(vi.mocked(adapter.set).mock.calls).toEqual([[nonceKey("k"), nonce, 1_200_000], [storageKey, "v", 120_000]])
     expect(nonce).toMatch(/^[0-9a-f-]{36}$/)
     expect(vi.mocked(adapter.addToTag).mock.calls).toEqual([["a", storageKey], ["b", storageKey]])
     expect(vi.mocked(adapter.getTagGeneration!).mock.calls).toEqual([["a"], ["b"], ["a"], ["b"]])

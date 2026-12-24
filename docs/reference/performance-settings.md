@@ -47,6 +47,8 @@ is never refused by the repository.
 | `KvCacheAdapter` `maxTagMembers` | 1 000 (range 1 to 100 000) | the second constructor argument | Members kept in one tag list; the oldest are dropped first. |
 | `createAbacBundleCache` `maxEntries` | 64 | the call | Built ABAC bundles kept. |
 
+Backend writes need no setting. The counts per operation and adapter are in the [cache specification](../spec/cache.md#backend-writes). A key nonce lives ten value lifetimes; this is fixed.
+
 ## Jobs, schedules and workflows
 
 | Setting | Default | Set on | What it bounds |

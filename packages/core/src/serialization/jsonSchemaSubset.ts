@@ -10,7 +10,7 @@ export type JsonSchema = boolean | { readonly [keyword: string]: unknown }
 const annotations = (): ReadonlySet<string> => new Set(["description", "title", "default", "example", "examples", "contentMediaType", "contentSchema", "$comment"])
 const assertions = (): ReadonlySet<string> => new Set([
   "$ref", "type", "enum", "const", "properties", "required", "additionalProperties", "items", "oneOf", "allOf",
-  "minimum", "maximum", "minLength", "maxLength", "pattern", "format", "minItems", "maxItems",
+  "minimum", "maximum", "minLength", "maxLength", "pattern", "format", "minItems", "maxItems", "discriminator",
 ])
 /** `format` values that are asserted; the others are annotations. */
 const uuidPattern = (): RegExp => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -102,9 +102,37 @@ export function validateJsonSchema(schema: JsonSchema, instance: unknown, contex
     }
   }
   if (Array.isArray(schema.allOf)) for (const part of schema.allOf as JsonSchema[]) problems.push(...validateJsonSchema(part, instance, context, path))
-  if (Array.isArray(schema.oneOf)) {
+  if (schema.discriminator !== undefined) problems.push(...validateDiscriminated(schema, instance, context, path))
+  else if (Array.isArray(schema.oneOf)) {
     const matching = (schema.oneOf as JsonSchema[]).filter((option) => validateJsonSchema(option, instance, context, path).length === 0).length
     if (matching !== 1) problems.push(`${path}: matches ${String(matching)} of the oneOf alternatives, expected exactly one`)
   }
   return problems
+}
+
+/** The values a branch allows for its discriminator property: an `enum` or a `const` of strings. */
+function discriminatorValues(branch: JsonSchema, propertyName: string, context: JsonSchemaContext): readonly unknown[] {
+  if (typeof branch === "boolean") return []
+  const target = typeof branch.$ref === "string" ? context.resolve(branch.$ref) : branch
+  const properties = isObject(target) && isObject(target.properties) ? target.properties : {}
+  const property = Object.hasOwn(properties, propertyName) ? properties[propertyName] : undefined
+  if (!isObject(property)) return []
+  return Array.isArray(property.enum) ? property.enum : Object.hasOwn(property, "const") ? [property.const] : []
+}
+
+/**
+ * A `oneOf` with a `discriminator`: the value of the discriminator property picks the branch, and only that branch is checked.
+ * The branches are not tried one by one, so a failure names what is wrong with the branch the caller meant.
+ */
+function validateDiscriminated(schema: { readonly [keyword: string]: unknown }, instance: unknown, context: JsonSchemaContext, path: string): string[] {
+  const { discriminator, oneOf } = schema
+  if (!isObject(discriminator) || typeof discriminator.propertyName !== "string" || Object.keys(discriminator).length !== 1 || !Array.isArray(oneOf)) {
+    throw new Error(`${path}: a discriminator is supported only as { propertyName } next to oneOf`)
+  }
+  const name = discriminator.propertyName
+  if (!isObject(instance)) return [`${path}: expected object, received ${typeOf(instance)}`]
+  if (!Object.hasOwn(instance, name)) return [`${path}: missing required property "${name}"`]
+  const branches = (oneOf as JsonSchema[]).filter((branch) => discriminatorValues(branch, name, context).includes(instance[name]))
+  if (branches.length !== 1) return [`${path}.${name}: ${JSON.stringify(instance[name])} does not name exactly one oneOf alternative`]
+  return validateJsonSchema(branches[0]!, instance, context, path)
 }

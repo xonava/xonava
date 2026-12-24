@@ -2,7 +2,7 @@ import pg from "pg"
 import { getTableColumns } from "drizzle-orm"
 import { pgSchema, pgTable, text } from "drizzle-orm/pg-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { checkDeclaredIndexes, checkFrameworkIndexes, createPgInspector, declaredIndexTargets, frameworkIndexTargets, presentIndexes } from "@xonava/adapters/cli"
+import { checkDeclaredIndexes, checkFrameworkIndexes, createPgInspector, declaredIndexTargets, frameworkIndexTargets, presentIndexes, runExplain } from "@xonava/adapters/cli"
 import { pgCursorSortIndexSql } from "@xonava/adapters/drizzle-pg"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
@@ -50,6 +50,14 @@ describe("doctor looks indexes up in the schema of their table (postgres)", () =
       const names = await presentIndexes(inspector, declaredIndexTargets(input))
       expect(checkDeclaredIndexes(input, names).map((check) => check.status)).toEqual(["pass"])
     }
+  })
+
+  it("plans a declared query on a table outside the search path, and names the schema in the fix", async () => {
+    await admin.query(`INSERT INTO ${OTHER}.elsewhere_items SELECT 'r' || g, 't' || g FROM generate_series(1, 200) g`)
+    await admin.query(`ANALYZE ${OTHER}.elsewhere_items`)
+    const report = await runExplain({ inspector, queries: [{ name: "by title", sql: `SELECT id FROM ${OTHER}.elsewhere_items WHERE title = $1`, params: ["t7"] }], minRows: 100 })
+    expect(report).toMatchObject({ errors: 0, fullScans: 1 })
+    expect(report.queries[0]!.findings[0]).toMatchObject({ table: "elsewhere_items", meaningful: true, suggestion: { statement: `CREATE INDEX "elsewhere_items_title_idx" ON "${OTHER}"."elsewhere_items" ("title");` } })
   })
 
   it("finds the framework's indexes in the configured schema, and stops finding one dropped there", async () => {

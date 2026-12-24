@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../telemetry/metrics"
 import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
@@ -13,6 +14,13 @@ export const MAX_CACHE_TAG_BYTES = 256
 export const MAX_CACHE_TAGS_PER_CALL = 100
 export const DEFAULT_MAX_CACHE_IN_FLIGHT = 1_000
 
+/** Where generations of this instance's own fallback epoch start; no backend generation is spelled this way. */
+const FALLBACK_GENERATION = "fallback:"
+/**
+ * A key nonce lives this many value TTLs, so a refill does not write a new one each time. It is retired by delete() and
+ * set(), never by age; a longer life keeps nothing readable longer, since each value still has its own TTL.
+ */
+const KEY_NONCE_LIFETIMES = 10
 /** Upper bound on a stored key nonce (a UUID is 36 characters). */
 const KEY_NONCE_MAX_LENGTH = 64
 
@@ -277,6 +285,12 @@ export interface CacheCapabilities {
    * holds across the whole fleet, not just one event loop.
    */
   coherenceScope?: "process" | "shared"
+  /**
+   * The adapter's tag generations are its invalidation: they are linearizable and need no membership lists as a second
+   * path. A best-effort cache service then writes no membership for an entry stored under a backend generation, and its
+   * `invalidateTag` throws when the generation could not be advanced, instead of relying on the lists.
+   */
+  generationsDecideValidity?: boolean
 }
 
 export interface CacheConfig {
@@ -303,6 +317,8 @@ export interface CacheConfig {
    * saw an invalidation complete before sending the request could observe.
    */
   recheckOnHit?: boolean
+  /** Optional metrics: one `xonava.cache.lookups` count per `get` and `getOrSet`. */
+  metrics?: MetricsPort
 }
 
 export interface CacheTelemetry {
@@ -348,6 +364,7 @@ export class CacheService {
   private readonly telemetry: TelemetryPort | CacheTelemetry | undefined
   private readonly correctnessCritical: boolean
   private readonly recheckOnHit: boolean
+  private readonly metrics: MetricsPort | undefined
 
   constructor(config: CacheConfig & { adapter: CacheAdapter }) {
     this.adapter = config.adapter
@@ -358,6 +375,7 @@ export class CacheService {
     this.telemetry = config.telemetry
     this.correctnessCritical = config.correctnessCritical === true
     this.recheckOnHit = config.recheckOnHit !== false
+    this.metrics = config.metrics
     if (
       this.correctnessCritical &&
       (this.adapter.capabilities?.tagGenerationConsistency !== "linearizable" ||
@@ -388,13 +406,20 @@ export class CacheService {
       ? await Promise.all([this.getTagGeneration(tags), this.readKeyNonce(key)])
       : [undefined, undefined]
     const joinKey = generation === undefined ? key : this.generationKey(key, generation)
+    let unreadable = false
+    const onUnreadable = () => { unreadable = true }
     const existing = generation === undefined
-      ? await this.read<T>(key)
-      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart))
+      ? await this.read<T>(key, onUnreadable)
+      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart), onUnreadable)
     if (existing !== undefined && this.localClearEpoch === clearEpoch) {
       const currentGeneration = tags.length > 0 && this.recheckOnHit ? await this.getTagGeneration(tags) : generation
-      if (this.localClearEpoch === clearEpoch && currentGeneration === generation) return existing
+      if (this.localClearEpoch === clearEpoch && currentGeneration === generation) {
+        this.countLookup("hit")
+        return existing
+      }
     }
+    // `bypass`: the backend could not be read. `stale`: an entry was there but had been invalidated.
+    this.countLookup(unreadable ? "bypass" : existing !== undefined ? "stale" : "miss")
 
     const inFlightKey = `${clearEpoch}:${joinKey}`
     const pending = this.inFlight.get(inFlightKey)
@@ -425,7 +450,8 @@ export class CacheService {
         if (nonce !== nonceAtStart) return value
         if (nonce === undefined) {
           nonce = crypto.randomUUID()
-          await this.write(this.keyNonceKey(key), nonce, Math.max(effectiveTtlMs, this.defaultTtlMs))
+          const lifetime = Math.max(effectiveTtlMs, this.defaultTtlMs) * KEY_NONCE_LIFETIMES
+          await this.write(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER))
           if (stale()) return value
         }
         storageKey = this.generationKey(key, generation, nonce)
@@ -441,8 +467,11 @@ export class CacheService {
       }
 
       // A correctness-critical cache retires entries through the generation alone: membership lists are never read for
-      // invalidation, so writing them would only cost round trips and storage.
-      if (!this.correctnessCritical) {
+      // invalidation, so writing them would only cost round trips and storage. The same holds when the adapter says so,
+      // except for an entry stored while the backend's generations could not be read: only its membership reaches it
+      // from another instance.
+      const listed = !this.correctnessCritical && (!this.generationsDecideValidity() || generation?.startsWith(FALLBACK_GENERATION))
+      if (listed) {
         await Promise.all(tags.map(async (tag) => {
           try {
             await this.adapter.addToTag(tag, storageKey)
@@ -474,13 +503,21 @@ export class CacheService {
 
   async get<T>(key: string): Promise<T | undefined> {
     assertCacheKey(key)
-    return this.read<T>(key)
+    let unreadable = false
+    const value = await this.read<T>(key, () => { unreadable = true })
+    this.countLookup(unreadable ? "bypass" : value === undefined ? "miss" : "hit")
+    return value
   }
 
-  private async read<T>(key: string): Promise<T | undefined> {
+  private countLookup(result: "hit" | "miss" | "stale" | "bypass"): void {
+    if (this.metrics !== undefined) recordMetric(this.metrics, METRIC_NAMES.cacheLookups, 1, { [METRIC_LABELS.cacheResult]: result })
+  }
+
+  private async read<T>(key: string, onUnreadable?: () => void): Promise<T | undefined> {
     try {
       return await this.adapter.get<T>(key)
     } catch (error) {
+      onUnreadable?.()
       this.reportError("get", key, error)
       if (this.correctnessCritical) throw error
       return undefined
@@ -573,7 +610,7 @@ export class CacheService {
   async invalidateTag(tag: string): Promise<void> {
     assertTag(tag)
     this.requireSharedGeneration([tag])
-    await this.advanceTagGeneration(tag)
+    const failure = await this.advanceTagGeneration(tag)
     // A shared, linearizable generation advance fences every pre-invalidation
     // key across all processes. Do not physically delete tag members in the
     // critical path: a stale tag index must never be allowed to delete a newer
@@ -585,6 +622,12 @@ export class CacheService {
       this.reportError("invalidateTag", tag, error)
       // Cache invalidation is best effort.
     }
+    // Without membership lists nothing else reaches other instances, so the caller must learn it did not happen.
+    if (failure !== undefined && this.generationsDecideValidity()) throw new CacheAdapterError("advanceTagGeneration", { cause: failure })
+  }
+
+  private generationsDecideValidity(): boolean {
+    return this.adapter.capabilities?.generationsDecideValidity === true && this.adapter.getTagGeneration !== undefined && this.adapter.advanceTagGeneration !== undefined
   }
 
   async invalidateTags(tags: string[]): Promise<void> {
@@ -667,7 +710,8 @@ export class CacheService {
     })
   }
 
-  private async advanceTagGeneration(tag: string): Promise<void> {
+  /** Returns the backend's failure in best-effort mode; a correctness-critical service throws it. */
+  private async advanceTagGeneration(tag: string): Promise<unknown> {
     // The backend generation is the shared fence: a value written under an
     // older generation is never read again, so instances sharing a backend
     // keep sharing entries. The instance-local epoch is advanced only when the
@@ -686,7 +730,9 @@ export class CacheService {
         throw new CacheAdapterError("advanceTagGeneration", { cause: error })
       }
       this.advanceLocalFallbackEpoch()
+      return error
     }
+    return undefined
   }
 
   private advanceLocalFallbackEpoch(): void {
@@ -694,7 +740,7 @@ export class CacheService {
   }
 
   private fallbackGeneration(): string {
-    return `fallback:${this.localFallbackEpoch}`
+    return `${FALLBACK_GENERATION}${this.localFallbackEpoch}`
   }
 
   private remoteGeneration(tags: readonly string[], generations: readonly (string | undefined)[], epoch: bigint): string {

@@ -2,7 +2,16 @@ import { ConfigurationError } from "@xonava/core/domain"
 import type { CrudIdempotencyMode } from "./crudRoutes"
 import { PATH_LITERAL } from "./crudRoutes"
 import type { RouteErrorContext } from "./errorResponses"
-import { isContractSchema, type ContractSchemaLike, type InferContractObject, type InferContractSchema } from "./contractSchema"
+import {
+  isContentNode,
+  isContractSchema,
+  type BinaryContent,
+  type ContractSchemaLike,
+  type EmptyContent,
+  type InferContractObject,
+  type InferContractSchema,
+  type TextContent,
+} from "./contractSchema"
 
 declare const TYPES: unique symbol
 
@@ -16,7 +25,16 @@ const PARAMETER_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/
 const TEMPLATE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/
 const EXAMPLE_NAME = /^[A-Za-z0-9._-]{1,64}$/
-const SUCCESS_STATUSES: readonly number[] = [200, 201, 202]
+const SUCCESS_STATUSES: readonly number[] = [200, 201, 202, 204]
+const EMPTY_STATUSES: readonly number[] = [200, 202, 204]
+const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/
+/** Response headers the framework or the transport owns (and `set-cookie`, which a document and a client cannot carry). */
+const RESERVED_HEADERS: ReadonlySet<string> = new Set([
+  "x-request-id", "x-correlation-id", "etag", "retry-after", "set-cookie", "set-cookie2", "content-type", "content-length", "content-encoding",
+  "transfer-encoding", "connection", "keep-alive", "upgrade", "trailer", "te", "date", "server", "vary", "cache-control", "www-authenticate",
+  "x-content-type-options",
+])
+const RESERVED_HEADER_PREFIXES = ["x-xonava-", "access-control-"] as const
 const MAX_EXAMPLES = 32
 
 export type ContractParameters = Readonly<Record<string, ContractSchemaLike>>
@@ -44,6 +62,7 @@ export interface RouteContractInput<
   TErrors extends ContractErrors,
   TIdempotency extends CrudIdempotencyMode | undefined,
   TVersioned extends boolean,
+  TResponseHeaders extends ContractParameters = {},
 > {
   /** The document's `operationId`, and the name the behaviour check reports the route under. Unique in a document. */
   readonly operationId: string
@@ -55,14 +74,19 @@ export interface RouteContractInput<
   readonly tags?: readonly string[]
   /** The path parameters. Each is a required scalar, and the set must equal the `{name}`s of `path`. */
   readonly params?: TParams
-  /** The query parameters: scalars, each optional or required. */
+  /**
+   * The query parameters, each optional or required: scalars, or arrays of scalars with a `maxItems`, sent by repeating the name.
+   * A required array also declares `minItems` of at least 1, because an empty array is sent as no parameter.
+   */
   readonly query?: TQuery
-  /** The JSON request body (POST, PUT and PATCH only). */
+  /** The request body (POST, PUT and PATCH only): a JSON object or `oneOf`, or `binary()` or `text()`. */
   readonly body?: TBody
-  /** The success body. */
+  /** The success body: a JSON schema, `empty()`, `binary()` or `text()`. */
   readonly output: TOutput
-  /** The success status. Defaults to 200. */
-  readonly successStatus?: 200 | 201 | 202
+  /** The success status. Defaults to 200. 204 needs an `empty()` output, which takes 200, 202 or 204. */
+  readonly successStatus?: 200 | 201 | 202 | 204
+  /** The headers a success carries, by name, each a scalar; `.optional()` when it is not always sent. */
+  readonly responseHeaders?: TResponseHeaders
   /**
    * The error codes the route can answer with, by status, beyond the ones the contract implies (401 and 403 for an authenticated
    * route, 400 for input, 413 and 415 for a body, 428 and 409 for a version, 429 for a rate limit, 500, 503 and 504).
@@ -91,7 +115,7 @@ export interface RouteContractInput<
 export type DeclaredCodes<TErrors extends ContractErrors> = [keyof TErrors] extends [never] ? never : TErrors[keyof TErrors] extends readonly (infer TCode)[] ? TCode & string : never
 
 /** The types a contract carries for the client; a phantom, never present at runtime. */
-export interface RouteContractTypes<TParams, TQuery, TBody, TOutput, TCode extends string, TIdempotency, TVersioned extends boolean> {
+export interface RouteContractTypes<TParams, TQuery, TBody, TOutput, TCode extends string, TIdempotency, TVersioned extends boolean, TResponseHeaders = {}> {
   readonly params: TParams
   readonly query: TQuery
   readonly body: TBody
@@ -99,6 +123,7 @@ export interface RouteContractTypes<TParams, TQuery, TBody, TOutput, TCode exten
   readonly code: TCode
   readonly idempotency: TIdempotency
   readonly versioned: TVersioned
+  readonly responseHeaders: TResponseHeaders
 }
 
 /**
@@ -116,7 +141,9 @@ export interface RouteContract<TTypes extends RouteContractTypes<any, any, any, 
   readonly query: ContractParameters
   readonly body: ContractSchemaLike | undefined
   readonly output: ContractSchemaLike
-  readonly successStatus: 200 | 201 | 202
+  readonly successStatus: 200 | 201 | 202 | 204
+  /** The declared success headers; empty for none. */
+  readonly responseHeaders: ContractParameters
   /** The declared codes by status (the status as a string, codes sorted). */
   readonly errors: Readonly<Record<string, readonly string[]>>
   readonly idempotency: CrudIdempotencyMode | undefined
@@ -179,6 +206,40 @@ export function pathTemplateNames(operationId: string, path: string): string[] {
   return names
 }
 
+/** A scalar schema that a URL or a header can carry: any field but json, not nullable. */
+function assertScalar(operationId: string, schema: ContractSchemaLike, where: string, subject: string): void {
+  const { node } = schema
+  if (node.kind !== "field" || node.descriptor.type === "json") fail(operationId, `${where} ${subject} must be a scalar (string, uuid, number, integer, boolean, decimal, datetime, date or enum); an object, an array or json travels in the body.`)
+  if (node.descriptor.nullable === true) fail(operationId, `${where} ${subject} cannot be nullable: it is present or absent.`)
+}
+
+function assertArrayParameter(operationId: string, name: string, schema: ContractSchemaLike): void {
+  const node = schema.node as Extract<ContractSchemaLike["node"], { kind: "array" }>
+  if (node.nullable) fail(operationId, `query parameter "${name}" cannot be nullable: it is present or absent.`)
+  assertScalar(operationId, node.item, "query", `parameter "${name}" items`)
+  if (node.maxItems === undefined || node.maxItems < 1) fail(operationId, `query parameter "${name}" is an array, so it needs a maxItems of at least 1, to bound what a request can carry.`)
+  if (!schema.isOptional && (node.minItems === undefined || node.minItems < 1)) fail(operationId, `query parameter "${name}" is a required array, so it needs a minItems of at least 1: an empty array is sent as no parameter. Or declare it optional().`)
+}
+
+function headerSchemas(operationId: string, headers: unknown): ContractParameters {
+  if (headers === undefined) return Object.freeze({})
+  if (typeof headers !== "object" || headers === null || Array.isArray(headers)) fail(operationId, "responseHeaders must be a record of schemas.")
+  const result: Record<string, ContractSchemaLike> = {}
+  const seen = new Set<string>()
+  for (const name of Object.keys(headers)) {
+    const schema = (headers as Record<string, unknown>)[name]
+    const lower = name.toLowerCase()
+    if (!HEADER_NAME.test(name)) fail(operationId, `responseHeaders "${name}" is not a valid header name.`)
+    if (RESERVED_HEADERS.has(lower) || RESERVED_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) fail(operationId, `responseHeaders cannot declare "${name}": the framework or the transport owns it.`)
+    if (seen.has(lower)) fail(operationId, `responseHeaders declares "${name}" twice (header names ignore case).`)
+    seen.add(lower)
+    if (!isContractSchema(schema)) fail(operationId, `responseHeaders "${name}" must be a schema made with contractSchema.`)
+    assertScalar(operationId, schema, "responseHeaders", `"${name}"`)
+    result[name] = schema
+  }
+  return Object.freeze(result)
+}
+
 function scalarParameters(operationId: string, parameters: unknown, where: "params" | "query"): ContractParameters {
   if (parameters === undefined) return Object.freeze({})
   if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters)) fail(operationId, `${where} must be a record of schemas.`)
@@ -187,9 +248,8 @@ function scalarParameters(operationId: string, parameters: unknown, where: "para
     const schema = (parameters as Record<string, unknown>)[name]
     if (!PARAMETER_NAME.test(name)) fail(operationId, `${where} parameter "${name}" is not a valid name.`)
     if (!isContractSchema(schema)) fail(operationId, `${where} parameter "${name}" must be a schema made with contractSchema.`)
-    const { node } = schema
-    if (node.kind !== "field" || node.descriptor.type === "json") fail(operationId, `${where} parameter "${name}" must be a scalar (string, uuid, number, integer, boolean, decimal, datetime, date or enum); an object, an array or json travels in the body.`)
-    if (node.descriptor.nullable === true) fail(operationId, `${where} parameter "${name}" cannot be nullable: a parameter is present or absent.`)
+    if (where === "query" && schema.node.kind === "array") assertArrayParameter(operationId, name, schema)
+    else assertScalar(operationId, schema, where, `parameter "${name}"`)
     if (where === "params" && schema.isOptional) fail(operationId, `path parameter "${name}" cannot be optional.`)
     result[name] = schema
   }
@@ -249,7 +309,8 @@ export function defineRouteContract<
   const TErrors extends ContractErrors = {},
   const TIdempotency extends CrudIdempotencyMode | undefined = undefined,
   const TVersioned extends boolean = false,
->(input: RouteContractInput<TParams, TQuery, TBody, TOutput, TErrors, TIdempotency, TVersioned>): RouteContract<RouteContractTypes<TParams, TQuery, TBody, TOutput, DeclaredCodes<TErrors>, TIdempotency, TVersioned>> {
+  const TResponseHeaders extends ContractParameters = {},
+>(input: RouteContractInput<TParams, TQuery, TBody, TOutput, TErrors, TIdempotency, TVersioned, TResponseHeaders>): RouteContract<RouteContractTypes<TParams, TQuery, TBody, TOutput, DeclaredCodes<TErrors>, TIdempotency, TVersioned, TResponseHeaders>> {
   if (typeof input !== "object" || input === null) throw new ConfigurationError("A route contract must be an object.")
   const operationId = typeof input.operationId === "string" ? input.operationId : ""
   if (!OPERATION_ID.test(operationId)) throw new ConfigurationError(`Route contract operationId ${JSON.stringify(input.operationId)} must match ${OPERATION_ID.source}.`)
@@ -264,11 +325,19 @@ export function defineRouteContract<
   for (const name of Object.keys(query)) if (name in params) fail(operationId, `"${name}" is both a path and a query parameter.`)
   if (input.body !== undefined) {
     if (!BODY_METHODS.has(input.method)) fail(operationId, `${input.method} takes no request body.`)
-    if (!isContractSchema(input.body) || input.body.node.kind !== "object" || input.body.isOptional || input.body.node.nullable) fail(operationId, "body must be an object schema made with contractSchema.object().")
+    const node = isContractSchema(input.body) && !input.body.isOptional ? input.body.node : undefined
+    const json = (node?.kind === "object" && !node.nullable) || node?.kind === "union"
+    if (!json && node?.kind !== "binary" && node?.kind !== "text") fail(operationId, "body must be an object schema made with contractSchema.object() or oneOf(), or contractSchema.binary() or text().")
   }
   if (!isContractSchema(input.output) || input.output.isOptional) fail(operationId, "output must be a schema made with contractSchema.")
   const successStatus = input.successStatus ?? 200
-  if (!SUCCESS_STATUSES.includes(successStatus)) fail(operationId, "successStatus must be 200, 201 or 202.")
+  if (!SUCCESS_STATUSES.includes(successStatus)) fail(operationId, "successStatus must be 200, 201, 202 or 204.")
+  const outputNode = input.output.node
+  if (successStatus === 204 && outputNode.kind !== "empty") fail(operationId, "a 204 has no body, so output must be contractSchema.empty().")
+  if (outputNode.kind === "empty" && !EMPTY_STATUSES.includes(successStatus)) fail(operationId, "an empty() output takes the successStatus 200, 202 or 204.")
+  if (isContentNode(outputNode) && outputNode.kind !== "empty" && (outputNode.mediaTypes.includes("*/*") || outputNode.lengthRequired || outputNode.tooLarge !== 413)) {
+    fail(operationId, `a ${outputNode.kind} output names its media types, and lengthRequired and tooLarge are for request bodies only.`)
+  }
   const idempotency = input.idempotency
   if (idempotency !== undefined && !IDEMPOTENCY_MODES.includes(idempotency)) fail(operationId, `idempotency must be one of ${IDEMPOTENCY_MODES.join(", ")}.`)
   if (write && idempotency === undefined) fail(operationId, `${input.method} is not a safe method: declare idempotency "required", "derived" or "forbidden".`)
@@ -296,6 +365,7 @@ export function defineRouteContract<
     body: input.body,
     output: input.output,
     successStatus,
+    responseHeaders: headerSchemas(operationId, input.responseHeaders),
     errors: normalizeErrors(operationId, input.errors),
     idempotency,
     versioned: input.versioned === true,
@@ -311,10 +381,13 @@ export function defineRouteContract<
 
 /** What a contract implies about its errors: the single input to the error responses the document and the client agree on. */
 export function routeErrorContext(contract: RouteContract): RouteErrorContext {
+  const node = contract.body?.node
+  const raw = node?.kind === "binary" || node?.kind === "text" ? node : undefined
   return {
     authenticated: contract.exposure === "authenticated",
     hasInput: Object.keys(contract.params).length > 0 || Object.keys(contract.query).length > 0 || contract.body !== undefined,
-    hasBody: contract.body !== undefined,
+    hasBody: contract.body !== undefined && raw === undefined,
+    ...(raw === undefined ? {} : { rawBody: { checksMediaType: !raw.mediaTypes.includes("*/*"), tooLarge: raw.tooLarge } }),
     idempotencyRequired: contract.idempotency === "required",
     versioned: contract.versioned,
     rateLimited: contract.rateLimited,
@@ -322,13 +395,22 @@ export function routeErrorContext(contract: RouteContract): RouteErrorContext {
   }
 }
 
+/** What a success answers with: nothing for `empty()`, the unread body for `binary()`, a string for `text()`, else the schema's type. */
+export type ContentOutput<T> = [T] extends [EmptyContent] ? undefined : [T] extends [BinaryContent] ? ReadableStream<Uint8Array> : [T] extends [TextContent] ? string : T
+/** What a request body takes: bytes for `binary()` (a stream only when no length is required), a string for `text()`, else the schema's type. */
+export type ContentInput<T> = [T] extends [BinaryContent<string, infer TStream>]
+  ? Blob | ArrayBuffer | Uint8Array | (TStream extends true ? ReadableStream<Uint8Array> : never)
+  : [T] extends [TextContent] ? string : T
+
 /** The type a contract's output schema describes. */
-export type RouteOutput<TContract> = TContract extends RouteContract<infer TTypes> ? InferContractSchema<TTypes["output"]> : never
+export type RouteOutput<TContract> = TContract extends RouteContract<infer TTypes> ? ContentOutput<InferContractSchema<TTypes["output"]>> : never
+/** The success headers a contract declares. */
+export type RouteResponseHeaders<TContract> = TContract extends RouteContract<infer TTypes> ? InferContractObject<TTypes["responseHeaders"]> : never
 /** The path parameters a contract takes. */
 export type RouteParams<TContract> = TContract extends RouteContract<infer TTypes> ? InferContractObject<TTypes["params"]> : never
 /** The query parameters a contract takes. */
 export type RouteQuery<TContract> = TContract extends RouteContract<infer TTypes> ? InferContractObject<TTypes["query"]> : never
 /** The request body a contract takes, or `never` for none. */
-export type RouteBody<TContract> = TContract extends RouteContract<infer TTypes> ? (TTypes["body"] extends ContractSchemaLike ? InferContractSchema<TTypes["body"]> : never) : never
+export type RouteBody<TContract> = TContract extends RouteContract<infer TTypes> ? (TTypes["body"] extends ContractSchemaLike ? ContentInput<InferContractSchema<TTypes["body"]>> : never) : never
 /** The error codes the contract declares (not the ones its flags imply). */
 export type RouteCodes<TContract> = TContract extends RouteContract<infer TTypes> ? TTypes["code"] : never

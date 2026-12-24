@@ -1,5 +1,5 @@
 import type { DatabaseInspector } from "./inspector"
-import { fullScansOf, isBounded } from "./planReaders"
+import { fullScansOf, isBounded, type ReadPlan } from "./planReaders"
 import { assertReadOnlyQuery, shapeOf, suggestIndex, UnsafeQueryError } from "./sqlShape"
 
 /** One statement an application declares as its own: a name to report it by, the SQL, and the parameter values the planner should see. */
@@ -21,7 +21,7 @@ export interface ExplainFinding {
   readonly meaningful: boolean
   /** Why the finding is not meaningful, or what it would cost; names no value. */
   readonly detail: string
-  readonly suggestion?: { readonly columns: readonly string[]; readonly statement: string; readonly notes: readonly string[] }
+  readonly suggestion?: { readonly columns: readonly string[]; readonly filterColumns: readonly string[]; readonly orderColumns: readonly string[]; readonly statement: string; readonly notes: readonly string[] }
 }
 
 export interface ExplainQueryReport {
@@ -49,9 +49,27 @@ export interface ExplainReport {
 }
 
 /** A driver error code that is safe to print (`42P01`, `ER_NO_SUCH_TABLE`, `SQLITE_ERROR`); anything else is not shown. */
-function safeCode(error: unknown): string | undefined {
+export function safeCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code
   return typeof code === "string" && /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : undefined
+}
+
+/** The tables a plan reads whole, each with whether the table is big enough to matter and the index that would serve `sql`. */
+export async function findingsOf(inspector: DatabaseInspector, sql: string, plan: ReadPlan, bounded: boolean, minRows: number): Promise<{ status: ExplainQueryStatus; findings: ExplainFinding[] }> {
+  const findings: ExplainFinding[] = []
+  for (const scan of fullScansOf(plan.accesses, { bounded })) {
+    const rows = await inspector.countUpTo(scan.table, scan.schema, minRows)
+    const meaningful = rows >= minRows
+    const suggested = suggestIndex(inspector.dialect, sql, scan.table, scan.schema)
+    findings.push({
+      table: scan.table, access: scan.kind === "full-scan" ? "full-scan" : "index-walk", meaningful,
+      detail: meaningful
+        ? `${scan.kind === "full-scan" ? "reads every row of" : "walks the whole index of"} ${scan.table}, which has at least ${minRows} rows`
+        : `${scan.table} has fewer than ${minRows} rows, and a planner scans a small table on purpose: this result is not meaningful. Run it against data of production size (or analyze a copy) before acting on it`,
+      ...(suggested === undefined || !meaningful ? {} : { suggestion: { columns: suggested.columns, filterColumns: suggested.filterColumns, orderColumns: suggested.orderColumns, statement: suggested.statement, notes: suggested.notes } }),
+    })
+  }
+  return { status: findings.length === 0 ? "ok" : findings.some((finding) => finding.meaningful) ? "full-scan" : "not-meaningful", findings }
 }
 
 export interface ExplainInput {
@@ -85,21 +103,7 @@ export async function runExplain(input: ExplainInput): Promise<ExplainReport> {
     const shape = shapeOf(query.sql)
     try {
       const plan = await input.inspector.explain(query.sql, query.params ?? [])
-      const scans = fullScansOf(plan.accesses, { bounded: isBounded(shape) })
-      const findings: ExplainFinding[] = []
-      for (const scan of scans) {
-        const rows = await input.inspector.countUpTo(scan.table, scan.schema, minRows)
-        const meaningful = rows >= minRows
-        const suggested = suggestIndex(input.inspector.dialect, query.sql, scan.table, scan.schema)
-        findings.push({
-          table: scan.table, access: scan.kind === "full-scan" ? "full-scan" : "index-walk", meaningful,
-          detail: meaningful
-            ? `${scan.kind === "full-scan" ? "reads every row of" : "walks the whole index of"} ${scan.table}, which has at least ${minRows} rows`
-            : `${scan.table} has fewer than ${minRows} rows, and a planner scans a small table on purpose: this result is not meaningful. Run it against data of production size (or analyze a copy) before acting on it`,
-          ...(suggested === undefined || !meaningful ? {} : { suggestion: { columns: suggested.columns, statement: suggested.statement, notes: suggested.notes } }),
-        })
-      }
-      const status: ExplainQueryStatus = findings.length === 0 ? "ok" : findings.some((finding) => finding.meaningful) ? "full-scan" : "not-meaningful"
+      const { status, findings } = await findingsOf(input.inspector, query.sql, plan, isBounded(shape), minRows)
       reports.push({ name, shape, status, findings, plan: plan.text })
     } catch (error) {
       if (aborted()) throw error

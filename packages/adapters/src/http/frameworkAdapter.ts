@@ -2,6 +2,7 @@ import type { HttpRequestMetadata } from "./trustedClientIp"
 import { createFrameworkErrorHandler, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
 import { setRequestErrorReporter } from "./requestErrorReporter"
 import type { OverloadProtection } from "./overloadProtection"
+import type { RunWithin } from "@xonava/core/execution"
 
 export interface HttpHandlerContext {
   params?: Promise<unknown>
@@ -22,6 +23,26 @@ export interface HttpCrudHandlers {
 export interface HttpAdapterOptions extends FrameworkErrorHandlerOptions {
   /** Refuses requests with 503 while the process is saturated, before authentication and before the body is read. */
   overload?: OverloadProtection
+  /** Runs each handler inside a scope labelled with its method and route pattern, for an observer such as the query monitor. */
+  runWithin?: RunWithin
+}
+
+const VERSION_SEGMENT = /^v\d{1,3}$/
+
+/**
+ * The route pattern of a path when the framework has none: a segment equal to a path parameter becomes `:name`, and any other segment
+ * that looks like an identifier (it holds a digit, or is very long) becomes `:id`, so no record id names a route.
+ */
+export function routePatternOf(pathname: string, params: Readonly<Record<string, unknown>>): string {
+  const named = new Map<string, string>()
+  for (const [name, value] of Object.entries(params)) for (const one of Array.isArray(value) ? value : [value]) if (typeof one === "string") named.set(one, name)
+  return pathname.split("/").map((segment) => {
+    let decoded = segment
+    try { decoded = decodeURIComponent(segment) } catch { /* a malformed escape is matched as written */ }
+    const name = named.get(decoded) ?? named.get(segment)
+    if (name !== undefined) return `:${name}`
+    return (/\d/.test(segment) && !VERSION_SEGMENT.test(segment)) || segment.length > 40 ? ":id" : segment
+  }).join("/")
 }
 
 const metadata = new WeakMap<Request, Readonly<HttpRequestMetadata>>()
@@ -35,9 +56,11 @@ export function setAdapterHttpMetadata(request: Request, value: HttpRequestMetad
   metadata.set(request, Object.freeze({ ...value }))
 }
 
-export async function invokeHttpHandler(handler: HttpHandler, request: Request, params: Record<string, string>, options: HttpAdapterOptions): Promise<Response> {
+export async function invokeHttpHandler(handler: HttpHandler, request: Request, params: Record<string, string>, options: HttpAdapterOptions, route?: string): Promise<Response> {
   setRequestErrorReporter(request, options.reportError)
-  const run = async () => handler(request, { params: Promise.resolve(params) })
+  const within = options.runWithin
+  const handle = async () => handler(request, { params: Promise.resolve(params) })
+  const run = within === undefined ? handle : () => within({ kind: "http", key: `${request.method} ${route ?? routePatternOf(new URL(request.url).pathname, params)}` }, handle)
   try {
     return await (options.overload ? options.overload.handle(request, run) : run())
   } catch (error) {

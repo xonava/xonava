@@ -1,3 +1,4 @@
+import type { TraceContext } from "../telemetry/tracing"
 /**
  * Endpoint management as operations: each action is validated, authorized by the application, audited and scoped to the
  * tenant of the request. A secret appears only in the result of `endpoints.create` and `endpoints.rotate-secret`.
@@ -158,7 +159,7 @@ function batchWrites(store: WebhookStore, commands: AtomicBatchCommand[]): Write
 }
 
 export interface WebhookManagement {
-  run(action: WebhookAction, input: unknown, options: { readonly request: RequestContext; readonly signal?: AbortSignal; readonly deadline?: ExecutionDeadline }): Promise<unknown>
+  run(action: WebhookAction, input: unknown, options: { readonly request: RequestContext; readonly signal?: AbortSignal; readonly deadline?: ExecutionDeadline; /** The trace a delivery this action queues (replay, test) continues. */ readonly traceContext?: TraceContext }): Promise<unknown>
 }
 
 export function createWebhookManagement(options: WebhookManagementOptions): WebhookManagement {
@@ -376,7 +377,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       // A hold placed after the commit keeps them, which is what it is for: the endpoint is gone either way.
       if (batched && action === "endpoints.delete") await runtime.store.deleteDeliveries(scope.tenantId, (result as { id: string }).id).catch((error: unknown) => { if (!(error instanceof LegalHoldError)) throw error })
       // After the commit, so a worker never reads a row that is not there yet. A replay repairs a lost enqueue.
-      for (const record of enqueue) await enqueueWebhookAttempt(runtime, record)
+      for (const record of enqueue) await enqueueWebhookAttempt(runtime, record, undefined, call.traceContext)
       return result
     },
   }

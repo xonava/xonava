@@ -13,12 +13,12 @@ describe("PostgreSQL inspector", () => {
     const { pool, log } = pgPool(() => plan as never)
     const result = await createPgInspector(pool).explain("SELECT * FROM t WHERE a = $1", [7])
     expect(result.accesses).toHaveLength(1)
-    expect(log).toEqual(["connect", "BEGIN READ ONLY", 'EXPLAIN (FORMAT JSON) SELECT * FROM t WHERE a = $1 [7]', "ROLLBACK", "release"])
+    expect(log).toEqual(["connect", "BEGIN READ ONLY", 'EXPLAIN (VERBOSE, FORMAT JSON) SELECT * FROM t WHERE a = $1 [7]', "ROLLBACK", "release"])
   })
   it("rolls back and releases when the plan fails, and rethrows the failure", async () => {
     const { pool, log } = pgPool(() => [], "EXPLAIN")
     await expect(createPgInspector(pool).explain("SELECT 1", [])).rejects.toThrow("boom")
-    expect(log).toEqual(["connect", "BEGIN READ ONLY", "EXPLAIN (FORMAT JSON) SELECT 1 []", "ROLLBACK", "release"])
+    expect(log).toEqual(["connect", "BEGIN READ ONLY", "EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1 []", "ROLLBACK", "release"])
   })
   it("counts a bounded number of rows, quoting the table and schema", async () => {
     const { pool, log } = pgPool(() => [{ n: "1234" }])
@@ -125,7 +125,7 @@ describe("runExplain, exactly", () => {
     const sql = "SELECT * FROM orders WHERE status = ?"
     const report = await runExplain({ inspector: fake(5000), queries: [{ name: "q", sql }] })
     expect(report).toMatchObject({ dialect: "mysql", minRows: 1000, fullScans: 1, notMeaningful: 0, refused: 0, errors: 0 })
-    expect(report.queries[0]).toEqual({ name: "q", shape: sql, status: "full-scan", plan: "T", findings: [{ table: "orders", access: "full-scan", meaningful: true, detail: "reads every row of orders, which has at least 1000 rows", suggestion: { columns: ["status"], statement: "CREATE INDEX `orders_status_idx` ON `orders` (`status`);", notes: [] } }] })
+    expect(report.queries[0]).toEqual({ name: "q", shape: sql, status: "full-scan", plan: "T", findings: [{ table: "orders", access: "full-scan", meaningful: true, detail: "reads every row of orders, which has at least 1000 rows", suggestion: { columns: ["status"], filterColumns: ["status"], orderColumns: [], statement: "CREATE INDEX `orders_status_idx` ON `orders` (`status`);", notes: [] } }] })
     const small = await runExplain({ inspector: fake(999), queries: [{ name: "q", sql }] })
     expect(small.queries[0]!.findings[0]!.detail).toBe("orders has fewer than 1000 rows, and a planner scans a small table on purpose: this result is not meaningful. Run it against data of production size (or analyze a copy) before acting on it")
     expect((await runExplain({ inspector: fake(1000), queries: [{ name: "q", sql }] })).fullScans).toBe(1)

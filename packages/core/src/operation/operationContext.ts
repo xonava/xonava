@@ -1,3 +1,4 @@
+import { bindAuthorityTraceContext, injectTraceContext } from "../telemetry/tracing"
 import { assertMatchingPersistenceScope, createReadOnlyPersistenceProvider, type PersistenceProvider, type ReadOnlyPersistenceProvider } from "../persistence/provider"
 import { defaultAuditSanitizer, type AuditSink, type AuditSinkFactory } from "../events/durability/audit"
 import { requireCapability, requireRuntimeCapability, type RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"
@@ -165,9 +166,18 @@ export interface CreateOperationContextArgs {
   telemetry?: TelemetryPort
   /** Optional distributed tracing (see TracingPort); no spans without it. */
   tracing?: import("../telemetry/tracing").TracingPort
+  /** Optional metrics (see MetricsPort). */
+  metrics?: import("../telemetry/metrics").MetricsPort
+  /**
+   * The span or context each operation run of this environment is a child of: an HTTP request span, or the `traceContext` of a
+   * job or workflow step. Never pass a caller's header here unless you trust the caller.
+   */
+  traceParent?: import("../telemetry/tracing").SpanHandle | import("../telemetry/tracing").TraceContext
   signal?: AbortSignal
   deadline?: ExecutionDeadline
   executionBudget?: ExecutionBudget
+  /** Runs each operation inside a labelled scope, for an observer such as the query monitor. */
+  runWithin?: import("../execution/runWithin").RunWithin
 }
 
 /** Create reusable services and persistence configuration. Effects are run-scoped only. */
@@ -181,12 +191,14 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
       idGenerator: providedServices.idGenerator,
       telemetry: providedServices.telemetry,
       ...(providedServices.tracing !== undefined ? { tracing: providedServices.tracing } : {}),
+      ...(providedServices.metrics !== undefined ? { metrics: providedServices.metrics } : {}),
     })
     : createOperationServices({
     ...(args.clock !== undefined ? { clock: args.clock } : {}),
     ...(args.idGenerator !== undefined ? { idGenerator: args.idGenerator } : {}),
     ...(args.telemetry !== undefined ? { telemetry: args.telemetry } : {}),
     ...(args.tracing !== undefined ? { tracing: args.tracing } : {}),
+    ...(args.metrics !== undefined ? { metrics: args.metrics } : {}),
   })
   const executionBudget = validateExecutionBudget(args.executionBudget ?? DEFAULT_EXECUTION_BUDGET)
   return {
@@ -194,6 +206,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     runtimeCapabilities: args.runtimeCapabilities,
     ...(args.request !== undefined ? { request: args.request } : {}),
     services,
+    ...(args.traceParent !== undefined ? { traceParent: args.traceParent } : {}),
     signal: args.signal ?? new AbortController().signal,
     // The environment is reusable: without an explicit deadline every run gets
     // its own `executionBudget.maxDurationMs` from when it starts.
@@ -208,6 +221,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.outboxSinkFactory !== undefined ? { outboxSinkFactory: args.outboxSinkFactory } : {}),
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
+    ...(args.runWithin !== undefined ? { runWithin: args.runWithin } : {}),
     requireMutationPlan: args.requireMutationPlan !== false,
     strictEffectTyping: args.strictEffectTyping !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
@@ -533,10 +547,10 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
 }
 
 /** Captures deferred-work authority from a running operation's request and (optional) authorization plan; see MutationOperationContext. */
-export function captureOperationExecutionAuthority(operation: Pick<InternalOperationRunContext, "request" | "operationId" | "services">, plan: AuthorizedExecutionPlan | undefined, args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
+export function captureOperationExecutionAuthority(operation: Pick<InternalOperationRunContext, "request" | "operationId" | "services" | "traceSpan">, plan: AuthorizedExecutionPlan | undefined, args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
   const request = operation.request
   if (!request) throw new ConfigurationError("captureExecutionAuthority requires an operation with a request context; deferred work never runs on ambient authority")
-  return createDurableExecutionAuthority({
+  const authority = createDurableExecutionAuthority({
     from: { request },
     causation: { kind: "operation", operationId: operation.operationId, operationKey: request.route.operationKey },
     basis: executionAuthorityBasisFromPlan(plan),
@@ -546,6 +560,8 @@ export function captureOperationExecutionAuthority(operation: Pick<InternalOpera
     ...(args.scope !== undefined ? { scope: args.scope } : {}),
     now: operation.services.clock.now(),
   })
+  if (operation.traceSpan !== undefined) bindAuthorityTraceContext(authority, injectTraceContext(operation.services.tracing, operation.traceSpan))
+  return authority
 }
 
 export function createRepresentationContext(operation: InternalOperationRunContext): RepresentationContext {

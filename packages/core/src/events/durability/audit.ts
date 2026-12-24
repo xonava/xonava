@@ -179,6 +179,8 @@ export interface AuditRecord {
   metadata?: Record<string, unknown>
   /** Why the change was made. May hold personal data; erasable like `actorId`. */
   reason?: string
+  /** Set by the framework for `audit.link: "transaction"`: the sink or batch links the record into its chain with the write. Not a column. */
+  link?: "transaction"
 }
 
 export function buildAuditRecord(args: {
@@ -209,6 +211,8 @@ export function buildAuditRecord(args: {
 
 export interface AuditSink {
   write(record: AuditRecord, io?: IoContext): Promise<void>
+  /** True when `write` links a record with `link: "transaction"` in the same transaction. A sink without it is refused for such records. */
+  readonly linksInTransaction?: boolean
 }
 
 export interface AuditSinkFactory {

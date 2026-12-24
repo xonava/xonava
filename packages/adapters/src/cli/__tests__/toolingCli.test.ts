@@ -253,7 +253,7 @@ describe("rendering, exactly", () => {
       dialect: "postgres", minRows: 1000, fullScans: 1, notMeaningful: 1, refused: 1, errors: 1,
       queries: [
         { name: "ok", shape: "SELECT ?", status: "ok", findings: [] },
-        { name: "scan", shape: "SELECT * FROM t WHERE a = $1", status: "full-scan", findings: [{ table: "t", access: "full-scan", meaningful: true, detail: "reads every row of t, which has at least 1000 rows", suggestion: { columns: ["a"], statement: "CREATE INDEX x;", notes: ["note one"] } }] },
+        { name: "scan", shape: "SELECT * FROM t WHERE a = $1", status: "full-scan", findings: [{ table: "t", access: "full-scan", meaningful: true, detail: "reads every row of t, which has at least 1000 rows", suggestion: { columns: ["a"], filterColumns: ["a"], orderColumns: [], statement: "CREATE INDEX x;", notes: ["note one"] } }] },
         { name: "bare", shape: "SELECT * FROM u", status: "full-scan", findings: [{ table: "u", access: "full-scan", meaningful: true, detail: "reads every row of u" }] },
         { name: "small", shape: "SELECT 1", status: "not-meaningful", findings: [{ table: "s", access: "full-scan", meaningful: false, detail: "s is small" }] },
         { name: "refused", status: "refused", findings: [], message: "refused text" },

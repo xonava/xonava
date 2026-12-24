@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -23,6 +23,7 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   machineIdentityClaims: "machine_identity_claims",
   audit: "audit",
   auditChainMarkers: "audit_chain_markers",
+  auditChainHeads: "audit_chain_heads",
   outbox: "outbox",
   cacheGenerations: "cache_generations",
   idempotency: "idempotency",
@@ -182,6 +183,13 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     mac: id("mac", 64).notNull(),
   }, (t) => [primaryKey({ columns: [t.scope, t.throughSeq] })])
 
+  // One row per chain, taken by writers that link in their transaction and by the chainer (0025, opt-in).
+  const auditChainHeads = table(names.auditChainHeads, {
+    scope: id("scope", 110).primaryKey(),
+    seq: bigintNumber("seq").notNull(),
+    mac: id("mac", 64).notNull(),
+  })
+
   const outbox = table(names.outbox, {
     id: id("id", 100).primaryKey(),
     tenantId: id("tenant_id", 100),
@@ -193,6 +201,10 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     aggregateType: id("aggregate_type", 100).notNull(),
     aggregateId: id("aggregate_id", 100).notNull(),
     payload: json("payload").notNull(),
+    // Sealed outbox rows (0025, opt-in): null on a row written without a sealer. A sealed row keeps the provenance its seal covers.
+    seal: id("seal", 70),
+    sealKid: id("seal_kid", 64),
+    sealedProvenance: json("sealed_provenance"),
     occurredAt: ms("occurred_at").notNull(),
     createdAt: ms("created_at").notNull().default(NOW),
   }, (t) => [
@@ -273,6 +285,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     createdAt: ms("created_at").notNull().default(NOW),
     updatedAt: ms("updated_at").notNull().default(NOW),
     resumeSignalId: id("resume_signal_id", 100),
+    traceContext: text("trace_context"),
     authority: mediumtext("authority"),
     parentId: id("parent_id", 100),
     childKey: id("child_key", 64),
@@ -335,6 +348,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     resultPayload: json("result_payload"),
     metadata: json("metadata"),
     partitionKey: id("partition_key", 255),
+    traceContext: text("trace_context"),
     authority: mediumtext("authority"),
     createdAt: ms("created_at").notNull().default(NOW),
     startedAt: ms("started_at"),
@@ -348,6 +362,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     unique(`${names.jobs}_active_partition_uq`).on(t.activePartition, t.scope, t.activePartitionTenant),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_waiting_idx`).on(t.status, sql`(COALESCE(next_attempt_at, run_at))`),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
     index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
@@ -559,7 +574,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, auditChainHeads, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -575,6 +590,7 @@ export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaAudit: MySqlFrameworkSchema["audit"] = defaults.audit
 export const xonavaAuditChainMarkers: MySqlFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
+export const xonavaAuditChainHeads: MySqlFrameworkSchema["auditChainHeads"] = defaults.auditChainHeads
 export const xonavaOutbox: MySqlFrameworkSchema["outbox"] = defaults.outbox
 export const xonavaCacheGenerations: MySqlFrameworkSchema["cacheGenerations"] = defaults.cacheGenerations
 export const xonavaIdempotency: MySqlFrameworkSchema["idempotency"] = defaults.idempotency

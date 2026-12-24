@@ -105,6 +105,6 @@ describe("cache reliability", () => {
 
   it("declares process scope for the in-memory adapter", () => {
     const cache = new InMemoryCacheAdapter()
-    expect(cache.capabilities).toEqual({ tagGenerationConsistency: "linearizable", coherenceScope: "process" })
+    expect(cache.capabilities).toEqual({ tagGenerationConsistency: "linearizable", coherenceScope: "process", generationsDecideValidity: true })
   })
 })

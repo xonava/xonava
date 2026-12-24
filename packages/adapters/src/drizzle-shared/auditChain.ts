@@ -1,5 +1,5 @@
 import type { Table } from "drizzle-orm"
-import { activateAuditChain, chainAuditRecords, exportAuditChain, publishAuditCheckpoints, verifyAuditChain, type AuditAnchorSink, type AuditChainerOptions, type AuditChainResult, type AuditCheckpoint, type AuditKeyring, type AuditVerification, type AuditVerifyOptions } from "@xonava/core/events"
+import { activateAuditChain, chainAuditRecords, exportAuditChain, publishAuditCheckpoints, verifyAuditChain, type AuditAnchorSink, type AuditChainerOptions, type AuditChainResult, type AuditChainWriter, type AuditCheckpoint, type AuditKeyring, type AuditVerification, type AuditVerifyOptions } from "@xonava/core/events"
 import { classifyPersistenceFailure } from "./errors"
 import { createDrizzleAuditChainStore, type DrizzleAuditChainDialect, type DrizzleAuditChainStore } from "./auditChainStore"
 
@@ -23,11 +23,11 @@ export interface DrizzleAuditChain {
   export(): AsyncGenerator<string>
 }
 
-export function createDrizzleAuditChain(args: { readonly dialect: DrizzleAuditChainDialect; readonly table: Table; readonly markers: Table; readonly keyring: AuditKeyring }): DrizzleAuditChain {
+export function createDrizzleAuditChain(args: { readonly dialect: DrizzleAuditChainDialect; readonly table: Table; readonly markers: Table; readonly keyring: AuditKeyring; readonly exclusive?: AuditChainWriter["exclusive"] }): DrizzleAuditChain {
   const store: DrizzleAuditChainStore = createDrizzleAuditChainStore({ dialect: args.dialect, table: args.table, markers: args.markers, deleteExpiredWhere: async () => { throw new Error("the chain handle does not prune; use the audit retention") } })
   const { keyring } = args
   return Object.freeze({
-    link: (options?: AuditChainerOptions) => chainAuditRecords(store, keyring, options),
+    link: (options?: AuditChainerOptions) => chainAuditRecords(args.exclusive ? { ...store, exclusive: args.exclusive } : store, keyring, options),
     verify: (options?: AuditVerifyOptions) => verifyAuditChain(store, keyring, options),
     publishCheckpoints: (sink: AuditAnchorSink) => publishAuditCheckpoints(store, keyring, sink),
     activate: (options?: { readonly pageSize?: number }) => activateAuditChain(store, keyring, options ?? {}),

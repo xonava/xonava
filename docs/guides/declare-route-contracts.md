@@ -33,13 +33,51 @@ export const assignWarehouse = defineRouteContract({
 })
 ```
 
-- `contractSchema` scalars are entity field descriptors: a `uuid`, `integer`, `decimal`, `datetime`, `enum` or nullable value is described in the document exactly as the same entity field is. Objects refuse properties they do not declare, on the way in and on the way out. Query and path parameters are scalars; structured input travels in the body.
+- `contractSchema` scalars are entity field descriptors: a `uuid`, `integer`, `decimal`, `datetime`, `enum` or nullable value is described in the document exactly as the same entity field is. Objects refuse properties they do not declare, on the way in and on the way out. Path parameters are scalars and query parameters are scalars or arrays of scalars; structured input travels in the body.
 - `idempotency` is required for `POST`, `PUT`, `PATCH` and `DELETE` and refused for `GET`: it is the same policy an operation declares (`required`, `derived`, `forbidden`). Only `required` documents and sends `Idempotency-Key`.
 - `versioned: true` documents and sends `If-Match` (428 without it, 409 for a stale version).
 - `exposure: "public"` documents the route without a security requirement and without 401 and 403.
 - `errors` adds the codes your handler answers with, by status, to the ones the contract implies (a session, a body, a key, a version, a rate limit, and 500, 503 and 504).
 
 A contract is only what `defineRouteContract` returns: a spread copy, a JSON round trip or a cast is refused wherever a contract is read.
+
+### Arrays, files, unions and headers
+
+```ts
+const card = s.object({ kind: s.enum(["card"]), last4: s.string() })
+const bank = s.object({ kind: s.enum(["iban"]), iban: s.string() })
+
+export const exportOrders = defineRouteContract({
+  operationId: "shop.orders.export",
+  method: "GET",
+  path: "/orders/export",
+  query: { status: s.array(s.enum(["open", "closed"]), { minItems: 1, maxItems: 2 }) }, // ?status=open&status=closed
+  output: s.binary({ mediaTypes: ["text/csv"], maxBytes: 10 * 1024 * 1024 }),
+  responseHeaders: { "x-row-count": s.integer({ minimum: 0 }) },
+})
+
+export const setPayment = defineRouteContract({
+  operationId: "shop.orders.setPayment",
+  method: "PUT",
+  path: "/orders/{id}/payment",
+  params: { id: s.uuid() },
+  body: s.oneOf("kind", [card, bank]), // a discriminated union in TypeScript
+  output: s.empty(),
+  successStatus: 204,
+  idempotency: "forbidden",
+})
+```
+
+In a handler, read the request by the same contract, after the caller is admitted:
+
+```ts
+import { readRouteBody, readRouteQuery } from "@xonava/adapters/http"
+
+const { status } = readRouteQuery(exportOrders, request) // ("open" | "closed")[]
+const payment = await readRouteBody(setPayment, request) // the union, validated by "kind"
+```
+
+The client returns a `binary()` response body unread (`result.data` is a `ReadableStream`; `new Response(result.data).blob()` collects it), a `text()` body as a string, an `empty()` one as `undefined`, and the declared headers in `result.responseHeaders`. A `binary()` request body takes a `Blob`, an `ArrayBuffer`, a `Uint8Array` or a stream; pass `contentType` when the route declares several media types. The rules are in [the spec](../spec/openapi.md#arrays-bodies-unions-and-headers).
 
 ## 2. Document it with the CRUD routes
 

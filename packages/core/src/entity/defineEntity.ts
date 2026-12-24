@@ -70,6 +70,8 @@ export interface EntityAuditConfig {
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   fallbackAuditGuarantee?: "best-effort"
+  /** `"transaction"`: link the sealed record into its chain with the write (needs `auditGuarantee: "atomic"`). Default `"deferred"`. */
+  link?: "deferred" | "transaction"
   requiredStateSemantics?: "committed-state"
   /** Why the change was made, read from the operation input (the validated request body is part of it). */
   resolveReason?(args: { input: unknown }): string | null | undefined
@@ -384,7 +386,7 @@ export type BrandedEntityDefinition<
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
-const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "link", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -506,6 +508,7 @@ export function defineEntity<
       ...(input.audit?.required !== undefined ? { required: input.audit.required } : {}),
       ...(input.audit?.auditGuarantee !== undefined ? { auditGuarantee: input.audit.auditGuarantee } : {}),
       ...(input.audit?.fallbackAuditGuarantee !== undefined ? { fallbackAuditGuarantee: input.audit.fallbackAuditGuarantee } : {}),
+      ...(input.audit?.link !== undefined ? { link: input.audit.link } : {}),
       ...(input.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: input.audit.requiredStateSemantics } : {}),
       ...(input.audit?.resolveReason !== undefined ? { resolveReason: input.audit.resolveReason } : {}),
       ...(input.audit?.reasonRequired !== undefined ? { reasonRequired: input.audit.reasonRequired } : {}),

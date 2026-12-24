@@ -1,12 +1,12 @@
 // Compiled source of the code blocks in docs/guides/activate-the-audit-chain.md, the Workers block of
 // field-encryption.md and the direct-handler block of understanding-errors.md. documentationExamples.test.ts checks them.
 import { appendFile } from "node:fs/promises"
-import { createDrizzlePgAuditChain } from "@xonava/adapters/drizzle-pg"
-import { xonavaAuditChainMarkers, xonavaAuditRecords } from "@xonava/adapters/drizzle-pg/schema"
+import { createDrizzleAuditSinkFactory, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgAuditChain, createDrizzlePgOutboxSealing, type createDrizzlePgOutboxStore } from "@xonava/adapters/drizzle-pg"
+import { xonavaAuditChainHeads, xonavaAuditChainMarkers, xonavaAuditRecords, xonavaOutboxEvents as outboxEvents } from "@xonava/adapters/drizzle-pg/schema"
 import { createFetchHandler, type FetchAdapterOptions } from "@xonava/adapters/fetch"
 import { createEnvSecretProvider } from "@xonava/adapters/secrets"
 import { createFieldEncryption, createSecretFieldKeys } from "@xonava/core/encryption"
-import { createAuditKeyring, createAuditSealer, encodeAuditCheckpoint } from "@xonava/core/events"
+import { createAuditKeyring, createAuditSealer, createOutboxSealer, deliverOutboxMessage, encodeAuditCheckpoint, type AuditKeyring, type AuditSealer, type DurableOutboxRecord, type OutboxRecord } from "@xonava/core/events"
 import { secretReference } from "@xonava/core/secrets"
 
 export async function auditChainSetup(db: unknown, env: object) {
@@ -54,3 +54,27 @@ export function reportedHandler(handler: Parameters<typeof createFetchHandler>[0
   // --8<-- end
   return reported
 }
+
+export async function linkWithTheWrite({ db, registry, keyring, auditSealer }: { db: never; registry: never; keyring: AuditKeyring; auditSealer: AuditSealer }) {
+  // --8<-- link
+  const auditInline = { keyring, markers: xonavaAuditChainMarkers, heads: xonavaAuditChainHeads } // D1: keyring and markers
+  createDrizzlePersistenceProvider({ db, registry, auditTable: xonavaAuditRecords, auditSealer, auditInline })
+  const auditSinkFactory = createDrizzleAuditSinkFactory(xonavaAuditRecords, auditSealer, auditInline)
+  const auditChain = createDrizzlePgAuditChain({ db, table: xonavaAuditRecords, markers: xonavaAuditChainMarkers, heads: xonavaAuditChainHeads, keyring })
+  // --8<-- end
+  return { auditSinkFactory, auditChain }
+}
+
+export async function sealedOutbox({ db, keyring, store, publisher, key, owner, leaseMs, record, row, mapOutboxRecord }: SealedOutboxExample) {
+  // --8<-- outbox
+  const outboxSinkFactory = createDrizzleOutboxSinkFactory(outboxEvents, mapOutboxRecord, createOutboxSealer(keyring))
+  const sealing = createDrizzlePgOutboxSealing({ db, table: outboxEvents, markers: xonavaAuditChainMarkers, keyring })
+  // relay: build the envelope from createEnvelopeFromOutboxRecord({ ...record, ...outboxRowSeal(row) })
+  await deliverOutboxMessage({ store, publisher, key, owner, leaseMs, seals: sealing.verifier })
+  // once every writer and relay runs the above:
+  await sealing.activate({ delivery: store })
+  // --8<-- end
+  return outboxSinkFactory
+}
+
+type SealedOutboxExample = Omit<Parameters<typeof deliverOutboxMessage>[0], "seals" | "store"> & { store: ReturnType<typeof createDrizzlePgOutboxStore>; db: never; keyring: AuditKeyring; record: DurableOutboxRecord; row: Record<string, unknown>; mapOutboxRecord: (record: OutboxRecord) => Record<string, unknown> }

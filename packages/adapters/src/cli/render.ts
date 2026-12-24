@@ -1,6 +1,7 @@
 import type { AdminResult, SchemaApplyResult, SchemaStatusView } from "@xonava/core/admin"
 import type { DoctorReport } from "./doctor"
 import type { ExplainReport } from "../explain/explain"
+import type { ExplainShapesReport } from "../explain/fromShapes"
 import type { OpenApiDiff } from "../openapi/diffOpenApi"
 import { formatOpenApiDiff } from "../openapi/diffOpenApi"
 
@@ -121,4 +122,22 @@ export function renderExplain(report: ExplainReport): string {
 export function renderOpenApiDiff(diff: OpenApiDiff): string {
   if (diff.changes.length === 0) return "no changes: the documents describe the same API"
   return `${formatOpenApiDiff(diff)}\n${diff.breaking.length} breaking, ${diff.additive.length} additive`
+}
+
+/** The text of an `explain --from` run: each slow statement with its route or operation, then each table it reads whole and the index for it. */
+export function renderExplainShapes(report: ExplainShapesReport): string {
+  const lines = [`xonava explain --from (${report.dialect}; statements from ${report.slowMs} ms; a table is meaningful from ${report.minRows} rows)`, report.caveat]
+  for (const query of report.queries) {
+    lines.push("", `${query.status.toUpperCase()} ${query.scope.kind} ${query.scope.key}: ${query.calls} calls, max ${Math.round(query.maxMs)} ms`, `  ${query.shape}`)
+    if (query.message !== undefined) lines.push(`  ${query.message}`)
+    for (const finding of query.findings) {
+      lines.push(`  ${finding.detail}`)
+      const suggestion = finding.suggestion
+      if (suggestion === undefined) continue
+      lines.push(`  table ${finding.table}; filter columns: ${suggestion.filterColumns.join(", ") || "none"}; order columns: ${suggestion.orderColumns.join(", ") || "none"}`, `  suggested index (not applied): ${suggestion.statement}`)
+      for (const note of suggestion.notes) lines.push(`  note: ${note}`)
+    }
+  }
+  lines.push("", `${report.queries.length} planned, ${report.skipped} below the threshold, ${report.fullScans} full scans, ${report.errors} not planned.`)
+  return lines.join("\n")
 }

@@ -1,8 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { runSecretProviderConformanceTests } from "@xonava/testing"
 import type { SecretEncoding } from "../request"
 import { createAwsSecretsManagerProvider } from "../awsSecretsManager"
 import { createCachingSecretProvider } from "../cache"
 import { createEnvSecretProvider } from "../env"
+import { createEncryptedFileSecretProvider, openEncryptedSecretsFile } from "../file"
 import { createVaultSecretProvider } from "../vault"
 import { echoingFailure, fakeSecretsManager, fakeServer, fakeVault, MARKER, type AwsStored } from "./fakes"
 
@@ -82,5 +86,29 @@ runSecretProviderConformanceTests("AWS Secrets Manager", async () => {
     failing: { provider: make(broken.url), key: "app/text", marker: MARKER },
     storeRequests: () => server.seen.length,
     close: async () => { await server.close(); await broken.close() },
+  }
+})
+
+runSecretProviderConformanceTests("encrypted file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "wf-secrets-"))
+  const masterKeys = { active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }
+  const path = join(directory, "secrets.json")
+  const file = openEncryptedSecretsFile({ path, masterKeys })
+  await file.set("app/text", "wf-text-1")
+  await file.set("binary", BINARY)
+  await file.set("versioned", "wf-old-1")
+  await file.set("versioned", "wf-new-1")
+  const broken = join(directory, "broken.json")
+  await writeFile(broken, `{"format":"xonava-secrets","version":1,"${MARKER}":"${MARKER}"}`, { mode: 0o600 })
+  return {
+    provider: createEncryptedFileSecretProvider({ path, masterKeys }),
+    providerName: "file",
+    text: { key: "app/text", value: "wf-text-1" },
+    binary: { key: "binary", value: BINARY },
+    missingKey: "absent",
+    versioned: { key: "versioned", old: { version: "1", value: "wf-old-1" }, current: { version: "2", value: "wf-new-1" } },
+    rotate: async () => { await file.set("app/text", "wf-text-2"); return "wf-text-2" },
+    failing: { provider: createEncryptedFileSecretProvider({ path: broken, masterKeys }), key: "app/text", marker: MARKER },
+    close: () => rm(directory, { recursive: true, force: true }),
   }
 })

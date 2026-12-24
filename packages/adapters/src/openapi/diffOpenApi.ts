@@ -87,7 +87,7 @@ const UPPER_BOUNDS = ["maximum", "exclusiveMaximum", "maxLength", "maxItems", "m
 /** Keywords that only describe: a change to them never changes what is valid. */
 const ANNOTATIONS = new Set(["description", "title", "example", "examples", "default", "deprecated", "readOnly", "writeOnly", "externalDocs", "$comment", "xml"])
 /** Keywords this comparison understands; any other keyword that differs is reported as breaking, because it cannot be proven safe. */
-const UNDERSTOOD = new Set(["type", "enum", "format", "properties", "required", "items", "additionalProperties", "oneOf", "anyOf", "allOf", "$ref", "pattern", ...LOWER_BOUNDS, ...UPPER_BOUNDS])
+const UNDERSTOOD = new Set(["type", "enum", "format", "properties", "required", "items", "additionalProperties", "oneOf", "anyOf", "allOf", "$ref", "pattern", "discriminator", ...LOWER_BOUNDS, ...UPPER_BOUNDS])
 
 class Differ {
   private readonly out = new Collector()
@@ -171,13 +171,34 @@ class Differ {
       if (!now) { this.out.add("breaking", "parameter-removed", where, `Parameter ${key} was removed.`); continue }
       if (was.required !== true && now.required === true) this.out.add("breaking", "parameter-made-required", where, `Parameter ${key} became required.`)
       else if (was.required === true && now.required !== true) this.out.add("additive", "parameter-made-optional", where, `Parameter ${key} became optional.`)
-      this.schema(`${where}.schema`, "input", was.schema, now.schema)
+      this.parameterSchema(where, was, now)
     }
     for (const key of after.keys()) {
       if (before.has(key)) continue
       const required = after.get(key)!.required === true
       this.out.add(required ? "breaking" : "additive", required ? "required-parameter-added" : "optional-parameter-added", `${location}.parameters.${key}`, `${required ? "Required" : "Optional"} parameter ${key} was added.`)
     }
+  }
+
+  /** A scalar query parameter may become an array that takes one value: a single value is an array of one. The reverse breaks callers. */
+  private parameterSchema(location: string, before: JsonObject, after: JsonObject): void {
+    const was = asObject(resolveRef(this.base, before.schema))
+    const now = asObject(resolveRef(this.next, after.schema))
+    const wasArray = was.type === "array"
+    const nowArray = now.type === "array"
+    if (before.in === "query" && wasArray !== nowArray) {
+      if (nowArray && !(typeof now.minItems === "number" && now.minItems > 1)) {
+        this.out.add("additive", "parameter-made-array", location, "The parameter now takes several values; one value is still accepted.")
+        this.schema(`${location}.schema.items`, "input", before.schema, now.items)
+      } else {
+        this.out.add("breaking", nowArray ? "parameter-made-array" : "parameter-made-scalar", location, nowArray ? "The parameter now needs several values." : "The parameter no longer takes several values.")
+      }
+      return
+    }
+    for (const keyword of ["style", "explode"] as const) {
+      if (canonical(before[keyword]) !== canonical(after[keyword])) this.out.add("breaking", "parameter-serialization-changed", `${location}.${keyword}`, `${keyword} changed, so values are read differently.`)
+    }
+    this.schema(`${location}.schema`, "input", before.schema, after.schema)
   }
 
   private requestBody(location: string, baseDocument: OpenApiDocument, beforeRaw: Json, nextDocument: OpenApiDocument, afterRaw: Json): void {
@@ -194,21 +215,40 @@ class Differ {
     const now = after as JsonObject
     if (was.required !== true && now.required === true) this.out.add("breaking", "request-body-made-required", location, "The request body became required.")
     else if (was.required === true && now.required !== true) this.out.add("additive", "request-body-made-optional", location, "The request body became optional.")
+    const wasLength = was["x-xonava-length-required"] === true
+    const nowLength = now["x-xonava-length-required"] === true
+    if (wasLength !== nowLength) this.out.add(nowLength ? "breaking" : "additive", nowLength ? "request-length-required" : "request-length-optional", location, nowLength ? "The request must now declare its Content-Length." : "The request no longer needs a Content-Length.")
     this.content(location, "input", asObject(was.content), asObject(now.content))
   }
 
+  /**
+   * A request that stops taking a media type breaks the callers who send it. A response breaks its readers both when it stops
+   * sending one and when it may newly send one, also where it had no body before.
+   */
   private content(location: string, direction: Direction, before: JsonObject, after: JsonObject): void {
+    const side = direction === "input" ? "request" : "response"
     for (const media of Object.keys(before)) {
       const where = `${location}.${media}`
       if (!(media in after)) {
-        this.out.add("breaking", `${direction === "input" ? "request" : "response"}-media-type-removed`, where, `Media type ${media} was removed.`)
+        // A request body that now takes anything still takes this one.
+        if (!(direction === "input" && "*/*" in after)) this.out.add("breaking", `${side}-media-type-removed`, where, `Media type ${media} was removed.`)
         continue
       }
-      this.schema(`${where}.schema`, direction, asObject(before[media]).schema, asObject(after[media]).schema)
+      const was = asObject(before[media])
+      const now = asObject(after[media])
+      if (was["x-xonava-content"] !== now["x-xonava-content"]) this.out.add("breaking", `${side}-content-kind-changed`, where, `The body of ${media} changed between JSON, text and binary.`)
+      this.maxBytes(where, direction, was["x-xonava-max-bytes"], now["x-xonava-max-bytes"])
+      this.schema(`${where}.schema`, direction, was.schema, now.schema)
     }
     for (const media of Object.keys(after)) {
-      if (!(media in before)) this.out.add("additive", `${direction === "input" ? "request" : "response"}-media-type-added`, `${location}.${media}`, `Media type ${media} was added.`)
+      if (!(media in before)) this.out.add(direction === "input" ? "additive" : "breaking", `${side}-media-type-added`, `${location}.${media}`, `Media type ${media} was added.`)
     }
+  }
+
+  private maxBytes(location: string, direction: Direction, before: Json, after: Json): void {
+    if (typeof before !== "number" || typeof after !== "number" || before === after) return
+    const lowered = after < before
+    this.out.add((direction === "input") === lowered ? "breaking" : "additive", lowered ? "max-bytes-lowered" : "max-bytes-raised", `${location}.x-xonava-max-bytes`, `The size limit changed from ${String(before)} to ${String(after)} bytes.`)
   }
 
   private responses(location: string, before: JsonObject, after: JsonObject): void {
@@ -391,8 +431,34 @@ class Differ {
     }
   }
 
+  /** The branches of a discriminated `oneOf` are matched by the values that name them, and compared one with the other. */
+  private discriminated(location: string, direction: Direction, propertyName: string, before: readonly OpenApiJson[], after: readonly OpenApiJson[]): void {
+    const values = (document: OpenApiDocument, branch: OpenApiJson): readonly string[] =>
+      asArray(asObject(asObject(asObject(resolveRef(document, branch)).properties)[propertyName]).enum).filter((value): value is string => typeof value === "string")
+    const was = before.map((branch) => ({ branch, values: values(this.base, branch) }))
+    const now = after.map((branch) => ({ branch, values: values(this.next, branch) }))
+    const shares = (left: readonly string[], right: readonly string[]) => left.some((value) => right.includes(value))
+    for (const entry of was) {
+      const where = `${location}.${entry.values.join("|")}`
+      const matches = now.filter((other) => shares(entry.values, other.values))
+      if (matches.length === 0) this.out.add(direction === "input" ? "breaking" : "additive", "oneOf-alternative-removed", where, `The alternative ${entry.values.join(", ")} was removed.`)
+      for (const match of matches) this.schema(where, direction, entry.branch, match.branch)
+    }
+    for (const entry of now) {
+      if (was.some((other) => shares(entry.values, other.values))) continue
+      this.out.add(direction === "input" ? "additive" : "breaking", "oneOf-alternative-added", `${location}.${entry.values.join("|")}`, `The alternative ${entry.values.join(", ")} was added.`)
+    }
+  }
+
   private composition(location: string, direction: Direction, before: JsonObject, after: JsonObject): void {
-    for (const keyword of ["oneOf", "anyOf"] as const) {
+    const wasName = asObject(before.discriminator).propertyName
+    const nowName = asObject(after.discriminator).propertyName
+    const discriminated = typeof wasName === "string" && wasName === nowName && Array.isArray(before.oneOf) && Array.isArray(after.oneOf)
+    if (discriminated) this.discriminated(`${location}.oneOf`, direction, wasName, asArray(before.oneOf), asArray(after.oneOf))
+    else if (before.oneOf !== undefined && after.oneOf !== undefined && canonical(before.discriminator) !== canonical(after.discriminator)) {
+      this.out.add("breaking", "discriminator-changed", `${location}.discriminator`, "The discriminator changed.")
+    }
+    for (const keyword of discriminated ? ["anyOf"] as const : ["oneOf", "anyOf"] as const) {
       const was = asArray(before[keyword])
       const now = asArray(after[keyword])
       if (before[keyword] === undefined && after[keyword] === undefined) continue

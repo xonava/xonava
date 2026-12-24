@@ -8,6 +8,8 @@ import { createDrizzleMySqlWebhookStore,
 } from "@xonava/adapters/drizzle-mysql"
 import { DrizzleMySqlAuditSink, createDrizzleMySqlAuditChain } from "@xonava/adapters/drizzle-mysql"
 import { createAuditSealer } from "@xonava/core/events"
+import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
+import { createDrizzleMySqlAuditSinkFactory } from "@xonava/adapters/drizzle-mysql"
 import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { applyShippedMySqlMigrations } from "../integration/mysql/frameworkMigrations.js"
@@ -112,6 +114,12 @@ const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildSce
   auditChain: {
     seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleMySqlAuditSink(drizzle(pool) as never, schema.audit, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
     link: () => chainHandle.link(),
+    inline: async (count) => {
+      const inline = { keyring: chainKeyring, markers: schema.auditChainMarkers, heads: schema.auditChainHeads }
+      const provider = createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, registry: { get: () => undefined } as never, auditTable: schema.audit, auditSealer: createAuditSealer(chainKeyring), auditInline: inline } as never) as unknown as InteractiveTransactionProvider
+      const factory = createDrizzleMySqlAuditSinkFactory(schema.audit, createAuditSealer(chainKeyring), inline)
+      await provider.runInTransaction(async (scoped) => { for (const record of Array.from({ length: count }, (_, i) => ({ ...scaleAuditRecord(1000 + i), link: "transaction" as const }))) await factory.create(scoped).write(record) })
+    },
     prune: (request) => createDrizzleMySqlAuditRetention(drizzle(pool) as never, schema.audit, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
   },
   outboxTableRetention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, schema.outbox, { delivery: outbox as never }),

@@ -1,3 +1,4 @@
+import { observeHttpHandlers, type HttpObservability } from "./httpTelemetry"
 import { z } from "zod"
 import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
 import { ConfigurationError, UnauthorizedError, ValidationError, type RequestContext } from "@xonava/core/domain"
@@ -36,7 +37,7 @@ export function createApiKeySessionResolver(machineIdentity: MachineIdentity, op
   }
 }
 
-export interface MachineIdentityHandlerOptions extends FrameworkErrorHandlerOptions {
+export interface MachineIdentityHandlerOptions extends FrameworkErrorHandlerOptions, HttpObservability {
   readonly machineIdentity: MachineIdentity
   /**
    * The request context of a management call: normally `resolveEndpointRequestContext` with your normalization, which also
@@ -117,7 +118,7 @@ export function createMachineIdentityHandlers(options: MachineIdentityHandlerOpt
   })
   const issue = (request: Request, work: (context: RequestContext) => Promise<IssuedApiKey>) => write(request, async (context) => issuedBody(await work(context)), 201)
 
-  return Object.freeze({
+  return observeHttpHandlers(options, "machineIdentity", Object.freeze({
     createAccount: (request: Request) => write(request, async (context) => {
       const body = await bodyOf(request, ["name", "owner", "attributes"])
       const idempotencyKey = request.headers.get("idempotency-key")?.trim()
@@ -147,5 +148,5 @@ export function createMachineIdentityHandlers(options: MachineIdentityHandlerOpt
       const body = await bodyOf(request, ["includeSuccessors"])
       return { items: await machineIdentity.revokeKey(context, { keyId: params.keyId, includeSuccessors: body.includeSuccessors === true }) }
     }),
-  })
+  }))
 }

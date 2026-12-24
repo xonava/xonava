@@ -25,6 +25,8 @@ interface OutboxRecordFields {
    * traced operation; observational only: it is not part of the idempotency fingerprint and a malformed value is ignored.
    */
   traceContext?: TraceContext
+  /** The stored seal of a sealed row (0.12), carried into the envelope when a relay rebuilds the record. Sinks compute their own. */
+  seal?: { readonly mac: string; readonly kid: string }
 }
 
 /**
@@ -136,6 +138,7 @@ export function createEnvelopeFromOutboxRecord(record: OutboxRecord): EventEnvel
     scope: record.scope, correlationId, ...(record.causationId !== undefined ? { causationId: record.causationId } : {}),
     producer: record.producer, provenance: record.provenance, payload: record.payload,
     ...(traceContext !== undefined ? { traceContext } : {}),
+    ...(record.seal !== undefined ? { seal: record.seal } : {}),
   })
 }
 

@@ -1,3 +1,18 @@
+import { createOperationClient } from "@xonava/adapters/client"
+import { createBulkRouteContracts } from "@xonava/adapters/openapi"
+
+export const bulkClient = (baseUrl: string) => createOperationClient(createBulkRouteContracts({ basePath: "/items/bulk" }), { baseUrl })
+
+// A Blob or bytes, not a stream: the upload needs a Content-Length.
+export const uploadCsv = (client: ReturnType<typeof bulkClient>, file: Blob) =>
+  client.upload({ query: { format: "csv" }, body: file, contentType: "text/csv" })
+
+export async function downloadPart(client: ReturnType<typeof bulkClient>, jobId: string, part: number) {
+  const found = await client.exportDownload({ query: { jobId, part } })
+  if (!found.ok) return undefined
+  return { file: await new Response(found.data).blob(), sha256: found.responseHeaders["x-content-sha256"] }
+}
+
 import { createBulk, bulkOpenApiPaths, type BulkRuntime } from "@xonava/adapters/bulk"
 import type { CrudRuntime } from "@xonava/adapters/http"
 import type { CompiledEntityDefinition } from "@xonava/core/entity"

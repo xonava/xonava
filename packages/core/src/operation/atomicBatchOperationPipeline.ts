@@ -59,6 +59,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
   const reason = resolveAuditReason(args.definition.audit, args.input, args.operation.auditSanitizer)
   for (const capability of args.definition.requiredRuntimeCapabilities ?? []) requireRuntimeCapability(args.operation.runtimeCapabilities, capability)
   const semantic = args.definition.commands === "semantic"
+  if (args.definition.audit?.link === "transaction" && provider.capabilities?.auditInlineLink !== true) throw new ConfigurationError(`Audit "${args.definition.audit.action}" refused: it asks for linking in the batch and the provider does not link. Fix: give the provider an audit sealer and the inline chain tables, or remove audit.link.`)
   // A semantic batch is handed to the provider's semantic port, so the provider need not (and may not) offer the opaque one.
   if (semantic) {
     if (!supportsSemanticAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} declares commands: "semantic" and requires a persistence provider with the semanticAtomicBatch capability.`)
@@ -156,6 +157,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
             ? sanitize(audit.extractNewValue({ input, result: prepared.result }) ?? {}) as Record<string, unknown>
             : null,
           ...(reason !== undefined ? { reason } : {}),
+          ...(audit.link === "transaction" ? { link: audit.link } : {}),
         }
         if (semantic) semanticCommands.push(auditCommand(record))
         else items.push({ kind: "audit", record })

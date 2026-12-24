@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
   - [Upgrading to 0.11.1: from 0.11.0](#upgrading-to-0111-from-0110)
   - [Upgrading to 0.11.0: from 0.10.x](#upgrading-to-0110-from-010x)
   - [Upgrading to 0.10.2: from 0.10.1](#upgrading-to-0102-from-0101)
@@ -281,6 +282,34 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.12.0: from 0.11.x
+
+Apply two migrations before deploying; the schema version check lists them.
+
+| Database   | Trace context (first)    | Audit coverage            | Notes                                 |
+|------------|--------------------------|---------------------------|---------------------------------------|
+| PostgreSQL | `0022_trace_context.sql` | `0023_audit_coverage.sql` | Safe to re-run                        |
+| MySQL      | `0024_trace_context.sql` | `0025_audit_coverage.sql` | Apply each exactly once, after `0023` |
+| D1         | `0023_trace_context.sql` | `0024_audit_coverage.sql` | Apply each exactly once, after `0022` |
+
+**Trace context** adds the nullable `trace_context` text column to the framework's job and workflow tables, for
+[tracing](../spec/telemetry.md#distributed-tracing), and the `jobs_waiting_idx` index that
+[queue metrics](../spec/telemetry.md#queue-depth-and-age) read. On PostgreSQL the index build blocks writes to `jobs` while it
+runs; on a large table create it beforehand with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`. If you declare these tables yourself
+and map no `traceContext` column, nothing breaks: jobs and instances start new traces. Nothing else changes until you configure a
+tracing or metrics port. If an exhaustive `switch` of yours covers `SpanKind`, add `server`.
+
+**Audit coverage** creates the `audit_chain_heads` table (PostgreSQL and MySQL) and adds nullable seal columns to the framework
+outbox table (`seal`, `seal_kid`; on MySQL also `sealed_provenance`). Both features are opt-in; without them rows and behaviour
+are as in 0.11. Before an operation declares `audit.link: "transaction"`, upgrade every process, the chainer included: see
+[linking in the transaction](../spec/audit-chain.md#linking-in-the-transaction-012). Before activating sealed outbox rows, run a
+sealer on every writer and a verifier on every relay: see [outbox rows](../spec/audit-chain.md#outbox-rows).
+
+**Cache.** Over `SharedGenerationCacheAdapter` or the in-memory adapter, a best-effort `invalidateTag` now throws when the
+generation cannot be advanced: see [cache writes](../KNOWN-LIMITATIONS.md#cache-writes-012).
+
+**Bulk routes.** Successful answers carry `x-correlation-id`, and an export download without `part` is a 400, not a 404.
 
 ### Upgrading to 0.11.1: from 0.11.0
 
