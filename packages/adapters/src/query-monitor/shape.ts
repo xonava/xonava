@@ -132,6 +132,7 @@ export function normaliseSql(sql: string, dialect: SqlDialect, maxLength: number
 const FORBIDDEN_WORDS = new Set(["merge", "truncate", "drop", "alter", "create", "grant", "revoke", "copy", "call", "execute", "outfile", "dumpfile", "analyze", "explain", "vacuum", "reset", "begin", "commit", "rollback", "savepoint", "release", "pragma", "attach", "detach", "listen", "notify", "load", "handler", "prepare", "deallocate", "replace_into"])
 /** Functions a planner may run while it plans, or that act on the server: a shape that calls one is not planned. */
 const FORBIDDEN_CALLS = new Set(["sleep", "benchmark", "get_lock", "release_lock", "load_file", "load_extension", "pg_sleep", "pg_sleep_for", "pg_sleep_until", "set_config", "nextval", "setval", "dblink", "dblink_exec", "lo_import", "lo_export", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock", "master_pos_wait", "source_pos_wait"])
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 const DML = new Set(["insert", "update", "delete"])
 
 /**
@@ -142,6 +143,8 @@ const DML = new Set(["insert", "update", "delete"])
 export function unplannableReason(shape: string, dialect: SqlDialect): string | undefined {
   if (shape.length > MAX_STATEMENT_LENGTH) return "it is too long"
   if (shape === UNPARSABLE_SHAPE || shape.endsWith(TRUNCATED)) return "it was not recorded in full"
+  // A shape is printed: a quoted name must not forge lines or move the cursor of a terminal.
+  if (CONTROL_CHARACTERS.test(shape)) return "it holds a control character"
   let tokens: readonly SqlToken[]
   try {
     const lexed = lexSql(shape, { dialect, questionIsParam: true })

@@ -89,7 +89,7 @@ describe("unplannableReason", () => {
     "select a from t; delete from t", "select a from t;", "select a from t -- x", "select 'x' from t", "select 1 from t", "select a from t where b = 'x",
     "with x as (delete from t returning a) select a from x", "with x as (select a from t) insert into u (a) values (?)",
     "select a into u from t", "select a from t into outfile ?", "select a from t for update of t lock tables", "drop table t", "explain analyze select a from t",
-    "unparsable", "select a from t …", "(select a from t)", "select a from t where (b = ?", "do $$ begin end $$", "select a from t where set = ?", "",
+    "unparsable", "select a from t …", "(select a from t)", "select a from t where (b = ?", "do $$ begin end $$", "select a from t where set = ?", "", "select \"a\u001b[2J\" from t", "select \"a\nb\" from t",
   ])("refuses %j", (sql) => {
     expect(unplannableReason(sql, "postgres")).toBeTypeOf("string")
   })
