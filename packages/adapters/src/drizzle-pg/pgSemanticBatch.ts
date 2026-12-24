@@ -10,6 +10,8 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { DbTagGenerationStore } from "../cache/dbTagGenerationStore"
 import type { SemanticBatchDialect } from "../drizzle-shared/semanticBatch"
 import { DrizzleAuditSink } from "./drizzleAuditSink"
+import type { AuditInlineTables } from "../drizzle-shared/auditInline"
+import { pgRawDatabases } from "./pgSessions"
 import { DrizzlePgIdempotencyStore } from "./drizzleIdempotencyStore"
 import { DrizzleOutboxSink } from "./drizzleOutboxSink"
 import { rethrowConstraintError, type DrizzleSessionLike } from "./drizzleRepository"
@@ -21,6 +23,8 @@ export interface PgSemanticBatchTables {
   auditTable?: AnyPgTable
   /** Seals audit records for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
   auditSealer?: AuditSealer
+  /** Links the audit record of an `audit.link: "transaction"` operation in the batch's transaction. Needs `auditSealer`. */
+  auditInline?: AuditInlineTables
   outboxTable?: AnyPgTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
   idempotencyTable?: AnyPgTable
@@ -70,7 +74,8 @@ export function createPgSemanticDialect(args: {
       }
     },
     async audit(record) {
-      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer).write(record)
+      const raw = pgRawDatabases.resolve(args.persistence)
+      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer, tables.auditInline, raw.inTransaction ? raw.db : undefined).write(record)
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")

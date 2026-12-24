@@ -269,6 +269,7 @@ function preflight<TInput, TResult>(args: { operation: InternalOperationRunConte
   if (audit && audit.required !== false && !args.operation.request?.identity.actor) throw new AuditActorMissingError(`Audit "${audit.action}" refused: the request has no actor to attribute the entry to. Fix: authenticate the request, or set audit.required to false.`)
   if (audit && audit.required !== false && args.auditMode === "transactional" && args.mode !== "required") throw new ConfigurationError(`Audit "${audit.action}" refused: transactional audit requires required standard atomicity, which this operation lacks. Fix: declare atomicity { kind: "standard", mode: "required" }, or choose another audit guarantee.`)
   if (audit && audit.required !== false && args.auditMode === "transactional" && !args.operation.auditSinkFactory) throw new AuditSinkMissingError(`Audit "${audit.action}" refused: no transactional audit sink is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.`)
+  if (audit && audit.link === "transaction" && args.operation.auditSinkFactory?.create(args.operation.persistence).linksInTransaction !== true) throw new AuditSinkMissingError(`Audit "${audit.action}" refused: it asks for linking in the transaction and the bound audit sink does not link. Fix: give the audit sink factory a sealer and the inline chain tables, or remove audit.link.`)
   if (audit && audit.required !== false && args.auditMode === "outbox" && args.mode !== "required") throw new ConfigurationError(`Audit "${audit.action}" refused: outbox audit requires required standard atomicity, which this operation lacks. Fix: declare atomicity { kind: "standard", mode: "required" }, or choose another audit guarantee.`)
   if (audit && audit.required !== false && args.auditMode === "outbox" && !args.operation.outboxSinkFactory) throw new OutboxSinkMissingError(`Audit "${audit.action}" refused: no outbox sink is bound, so the audit message could not be staged. Fix: bind an outbox sink factory when composing the runtime.`)
   if (audit && audit.required !== false && args.auditMode === "best-effort" && !args.operation.auditSink) throw new AuditSinkMissingError(`Audit "${audit.action}" refused: no audit sink is bound. Fix: bind an audit sink when composing the runtime, or set audit.required to false.`)
@@ -289,6 +290,7 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
     oldValue: config.extractOldValue ? sanitize(config.extractOldValue({ input: args.input }) ?? {}) as Record<string, unknown> : null,
     newValue: config.extractNewValue ? sanitize(config.extractNewValue({ input: args.input, result: args.result }) ?? {}) as Record<string, unknown> : null,
     ...(args.reason !== undefined ? { reason: args.reason } : {}),
+    ...(config.link === "transaction" ? { link: config.link } : {}),
   }
   if (args.auditMode === "transactional") return record
   if (args.auditMode === "outbox") {

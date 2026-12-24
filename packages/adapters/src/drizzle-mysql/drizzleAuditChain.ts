@@ -3,6 +3,8 @@ import { sql, type AnyColumn } from "drizzle-orm"
 import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import type { AuditKeyring } from "@xonava/core/events"
+import { lockedChainStep } from "../drizzle-shared/auditInline"
+import { mySqlAuditInlineDialect } from "./mysqlAuditInline"
 import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
 import type { DrizzleAuditChainDialect } from "../drizzle-shared/auditChainStore"
 import { getMySqlAffectedRows } from "./mysqlUtils"
@@ -23,8 +25,8 @@ export function mySqlAuditChainDialect(db: { transaction: (fn: (tx: never) => Pr
   }
 }
 
-/** The tamper-evident audit chain of a MySQL audit table (docs/spec/audit-chain.md). `db` must be a Drizzle database (not a transaction). */
-export function createDrizzleMySqlAuditChain(args: { readonly db: unknown; readonly table: AnyMySqlTable; readonly markers: AnyMySqlTable; readonly keyring: AuditKeyring }): DrizzleAuditChain {
-  return createDrizzleAuditChain({ dialect: mySqlAuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring })
+/** The tamper-evident audit chain of a MySQL audit table (docs/spec/audit-chain.md). `db` must be a Drizzle database (not a transaction). Pass `heads` wherever any writer links in its transaction. */
+export function createDrizzleMySqlAuditChain(args: { readonly db: unknown; readonly table: AnyMySqlTable; readonly markers: AnyMySqlTable; readonly keyring: AuditKeyring; readonly heads?: AnyMySqlTable }): DrizzleAuditChain {
+  return createDrizzleAuditChain({ dialect: mySqlAuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring, ...(args.heads ? { exclusive: lockedChainStep(args.db, mySqlAuditInlineDialect, args.table, args.markers, args.heads) } : {}) })
 }
 export type { DrizzleAuditChain }

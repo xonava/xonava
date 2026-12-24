@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
 import { getTableConfig, type AnyPgTable, type PgTransactionConfig } from "drizzle-orm/pg-core"
@@ -156,8 +157,8 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
 
   // The semantic batch opens its own transaction, so only the provider outside one offers it; inside runInTransaction the
   // work already has a transaction and writes through repositories.
-  const capabilities: PersistenceCapabilities = baseCapabilities
-  const rootCapabilities: PersistenceCapabilities = { ...baseCapabilities, semanticAtomicBatch: true }
+  const capabilities: PersistenceCapabilities = args.auditInline !== undefined && args.auditSealer !== undefined ? { ...baseCapabilities, auditInlineLink: true } : baseCapabilities
+  const rootCapabilities: PersistenceCapabilities = { ...capabilities, semanticAtomicBatch: true }
 
   function createScopedProvider(txDb: PgDatabaseLike, inTransaction: boolean): InteractiveTransactionProvider {
     const session = createPgSession(txDb)
@@ -212,7 +213,14 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
           // SET cannot take bind parameters; the value is a validated integer.
           if (timeoutMs !== undefined) await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${timeoutMs}`))
           await args.rowSecurity?.apply(tx)
-          const result = await work(tx)
+          let result: TResult
+          try {
+            result = await work(tx)
+            // Last write before COMMIT, so a chain's head lock is held for the link alone.
+            await flushAuditLinks(tx, "postgresql")
+          } finally {
+            discardAuditLinks(tx)
+          }
           callbackCompleted = true
           return result
         }, transactionOptions)

@@ -178,6 +178,7 @@ export function createDeleteHandler<
             ...(options.audit?.valueLimits ? { valueLimits: options.audit.valueLimits } : {}),
             ...(options.audit?.required !== undefined ? { required: options.audit.required } : {}),
             ...(options.audit?.auditGuarantee !== undefined ? { auditGuarantee: options.audit.auditGuarantee } : {}),
+            ...(options.audit?.link !== undefined ? { link: options.audit.link } : {}),
             ...(options.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: options.audit.requiredStateSemantics } : {}),
             ...(options.audit?.resolveReason ? { resolveReason: options.audit.resolveReason } : {}),
             ...(options.audit?.reasonRequired !== undefined ? { reasonRequired: options.audit.reasonRequired } : {}),

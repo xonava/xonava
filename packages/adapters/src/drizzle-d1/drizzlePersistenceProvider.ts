@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { linkD1AuditRecords, type D1AuditInlineTables } from "./d1AuditInline"
 import { D1_HOLD_TABLES, governedDelete } from "../drizzle-shared/holdGuard"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
@@ -200,6 +201,8 @@ export interface DrizzlePersistenceProviderArgs {
   mapAuditRecord?: AuditRecordMapper
   /** Seals audit records of atomic batches for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
   auditSealer?: AuditSealer
+  /** Links the audit record of an `audit.link: "transaction"` operation in its batch. Needs `auditSealer`. */
+  auditInline?: D1AuditInlineTables
   /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
   fieldEncryption?: FieldEncryption
   limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
@@ -449,6 +452,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
        ? { atomicBatchIdempotency: true as const }
        : {}),
     ...(args.tagGenerationTable ? { atomicBatchCacheGeneration: true as const } : {}),
+    ...(adapter && args.auditInline && args.auditSealer && args.auditTable ? { auditInlineLink: true as const } : {}),
     durableCodecs: true,
     ...(args.fieldEncryption ? { fieldEncryption: args.fieldEncryption } : {}),
     returningInsert: false,
@@ -528,7 +532,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     }
     provider.createTenantScopedCommandEncoder = (tenantId) => createTenantCommandEncoder(adapter, args.registry, tenantId)
     // D1 has no in-flight cancellation (its binding takes no signal): io is checked before the first read or write, then the batch runs to completion.
-    provider.executeAtomicBatch = async (plan: AtomicBatchPlan<DrizzleD1Command>, io?: IoContext): Promise<AtomicBatchResult> => {
+    const runBatch = async (plan: AtomicBatchPlan<DrizzleD1Command>, io?: IoContext): Promise<AtomicBatchResult> => {
       assertTransactionIoActive(io)
       const fingerprints = new Map<string, string>()
       const outboxFingerprints = new Map<OutboxRecord, string>()
@@ -619,6 +623,9 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
         // executed again, including audit, cache, and outbox writes.
          return plan.items.map((item) => ({ kind: item.kind, result: { replayed: true } }))
       }
+      const linkRecords = plan.items.flatMap((item) => (item.kind === "audit" && item.record.link === "transaction" ? [item.record] : []))
+      if (linkRecords.length > 0 && capabilities.auditInlineLink !== true) throw new ConfigurationError("The audit record asks to be linked in its batch and this provider does not link. Fix: give the D1 provider auditTable, auditSealer and auditInline, or remove audit.link.")
+      const linked = linkRecords.length === 0 ? undefined : await linkD1AuditRecords({ db: adapter.raw, table: args.auditTable!, inline: args.auditInline!, sealer: args.auditSealer!, records: linkRecords })
        const statementEntries: { itemIndex: number; statement: RunnableQuery<unknown, "sqlite"> }[] = []
        let hasMutationAssertion = false
        for (const [itemIndex, item] of plan.items.entries()) {
@@ -650,7 +657,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             statement: adapter.raw.insert(args.auditTable).values({
               ...auditMapper(item.record),
               ...auditReasonColumns(args.auditTable, item.record),
-              ...(await sealedAuditColumns(args.auditSealer, item.record)),
+              ...(linked?.get(item.record) ?? await sealedAuditColumns(args.auditSealer, item.record)),
               id: item.record.id,
             }),
           })
@@ -771,6 +778,8 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       try {
         results = await adapter.raw.batch(batchStatements)
       } catch (error) {
+        // The unique chain position is the condition the link was computed under: someone else linked first, and nothing committed.
+        if (linked !== undefined && providerMessages(error).some((message) => message.includes("UNIQUE constraint failed") && message.includes(".chain_seq"))) throw new ConflictError("Another writer took the next audit chain position, so nothing was written", { dialect: "d1", reason: AUDIT_CHAIN_CONFLICT }, "serialization_failure")
         throw normalizeD1BatchError(error, {
           hasIdempotencyFence: plan.items.some((item) => item.kind === "idempotency"),
           mutationAssertionColumns: hasMutationAssertion ? mutationAssertionColumnNames(args.mutationAssertionTable) : [],
@@ -798,6 +807,19 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       }
       return perItemResults
     }
+    provider.executeAtomicBatch = async (plan: AtomicBatchPlan<DrizzleD1Command>, io?: IoContext): Promise<AtomicBatchResult> => {
+      // A batch has no whole-operation retry above it, so the lost race for a chain position is run again here: nothing was
+      // committed, and the head and the duplicate checks are read afresh each time.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await runBatch(plan, io)
+        } catch (error) {
+          if (attempt >= AUDIT_CHAIN_ATTEMPTS || !(error instanceof ConflictError) || (error as { details?: { reason?: unknown } }).details?.reason !== AUDIT_CHAIN_CONFLICT) throw error
+          await new Promise((resolve) => setTimeout(resolve, Math.random() * 5 * 2 ** Math.min(attempt, 6)))
+          assertTransactionIoActive(io)
+        }
+      }
+    }
     /**
      * Semantic commands run through the same batch executor as the opaque ones, so audit, outbox, idempotency receipts,
      * cache generations, the limits and the error mapping are the code the opaque path already proves. Each update or
@@ -821,6 +843,10 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   d1Sessions.register(provider, repositoryDb)
   return provider
 }
+
+const AUDIT_CHAIN_CONFLICT = "audit-chain-conflict"
+/** How often one batch is sent when other writers keep taking the next chain position. */
+const AUDIT_CHAIN_ATTEMPTS = 20
 
 function providerMessages(error: unknown): string[] {
   const messages: string[] = []
