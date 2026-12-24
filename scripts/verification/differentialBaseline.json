@@ -136,6 +136,7 @@
       "packages/core/src/__tests__/differential/predicateSemantics.differential.test.ts::simplifier folds constant trees": 1,
       "packages/core/src/__tests__/differential/predicateSemantics.differential.test.ts::text matching": 1,
       "packages/core/src/__tests__/differential/primitiveBusinessCalendar.differential.test.ts::business calendar window validity": 1,
+      "packages/core/src/__tests__/differential/primitiveBusinessCalendarTime.differential.test.ts::business calendar versus minute oracle": 1,
       "packages/core/src/__tests__/differential/primitiveQuota.differential.test.ts::quota decision consistency": 1,
       "packages/core/src/__tests__/differential/primitiveQuota.differential.test.ts::quota request validity": 1,
       "packages/core/src/__tests__/differential/primitiveQuota.differential.test.ts::quota subject encoding injective": 1,
