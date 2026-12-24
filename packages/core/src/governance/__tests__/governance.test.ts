@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 import { BusinessRuleError, ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../domain"
 import type { SemanticAtomicBatchProvider } from "../../persistence/atomicBatchCommands"
-import type { PredicateNode } from "../../domain/predicate"
+import { Predicate, type PredicateNode } from "../../domain/predicate"
+import { pruneCountOf } from "../../operation/pruneCount"
+import { actOnRow, rowsAfter } from "../rows"
 import type { EntityDescriptor, PersistenceProvider } from "../../persistence/provider"
 import { createMemory } from "../../approval/__tests__/memory"
 import { createInMemoryGovernanceRequestStore, createInMemoryLegalHoldStore, createInMemorySubjectKeyStore } from "./stores"
@@ -568,5 +570,232 @@ describe("subject keys", () => {
     const plain = wrapped.repository(carts as never) as unknown as { updateManyWhere(): Promise<number> }
     expect(await plain.updateManyWhere()).toBe(0)
     expect(LegalHoldError.prototype).toBeInstanceOf(ConflictError)
+  })
+})
+
+const noteOnly = (action: "delete" | "erase") => ({ ...carts, governance: { subject, retention: { after: "closedAt", days: 30, action }, personalFields: { note: "null" as const } } })
+const carts60 = (count: number) => Array.from({ length: count }, (_, index) => cart(`k${String(index).padStart(3, "0")}`))
+
+describe("acting on one row", () => {
+  const [governed] = governedEntities([{ entity: noteOnly("delete") }])
+  const still = Predicate.eq("note", "n")
+  /** The persistence of `setup` with repository methods replaced. */
+  const failing = (t: ReturnType<typeof setup>, methods: Record<string, () => Promise<never>>) =>
+    ({ repository: (entity: never) => ({ ...(t.provider.repository(entity) as object), ...methods }) }) as unknown as PersistenceProvider
+  const reject = (error: unknown) => async (): Promise<never> => { throw error }
+  const run = (error: unknown, action: "delete" | "anonymize" = "delete", rows = governed!) => {
+    const t = setup({ carts: [cart("k1")] })
+    const method = action === "delete" ? "deleteWhere" : "updateOneWhere"
+    return { t, outcome: actOnRow(failing(t, { [method]: reject(error) }), t.holds, "t1", rows, cart("k1"), action, still) }
+  }
+
+  it.each<[string, unknown]>([
+    ["a conflict", new ConflictError("x")],
+    ["a business rule", new BusinessRuleError("x")],
+    ["a PostgreSQL code", { code: "23503" }],
+    ["a MySQL number", { errno: 1451 }],
+    ["a message", new Error("FOREIGN KEY constraint failed")],
+    ["a wrapped cause", { cause: { cause: { cause: { cause: { code: "23503" } } } } }],
+  ])("anonymizes a row whose delete is refused by %s", async (_, error) => {
+    const { t, outcome } = run(error)
+    expect(await outcome).toBe("anonymized")
+    expect(t.data.carts).toEqual([{ ...cart("k1"), note: null }])
+  })
+
+  it.each<[string, unknown]>([
+    ["an unrelated error", new TypeError("boom")],
+    ["another code", { code: "23505", errno: 1062 }],
+    ["a cause too deep", { cause: { cause: { cause: { cause: { cause: { code: "23503" } } } } } }],
+  ])("passes on %s", async (_, error) => {
+    const { t, outcome } = run(error)
+    await expect(outcome).rejects.toBe(error)
+    expect(t.data.carts).toEqual([cart("k1")])
+  })
+
+  it("reads what the repository says about a hold or a missing row", async () => {
+    expect(await run(new LegalHoldError("carts")).outcome).toBe("held")
+    expect(await run(new NotFoundError("x")).outcome).toBe("unchanged")
+    expect(await run(new NotFoundError("x"), "anonymize").outcome).toBe("unchanged")
+    const other = new TypeError("boom")
+    await expect(run(other, "anonymize").outcome).rejects.toBe(other)
+  })
+
+  it("keeps the refusal when the declared actions remove no value in place", async () => {
+    const [deleting] = governedEntities([{ entity: { ...carts, governance: { subject, personalFields: { customerId: "delete" as const } } } }])
+    const error = new ConflictError("referenced")
+    await expect(run(error, "delete", deleting).outcome).rejects.toBe(error)
+    const [fixed] = governedEntities([{ entity: { ...carts, governance: { subject, personalFields: { note: { fixed: "gone" } } } } }])
+    expect(await run(error, "delete", fixed).outcome).toBe("anonymized")
+  })
+
+  it("writes nothing when nothing is left to change, and versions only versioned entities", async () => {
+    const t = setup({ carts: [{ ...cart("k1"), note: null }], orders: [order("o1")] })
+    expect(await actOnRow(t.provider, t.holds, "t1", governed!, { ...cart("k1"), note: null }, "anonymize", still)).toBe("unchanged")
+    await actOnRow(t.provider, t.holds, "t1", governed!, cart("k1"), "delete")
+    const [versioned] = governedEntities(entities)
+    await actOnRow(t.provider, t.holds, "t1", versioned!, order("o1"), "delete")
+    expect(t.calls).toEqual([{ method: "delete", args: ["k1", {}] }, { method: "delete", args: ["o1", { optimisticConcurrency: { expectedVersion: 3 } }] }])
+    expect(await actOnRow(t.provider, t.holds, "t1", governed!, cart("k1"), "delete")).toBe("unchanged")
+  })
+
+  it("reads one keyset page in primary key order", async () => {
+    const asked: unknown[] = []
+    const persistence = { repository: () => ({ findMany: async (options: unknown) => { asked.push(options); return { rows: [] } } }) } as unknown as PersistenceProvider
+    await rowsAfter(persistence, governed!, still, undefined, 7)
+    await rowsAfter(persistence, governed!, still, "k1", 7)
+    const page = { sort: [{ field: "id", direction: "asc" }], pagination: { kind: "offset", page: 1, pageSize: 7 } }
+    expect(asked).toEqual([{ ...page, filter: still }, { ...page, filter: { kind: "and", filters: [still, Predicate.gt("id", "k1")] } }])
+  })
+})
+
+describe("business retention budgets and reports", () => {
+  const now = () => new Date("2026-06-01T00:00:00.000Z")
+  const prunes = (t: ReturnType<typeof setup>, action: "delete" | "erase", tenants: string[], extra: { persistence?: (tenantId: string) => PersistenceProvider; limit?: number } = {}) => {
+    const summaries: unknown[] = []
+    const [prune] = createBusinessRetentionPrunes({ entities: [{ entity: noteOnly(action) }], persistence: extra.persistence ?? t.persistence, holds: t.holds, tenants: async () => tenants, audit: async (s) => { summaries.push(s) }, now }, extra.limit ?? 1)
+    return { prune: prune!, summaries }
+  }
+
+  it("deletes for the delete action even when no field says so, and accepts a limit of one", async () => {
+    const t = setup({ carts: [cart("k1")] })
+    const { prune, summaries } = prunes(t, "delete", ["t1"])
+    expect(await prune.run(10)).toEqual({ deleted: 1 })
+    expect(t.data.carts).toEqual([])
+    expect(summaries).toEqual([{ tenantId: "t1", entity: "carts", deleted: 1, anonymized: 0, held: 0 }])
+    expect(await prune.run(10)).toEqual({ deleted: 0 })
+    expect(summaries).toHaveLength(1)
+  })
+
+  it("shares one budget across tenants and visits none once it is spent", async () => {
+    const visited: string[] = []
+    const stores = { t1: setup({ carts: carts60(1) }), t2: setup({ carts: carts60(5) }), t3: setup({ carts: carts60(1) }) }
+    const { prune } = prunes(stores.t1, "erase", ["t1", "t2", "t3"], { persistence: (tenantId) => { visited.push(tenantId); return stores[tenantId as "t1"].provider } })
+    expect(await prune.run(3)).toEqual({ deleted: 3 })
+    expect(visited).toEqual(["t1", "t2"])
+    expect(stores.t2.data.carts!.filter((row) => row.note === null)).toHaveLength(2)
+  })
+
+  it.each(["delete", "erase"] as const)("reads no further page once a %s sweep spent its budget", async (action) => {
+    const t = setup({ carts: carts60(60) })
+    let reads = 0
+    const persistence = () => ({ repository: (entity: never) => { const real = t.provider.repository(entity) as unknown as { findMany(options: unknown): Promise<unknown> }; return { ...real, findMany: (options: unknown) => { reads += 1; return real.findMany(options) } } } }) as unknown as PersistenceProvider
+    const { prune } = prunes(t, action, ["t1"], { persistence })
+    expect(await prune.run(50)).toEqual({ deleted: 50 })
+    expect(reads).toBe(1)
+  })
+
+  it("leaves rows that stopped being due out of the report", async () => {
+    const t = setup({ carts: [cart("k1"), cart("k2")] })
+    const persistence = () => ({ repository: (entity: never) => { const real = t.provider.repository(entity) as unknown as { deleteWhere(filter: PredicateNode): Promise<unknown> }; return { ...real, deleteWhere: async (filter: PredicateNode) => (JSON.stringify(filter).includes("k2") ? { deletedCount: 0 } : real.deleteWhere(filter)) } } }) as unknown as PersistenceProvider
+    const { prune, summaries } = prunes(t, "delete", ["t1"], { persistence })
+    expect(await prune.run(10)).toEqual({ deleted: 1 })
+    expect(summaries).toStrictEqual([{ tenantId: "t1", entity: "carts", deleted: 1, anonymized: 0, held: 0 }])
+  })
+
+  it("counts past a full page to know that the cap was passed", async () => {
+    const { prune } = prunes(setup({ carts: carts60(51) }), "delete", ["t1"])
+    expect(await prune.count!(100)).toEqual(pruneCountOf(51, 100))
+  })
+})
+
+describe("erasure decisions", () => {
+  const make = (t: ReturnType<typeof setup>, options: Partial<Parameters<typeof createSubjectErasure>[0]> = {}) =>
+    createSubjectErasure({ scrubber: null, entities: [{ entity: noteOnly("delete") }], persistence: t.persistence, holds: t.holds, requests: t.requests, audit: async () => {}, ...options })
+  const request = (t: ReturnType<typeof setup>) => t.management.requestErasure(caller, input)
+  const heldBy = (target: LegalHoldTarget): LegalHold => ({ id: "late", tenantId: "t1", target, reason: "case", placedBy: "u", placedAt: new Date(0) })
+  /** Holds that only the shield sees, from its `from`th call: placed after the step's first check. */
+  const late = (t: ReturnType<typeof setup>, target: LegalHoldTarget, from = 1) => {
+    let calls = 0
+    return { ...t.holds, shield: <T>(_: string, work: (active: readonly LegalHold[]) => Promise<T>) => work(++calls >= from ? [heldBy(target)] : []) }
+  }
+
+  it("starts with nothing done", () => {
+    expect(emptyErasureProgress()).toStrictEqual({ step: 0, entities: {}, framework: {}, keyDestroyed: false, frameworkScrubbed: false, exportObjectsDeleted: 0 })
+  })
+
+  it("is blocked by a hold on any one of the subject's entities, and leaves other subject types and entities without one alone", async () => {
+    const t = setup({ orders: [order("o1")], carts: [cart("k1")] })
+    const staff = { ...carts, name: "staff", governance: { subject: { type: "staff", field: "customerId" } } } as never
+    const kept = { ...carts, name: "logs", governance: {} } as never
+    const erasure = make(t, { entities: [{ entity: staff }, { entity: kept }, { entity: orders }, { entity: noteOnly("delete") }], keys: createSubjectKeys(createInMemorySubjectKeyStore(), {} as never) })
+    const asked = await request(t)
+    const hold = await t.management.placeHold(caller, { target: { kind: "entity", entity: "carts" }, reason: "case" })
+    expect(await erasure.run("t1", asked.id)).toMatchObject({ state: "blocked", progress: { detail: `hold ${hold.id}`, step: 0, entities: {} } })
+    await t.management.releaseHold(caller, { id: hold.id, reason: "r" })
+    const done = await erasure.run("t1", asked.id)
+    expect(done.state).toBe("completed")
+    expect(Object.keys(done.progress.entities as object)).toEqual(["orders", "carts"])
+    expect(done.updatedAt).toBeInstanceOf(Date)
+  })
+
+  it("completes without keys when no field needs one, and fails when any entity does", async () => {
+    const t = setup({})
+    const asked = await request(t)
+    expect(await make(t).run("t1", asked.id)).toMatchObject({ state: "completed", progress: { keyDestroyed: false, frameworkScrubbed: false } })
+    const other = await request(t)
+    expect(await make(t, { entities: [{ entity: noteOnly("delete") }, { entity: orders }] }).run("t1", other.id)).toMatchObject({ state: "failed", progress: { detail: "ValidationError" } })
+  })
+
+  it("is blocked by a hold placed before the last scrub", async () => {
+    const t = setup({})
+    const asked = await request(t)
+    const scrubbed: unknown[] = []
+    const erasure = make(t, { entities: [{ entity: orders }], holds: late(t, { kind: "subject", subjectType: "customer", subjectId: "c1" }), scrubber: { scrub: async (r) => { scrubbed.push(r); return {} } } })
+    await erasure.step("t1", asked.id)
+    expect(await erasure.step("t1", asked.id)).toMatchObject({ state: "blocked", progress: { detail: "a hold covers the subject" } })
+    expect(scrubbed).toEqual([])
+  })
+
+  it.each([1, 2, 3])("is blocked by a hold that shield call %i is the first to see", async (from) => {
+    const t = setup({ carts: [cart("k1"), cart("k2")] })
+    const asked = await request(t)
+    const erasure = make(t, { entities: [{ entity: carts }], holds: late(t, { kind: "resource", entity: "carts", id: "k2" }, from), scrubber: { scrub: async () => ({}) } })
+    // The delete guard reads `active`, so only the shield calls of the two scrubs see this hold.
+    const done = await erasure.step("t1", asked.id)
+    expect(done).toMatchObject(from <= 2 ? { state: "blocked", progress: { detail: "a hold covers a row" } } : { state: "running" })
+    expect(t.data.carts).toHaveLength(from === 1 ? 2 : 0)
+  })
+
+  it("is blocked when the delete guard refuses a row", async () => {
+    const t = setup({ carts: [cart("k1")] })
+    const asked = await request(t)
+    let reads = 0
+    const holds = { ...t.holds, active: async () => (++reads > 1 ? [heldBy({ kind: "resource", entity: "carts", id: "k1" })] : []) }
+    expect(await make(t, { entities: [{ entity: carts }], holds }).step("t1", asked.id)).toMatchObject({ state: "blocked", progress: { detail: "a hold covers a row" } })
+    expect(t.data.carts).toHaveLength(1)
+  })
+
+  it("counts rows of an entity with no declared action as unchanged, and scrubs nothing for them", async () => {
+    const t = setup({ carts: [cart("k1"), cart("k2")] })
+    const asked = await request(t)
+    const scrubbed: unknown[] = []
+    const retired: unknown[] = []
+    const erasure = make(t, { entities: [{ entity: { ...carts, governance: { subject } } }, { entity: orders }], scrubber: { scrub: async (r) => { scrubbed.push(r); return {} } }, invalidate: async (...args) => { retired.push(args) } })
+    expect((await erasure.step("t1", asked.id)).progress).toMatchObject({ step: 1, entities: { carts: { unchanged: 2, deleted: 0, anonymized: 0 } } })
+    await erasure.step("t1", asked.id)
+    expect([scrubbed, retired]).toEqual([[], []])
+    expect(t.data.carts).toHaveLength(2)
+  })
+
+  it("takes no more steps than asked, refuses other requests, and names a thrown non-error", async () => {
+    const t = setup({ carts: carts60(ERASURE_BATCH * 3) })
+    const asked = await request(t)
+    expect((await make(t).run("t1", asked.id, 2)).revision).toBe(asked.revision + 2)
+    const exported = await t.management.requestExport(caller, { ...input, full: true })
+    await expect(make(t).step("t1", exported.id)).rejects.toThrow("Erasure request not found")
+    await expect(make(t).step("t1", "none")).rejects.toThrow("Erasure request not found")
+    const broken = make(t, { scrubber: { scrub: async () => { throw "text" } } })
+    expect(await broken.step("t1", asked.id)).toMatchObject({ state: "failed", progress: { detail: "Error" } })
+  })
+
+  it("says what to do when exports cannot be removed or one moved", async () => {
+    const t = setup({})
+    await t.management.requestExport(caller, { ...input, full: true })
+    const asked = await request(t)
+    const messages: string[] = []
+    const erasure = make(t, { entities: [], requests: { ...t.requests, update: async (next) => { if (next.kind === "export") return false; messages.push(String(next.progress.detail)); return t.requests.update(next) } }, objects: { delete: async () => false } as never })
+    await erasure.step("t1", asked.id)
+    expect(messages).toEqual(["undefined"])
+    await expect(make(t, { entities: [] }).step("t1", asked.id)).resolves.toMatchObject({ progress: { detail: "ValidationError" } })
   })
 })
