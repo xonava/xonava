@@ -115,6 +115,8 @@ export interface RouteErrorContext {
   readonly hasInput: boolean
   /** The route takes a JSON body: it can answer 400 `INVALID_JSON` and `BAD_REQUEST`, 413 and 415. */
   readonly hasBody: boolean
+  /** The route takes a `binary()` or `text()` body: 415 when it names media types, 413 unless it answers 400 for a large one. */
+  readonly rawBody?: { readonly checksMediaType: boolean; readonly tooLarge: 400 | 413 }
   readonly idempotencyRequired: boolean
   /** The route needs `If-Match`: 428 without it, 409 `OPTIMISTIC_CONCURRENCY_FAILED` for a stale version. */
   readonly versioned: boolean
@@ -141,6 +143,8 @@ export function routeErrorShapes(context: RouteErrorContext): readonly ErrorShap
   }
   if (context.hasInput) add(400, knownShape("ValidationFailed").codes)
   if (context.hasBody) { add(400, ["BAD_REQUEST", "INVALID_JSON"]); add(413, knownShape("PayloadTooLarge").codes); add(415, knownShape("UnsupportedMediaType").codes) }
+  if (context.rawBody?.tooLarge === 413) add(413, knownShape("PayloadTooLarge").codes)
+  if (context.rawBody?.checksMediaType === true) add(415, knownShape("UnsupportedMediaType").codes)
   if (context.idempotencyRequired) add(400, ["REQUIRED_HEADER_MISSING"])
   if (context.authenticated) { add(401, knownShape("Unauthorized").codes); add(403, knownShape("Forbidden").codes) }
   if (context.versioned) { add(409, knownShape("VersionConflict").codes); add(428, knownShape("PreconditionRequired").codes) }

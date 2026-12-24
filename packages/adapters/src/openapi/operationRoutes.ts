@@ -1,5 +1,5 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { compileContractSchema } from "./contractSchema"
+import { compileContractSchema, isContentNode, type ContractContentNode } from "./contractSchema"
 import { routeErrorShapes, successHeaders, type ErrorShape } from "./errorResponses"
 import { validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
 import { idempotencyParameter, ifMatchParameter, sortParameters } from "./parameters"
@@ -50,8 +50,58 @@ function checked(contract: RouteContract, schema: OpenApiJsonObject, value: unkn
   if (problems.length > 0) fail(contract, `${where} does not match its schema: ${problems.join("; ")}`)
 }
 
+/** The media types of a `binary()` or `text()` body as the document carries them. Raw bytes have no schema. */
+function rawContent(node: Extract<ContractContentNode, { kind: "binary" | "text" }>): Mutable {
+  const media: OpenApiJsonObject = { ...(node.kind === "text" ? { schema: { type: "string" } } : {}), "x-xonava-content": node.kind, "x-xonava-max-bytes": node.maxBytes }
+  return Object.fromEntries(node.mediaTypes.map((type) => [type, media]))
+}
+
+const withExampleSet = (schema: OpenApiJsonObject, examples: Mutable): Mutable => ({
+  "application/json": { schema, ...(Object.keys(examples).length === 0 ? {} : { examples }) },
+})
+
+/** The query parameters of a contract; an array is sent by repeating its name (`style: form`, `explode: true`). */
+export function queryParameters(contract: RouteContract, schemas: Readonly<Record<string, OpenApiJson>>): Mutable[] {
+  return Object.keys(contract.query).map((name) => {
+    const required = !contract.query[name]!.isOptional
+    return {
+      name, in: "query", required, schema: schemas[name]!,
+      ...(contract.query[name]!.node.kind === "array" ? { style: "form", explode: true } : {}),
+      ...(required ? { "x-xonava-missing-response": { status: 400, code: "VALIDATION_ERROR" } } : {}),
+    }
+  })
+}
+
+/** The request body of a contract, or `undefined`. `schema` is the compiled JSON schema of a JSON body. */
+export function requestBodyObject(contract: RouteContract, schema: OpenApiJsonObject | undefined, examples: Mutable = {}): OpenApiJsonObject | undefined {
+  const node = contract.body?.node
+  if (node === undefined) return undefined
+  if (node.kind !== "binary" && node.kind !== "text") return { required: true, content: withExampleSet(schema!, examples) }
+  return {
+    required: true,
+    content: rawContent(node),
+    ...(node.lengthRequired ? { "x-xonava-length-required": true } : {}),
+    ...(node.tooLarge === 400 ? { "x-xonava-too-large-response": { status: 400, code: "VALIDATION_ERROR" } } : {}),
+  }
+}
+
+/** The success response of a contract, with the headers in `baseHeaders` and the ones it declares. */
+export function successResponseObject(contract: RouteContract, description: string, schema: OpenApiJsonObject | undefined, baseHeaders: OpenApiJsonObject, examples: Mutable = {}): Mutable {
+  const node = contract.output.node
+  const headers: Mutable = { ...baseHeaders }
+  for (const name of Object.keys(contract.responseHeaders).sort()) {
+    const header = contract.responseHeaders[name]!
+    headers[name] = { required: !header.isOptional, schema: compileContractSchema(header, contract.operationId, `responseHeaders.${name}`) }
+  }
+  return {
+    description,
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
+    ...(node.kind === "empty" ? {} : { content: node.kind === "binary" || node.kind === "text" ? rawContent(node) : withExampleSet(schema!, examples) }),
+  }
+}
+
 /** The examples of a contract, checked against the schemas they illustrate: an example that does not match fails generation. */
-function describeExamples(contract: RouteContract, schemas: { readonly params: Mutable; readonly query: Mutable; readonly body: OpenApiJsonObject | undefined; readonly output: OpenApiJsonObject }): {
+function describeExamples(contract: RouteContract, schemas: { readonly params: Mutable; readonly query: Mutable; readonly body: OpenApiJsonObject | undefined; readonly output: OpenApiJsonObject | undefined }): {
   readonly parameters: Record<string, Mutable>
   readonly body: Mutable
   readonly response: Mutable
@@ -72,11 +122,12 @@ function describeExamples(contract: RouteContract, schemas: { readonly params: M
       }
     }
     if (example.request?.body !== undefined) {
-      if (schemas.body === undefined) fail(contract, `${label("body")} is given, but the contract takes no body.`)
+      if (schemas.body === undefined) fail(contract, `${label("body")} is given, but the contract takes no JSON body.`)
       checked(contract, schemas.body, example.request.body, label("body"))
       body[example.name] = { ...meta, value: example.request.body as OpenApiJson }
     }
     if (example.response !== undefined) {
+      if (schemas.output === undefined) fail(contract, `${label("response")} is given, but the contract answers no JSON body.`)
       checked(contract, schemas.output, example.response, label("response"))
       response[example.name] = { ...meta, value: example.response as OpenApiJson }
     }
@@ -94,32 +145,23 @@ export function buildRouteOperation(planned: PlannedRoute, security: readonly Op
   for (const name of pathTemplateNames(operationId, contract.path)) params[name] = compileContractSchema(contract.params[name]!, operationId, `params.${name}`)
   const query: Mutable = {}
   for (const name of Object.keys(contract.query)) query[name] = compileContractSchema(contract.query[name]!, operationId, `query.${name}`)
-  const body = contract.body === undefined ? undefined : compileContractSchema(contract.body, operationId, "body")
-  const output = compileContractSchema(contract.output, operationId, "output")
+  const body = contract.body === undefined || isContentNode(contract.body.node) ? undefined : compileContractSchema(contract.body, operationId, "body")
+  const output = isContentNode(contract.output.node) ? undefined : compileContractSchema(contract.output, operationId, "output")
   const examples = describeExamples(contract, { params, query, body, output })
   const withExamples = (key: string): Mutable => (examples.parameters[key] === undefined ? {} : { examples: examples.parameters[key]! })
 
   const parameters: OpenApiJson[] = []
   for (const name of Object.keys(params)) parameters.push({ name, in: "path", required: true, schema: params[name]!, ...withExamples(`params:${name}`) })
-  for (const name of Object.keys(query)) {
-    const required = !contract.query[name]!.isOptional
-    parameters.push({
-      name, in: "query", required, schema: query[name]!, ...withExamples(`query:${name}`),
-      ...(required ? { "x-xonava-missing-response": { status: 400, code: "VALIDATION_ERROR" } } : {}),
-    })
-  }
+  for (const parameter of queryParameters(contract, query)) parameters.push({ ...parameter, ...withExamples(`query:${String(parameter.name)}`) })
   if (contract.idempotency === "required") parameters.push(idempotencyParameter(true))
   if (contract.versioned) parameters.push(ifMatchParameter())
   sortParameters(parameters)
 
   const responses: Mutable = {
-    [String(contract.successStatus)]: {
-      description: "The operation succeeded.",
-      headers: successHeaders(),
-      content: { "application/json": { schema: output, ...(Object.keys(examples.response).length === 0 ? {} : { examples: examples.response }) } },
-    },
+    [String(contract.successStatus)]: successResponseObject(contract, "The operation succeeded.", output, successHeaders(), examples.response),
   }
   for (const shape of planned.shapes) responses[String(shape.status)] = { $ref: `#/components/responses/${shape.name}` }
+  const requestBody = requestBodyObject(contract, body, examples.body)
   const csrf = contract.csrf ? "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it." : undefined
   const description = [contract.description, csrf].filter((part): part is string => part !== undefined).join(" ")
   return {
@@ -128,7 +170,7 @@ export function buildRouteOperation(planned: PlannedRoute, security: readonly Op
     ...(description === "" ? {} : { description }),
     tags: [...contract.tags],
     parameters,
-    ...(body === undefined ? {} : { requestBody: { required: true, content: { "application/json": { schema: body, ...(Object.keys(examples.body).length === 0 ? {} : { examples: examples.body }) } } } }),
+    ...(requestBody === undefined ? {} : { requestBody }),
     responses,
     security: contract.exposure === "public" ? [] : security,
     ...(planned.routeKey === undefined ? {} : { "x-xonava-route": planned.routeKey }),

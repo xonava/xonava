@@ -105,6 +105,7 @@ export function validateOpenApiDocument(document: unknown): string[] {
       const response = deref(document, raw)
       if (!/^(?:[1-5]\d\d|default)$/.test(status)) problems.push(`${where}: response key ${status} is not a status`)
       if (!isJsonObject(response) || typeof response.description !== "string") problems.push(`${where}: response ${status} needs a description`)
+      else if (status === "204" && response.content !== undefined) problems.push(`${where}: response 204 cannot have content`)
     }
     if (operation.requestBody !== undefined && (!isJsonObject(operation.requestBody) || !isJsonObject(operation.requestBody.content))) problems.push(`${where}: requestBody needs content`)
     for (const requirement of Array.isArray(operation.security) ? operation.security : []) {

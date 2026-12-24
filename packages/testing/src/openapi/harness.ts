@@ -1,5 +1,6 @@
 import { deref, documentedOperations, isJsonObject, schemaContext, validateOpenApiDocument, type DocumentedOperation, type JsonObject } from "./document"
 import { validateJsonSchema, type JsonSchema } from "./jsonSchema"
+import { mediaTypeAllowed, scalarFromText } from "@xonava/core/serialization"
 
 type CrudAction = "list" | "detail" | "create" | "update" | "delete"
 const ACTIONS: readonly CrudAction[] = ["list", "detail", "create", "update", "delete"]
@@ -28,11 +29,18 @@ export interface OpenApiHarnessFixture {
   readonly existing?: () => Promise<Readonly<Record<string, unknown>>>
 }
 
-/** One request to a declared route (`defineRouteContract`): its path parameters, query, JSON body and extra headers. */
+type QueryValue = string | number | boolean
+
+/**
+ * One request to a declared route (`defineRouteContract`): its path parameters, query, body and extra headers. An array query
+ * parameter is an array. A `binary()` or `text()` body is a `Uint8Array` or a string, sent as it is, as `contentType` (by default
+ * the first documented media type).
+ */
 export interface OpenApiHarnessRequest {
   readonly path?: Readonly<Record<string, string | number>>
-  readonly query?: Readonly<Record<string, string | number | boolean>>
+  readonly query?: Readonly<Record<string, QueryValue | readonly QueryValue[]>>
   readonly body?: unknown
+  readonly contentType?: string
   readonly headers?: Readonly<Record<string, string>>
 }
 
@@ -84,7 +92,9 @@ interface Sent {
   readonly pathParams?: Readonly<Record<string, string | number>>
   readonly query?: string
   readonly headers?: Readonly<Record<string, string>>
-  readonly body?: string
+  readonly body?: string | Uint8Array
+  /** A body that is not JSON declares its `Content-Length`, unless this is `false`. */
+  readonly length?: boolean
   readonly contentType?: string | null
   readonly authenticated?: boolean
   readonly omit?: string
@@ -135,8 +145,8 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
   for (const [key, name] of expected) if (!documented.has(key)) problems.push(`${name} serves ${key}, which the document does not describe`)
   for (const key of documented.keys()) if (!expected.has(key)) problems.push(`the document describes ${key}, which no handler serves`)
 
-  const bodyOf = async (response: Response): Promise<unknown> => {
-    const text = await response.text()
+  const bodyOf = (bytes: Uint8Array): unknown => {
+    const text = new TextDecoder().decode(bytes)
     if (text === "") return undefined
     try { return JSON.parse(text) as unknown } catch { return text }
   }
@@ -156,10 +166,12 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
     for (const [name, value] of Object.entries(input.headers ?? {})) headers.set(name, value)
     if (input.omit !== undefined) headers.delete(input.omit)
     if (input.body !== undefined && input.contentType !== null) headers.set("content-type", input.contentType ?? "application/json")
+    if (input.body !== undefined && input.length === true) headers.set("content-length", String(typeof input.body === "string" ? new TextEncoder().encode(input.body).byteLength : input.body.byteLength))
     const path = entry.path.replaceAll(/\{([^}]+)\}/g, (_match, name: string) => encodeURIComponent(String(input.pathParams?.[name] ?? (name === "id" ? input.path ?? "00000000-0000-4000-8000-000000000000" : "unknown"))))
-    const request = new Request(`${origin}${path}${input.query === undefined ? "" : `?${input.query}`}`, { method: entry.method, headers, ...(input.body === undefined ? {} : { body: input.body }) })
+    const request = new Request(`${origin}${path}${input.query === undefined ? "" : `?${input.query}`}`, { method: entry.method, headers, ...(input.body === undefined ? {} : { body: input.body as BodyInit }) })
     const response = await options.fetch(request)
-    const body = await bodyOf(response)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    const body = bodyOf(bytes)
     const status = String(response.status)
     const responses = isJsonObject(entry.operation.responses) ? entry.operation.responses : {}
     const spec = deref(document, Object.hasOwn(responses, status) ? responses[status] : responses.default)
@@ -170,16 +182,33 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
       problems.push(`${where}, which the operation does not document`)
       return { status: response.status, body, headers: response.headers }
     }
-    const media = isJsonObject(spec.content) ? spec.content["application/json"] : undefined
-    if (isJsonObject(media)) {
-      if (!(response.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) problems.push(`${where} with content-type ${String(response.headers.get("content-type"))}, not application/json`)
+    const content = isJsonObject(spec.content) ? spec.content : {}
+    const types = Object.keys(content)
+    const contentType = response.headers.get("content-type")
+    if (types.length === 0) {
+      if (bytes.byteLength > 0) problems.push(`${where} with a body, which the operation documents as empty`)
+      if (contentType !== null) problems.push(`${where} with content-type ${contentType}, which the operation documents as empty`)
+    } else if (types.length === 1 && types[0] === "application/json") {
+      const media = content["application/json"] as JsonObject
+      if (!(contentType ?? "").toLowerCase().startsWith("application/json")) problems.push(`${where} with content-type ${String(contentType)}, not application/json`)
       if (media.schema !== undefined) for (const problem of validateJsonSchema(media.schema as JsonSchema, body, context)) problems.push(`${where}: ${problem}`)
+    } else if (!mediaTypeAllowed(types, contentType)) {
+      problems.push(`${where} with content-type ${String(contentType)}, not ${types.join(" or ")}`)
+    } else {
+      const media = content[types.find((type) => mediaTypeAllowed([type], contentType))!] as JsonObject
+      const maxBytes = media["x-xonava-max-bytes"]
+      if (typeof maxBytes === "number" && bytes.byteLength > maxBytes) problems.push(`${where} with ${String(bytes.byteLength)} bytes, more than the documented ${String(maxBytes)}`)
+      if (media.schema !== undefined) {
+        try {
+          for (const problem of validateJsonSchema(media.schema as JsonSchema, new TextDecoder("utf-8", { fatal: true }).decode(bytes), context)) problems.push(`${where}: ${problem}`)
+        } catch { problems.push(`${where} with a body that is not UTF-8 text`) }
+      }
     }
     for (const [name, header] of Object.entries(isJsonObject(spec.headers) ? spec.headers : {})) {
       if (!isJsonObject(header)) continue
       const value = response.headers.get(name)
       if (header.required === true && value === null) problems.push(`${where} without the documented header ${name}`)
-      if (value !== null && isJsonObject(header.schema)) for (const problem of validateJsonSchema(header.schema as JsonSchema, value, context)) problems.push(`${where}: header ${name}: ${problem}`)
+      if (value !== null && isJsonObject(header.schema)) for (const problem of validateJsonSchema(header.schema as JsonSchema, scalarFromText(header.schema as JsonSchema, value), context)) problems.push(`${where}: header ${name}: ${problem}`)
     }
     return { status: response.status, body, headers: response.headers }
   }
@@ -346,12 +375,29 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
     const label = operationId
     const documentedResponses = isJsonObject(entry.operation.responses) ? entry.operation.responses : {}
     const successStatus = Number(Object.keys(documentedResponses).find((status) => /^2\d\d$/.test(status)))
-    const toSent = (request: OpenApiHarnessRequest): Sent => ({
-      ...(request.path === undefined ? {} : { pathParams: request.path }),
-      ...(request.query === undefined || Object.keys(request.query).length === 0 ? {} : { query: new URLSearchParams(Object.entries(request.query).map(([name, value]) => [name, String(value)])).toString() }),
-      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-      ...(request.headers === undefined ? {} : { headers: request.headers }),
-    })
+    const requestBody = isJsonObject(entry.operation.requestBody) ? entry.operation.requestBody : undefined
+    const requestContent = isJsonObject(requestBody?.content) ? requestBody.content : {}
+    const requestTypes = Object.keys(requestContent)
+    const raw = requestTypes.length > 0 && !requestTypes.includes("application/json")
+    const bodySent = (request: OpenApiHarnessRequest): Sent => {
+      if (request.body === undefined) return {}
+      if (!raw) return { body: JSON.stringify(request.body), ...(request.contentType === undefined ? {} : { contentType: request.contentType }) }
+      if (typeof request.body !== "string" && !(request.body instanceof Uint8Array)) {
+        problems.push(`${label}: the operation takes ${requestTypes.join(" or ")}, so the fixture body must be a string or a Uint8Array`)
+        return {}
+      }
+      return { body: request.body, length: true, contentType: request.contentType ?? (requestTypes[0] === "*/*" ? "application/octet-stream" : requestTypes[0]!) }
+    }
+    const toSent = (request: OpenApiHarnessRequest): Sent => {
+      const query = new URLSearchParams()
+      for (const [name, value] of Object.entries(request.query ?? {})) for (const item of Array.isArray(value) ? value : [value]) query.append(name, String(item))
+      return {
+        ...(request.path === undefined ? {} : { pathParams: request.path }),
+        ...(query.size === 0 ? {} : { query: query.toString() }),
+        ...bodySent(request),
+        ...(request.headers === undefined ? {} : { headers: request.headers }),
+      }
+    }
     const valid = async (): Promise<Sent> => toSent(await fixture.request())
     expectOk(label, await send(entry, label, await valid()), successStatus)
     await requiredProbe(entry, label, await valid())
@@ -364,6 +410,44 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
       const sent = await valid()
       const { [name]: _omitted, ...remaining } = sent.headers ?? {}
       expectOk(`${label} without the undocumented header ${name}`, await send(entry, `${label} without ${name}`, { ...sent, headers: remaining }), successStatus)
+    }
+    // An array parameter is bounded, and a single value is an array of one.
+    for (const parameter of parameterList(entry.operation)) {
+      const schema = parameter.schema
+      if (parameter.in !== "query" || !isJsonObject(schema) || schema.type !== "array" || typeof schema.maxItems !== "number") continue
+      const name = String(parameter.name)
+      const sent = await valid()
+      const search = new URLSearchParams(sent.query ?? "")
+      const first = search.get(name)
+      if (first === null) continue
+      search.delete(name)
+      for (let index = 0; index <= schema.maxItems; index++) search.append(name, first)
+      expectError(`${label} with too many ${name}`, await send(entry, `${label} with too many ${name}`, { ...sent, query: search.toString() }), 400, "VALIDATION_ERROR")
+      if (typeof schema.minItems === "number" && schema.minItems > 1) continue
+      const single = await valid()
+      const one = new URLSearchParams(single.query ?? "")
+      const value = one.get(name)
+      if (value === null) continue
+      one.set(name, value)
+      expectOk(`${label} with a single ${name}`, await send(entry, `${label} with a single ${name}`, { ...single, query: one.toString() }), successStatus)
+    }
+    // A body that is not JSON: its media type, size and declared length are enforced.
+    if (raw) {
+      const media = requestContent[requestTypes[0]!] as JsonObject
+      if (!requestTypes.includes("*/*")) {
+        expectError(`${label} with an undeclared media type`, await send(entry, `${label} undeclared media type`, { ...await valid(), contentType: "application/x-undeclared" }), 415, "UNSUPPORTED_MEDIA_TYPE")
+      }
+      const maxBytes = media["x-xonava-max-bytes"]
+      // A larger limit is not probed: the request itself would be too large to build.
+      if (typeof maxBytes === "number" && maxBytes <= 4 * 1024 * 1024) {
+        const large = requestBody?.["x-xonava-too-large-response"]
+        const status = isJsonObject(large) && typeof large.status === "number" ? large.status : 413
+        const code = isJsonObject(large) && typeof large.code === "string" ? large.code : "REQUEST_BODY_TOO_LARGE"
+        expectError(`${label} with an oversized body`, await send(entry, `${label} oversized body`, { ...await valid(), body: "a".repeat(maxBytes + 1) }), status, code)
+      }
+      if (requestBody?.["x-xonava-length-required"] === true) {
+        expectError(`${label} without Content-Length`, await send(entry, `${label} without Content-Length`, { ...await valid(), length: false }), 400, "VALIDATION_ERROR")
+      }
     }
     for (const scenario of fixture.errors ?? []) {
       const name = `${label} ${scenario.name}`

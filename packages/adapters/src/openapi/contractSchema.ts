@@ -22,6 +22,39 @@ export type ContractNode =
   | { readonly kind: "field"; readonly descriptor: FieldDescriptor; readonly keywords: Readonly<Record<string, number | string>> }
   | { readonly kind: "array"; readonly item: ContractSchemaLike; readonly nullable: boolean; readonly minItems?: number; readonly maxItems?: number }
   | { readonly kind: "object"; readonly properties: Readonly<Record<string, ContractSchemaLike>>; readonly nullable: boolean }
+  /** `oneOf` with a discriminator: every branch is an object whose discriminator property names it. */
+  | { readonly kind: "union"; readonly discriminator: string; readonly branches: readonly ContractSchemaLike[]; readonly nullable: false }
+  /** A request or response body that is not JSON. Only a contract's `body` or `output` takes one. */
+  | ContractContentNode
+
+/** A body that is not JSON: none at all, raw bytes, or UTF-8 text. */
+export type ContractContentNode =
+  | { readonly kind: "empty" }
+  | {
+      readonly kind: "binary" | "text"
+      /** Lowercase `type/subtype` values, without parameters. A request body may declare the single value `*\/*`: any type. */
+      readonly mediaTypes: readonly string[]
+      readonly maxBytes: number
+      /** Request bodies only: the request must declare its `Content-Length`. */
+      readonly lengthRequired: boolean
+      /** Request bodies only: how a body over `maxBytes` is answered, 413 or a 400 `VALIDATION_ERROR`. */
+      readonly tooLarge: 400 | 413
+    }
+
+declare const CONTENT: unique symbol
+/** The value type of an `empty()` schema: there is no body. */
+export interface EmptyContent { readonly [CONTENT]: "empty" }
+/** The value type of a `binary()` schema. `TStream` is `false` when the request must declare its length. */
+export interface BinaryContent<TMedia extends string = string, TStream extends boolean = boolean> { readonly [CONTENT]: "binary"; readonly media: TMedia; readonly stream: TStream }
+/** The value type of a `text()` schema. */
+export interface TextContent<TMedia extends string = string> { readonly [CONTENT]: "text"; readonly media: TMedia }
+
+export interface ContractContentOptions<TMedia extends readonly [string, ...string[]]> {
+  readonly mediaTypes: TMedia
+  readonly maxBytes: number
+  readonly lengthRequired?: boolean
+  readonly tooLarge?: 400 | 413
+}
 
 /** A schema whose value type is `T`. `O` is `true` for a property that may be absent. */
 export interface ContractSchema<T = unknown, O extends boolean = boolean> {
@@ -50,8 +83,15 @@ function build<T, O extends boolean>(node: ContractNode, isOptional: boolean): C
   const schema: ContractSchema<T, O> = {
     node,
     isOptional,
-    nullable: () => build<T | null, O>(node.kind === "field" ? { ...node, descriptor: { ...node.descriptor, nullable: true } } : { ...node, nullable: true }, isOptional),
-    optional: () => build<T, true>(node, true),
+    nullable: () => {
+      if (node.kind === "union") throw new ConfigurationError("A oneOf schema cannot be nullable, because no discriminator value names null. Fix: make the property that holds it optional, or add a branch for the absent case.")
+      if (isContentNode(node)) throw new ConfigurationError(`A ${node.kind} body cannot be nullable: it is not a JSON value. Fix: declare the body without nullable().`)
+      return build<T | null, O>(node.kind === "field" ? { ...node, descriptor: { ...node.descriptor, nullable: true } } : { ...node, nullable: true }, isOptional)
+    },
+    optional: () => {
+      if (isContentNode(node)) throw new ConfigurationError(`A ${node.kind} body cannot be optional, because a contract either has it or does not. Fix: declare the body without optional().`)
+      return build<T, true>(node, true)
+    },
   }
   schemaRegistry.add(schema)
   return Object.freeze(schema)
@@ -83,6 +123,34 @@ function bounds(options: { readonly minimum?: number; readonly maximum?: number 
   if (result.minimum !== undefined && result.maximum !== undefined && result.minimum > result.maximum) throw new ConfigurationError(`${label} minimum must not exceed its maximum.`)
   return result
 }
+
+/** Whether a node is a body that is not JSON. */
+export function isContentNode(node: ContractNode): node is ContractContentNode {
+  return node.kind === "empty" || node.kind === "binary" || node.kind === "text"
+}
+
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/
+const MAX_MEDIA_TYPES = 16
+const MAX_BRANCHES = 64
+
+function content(kind: "binary" | "text", options: ContractContentOptions<readonly [string, ...string[]]>): ContractNode {
+  if (typeof options !== "object" || options === null) throw new ConfigurationError(`${kind}() needs { mediaTypes, maxBytes }.`)
+  const { mediaTypes, maxBytes, lengthRequired, tooLarge } = options
+  const any = Array.isArray(mediaTypes) && mediaTypes.length === 1 && mediaTypes[0] === "*/*"
+  if (!Array.isArray(mediaTypes) || mediaTypes.length === 0 || mediaTypes.length > MAX_MEDIA_TYPES || new Set(mediaTypes).size !== mediaTypes.length
+    || (!any && mediaTypes.some((type) => typeof type !== "string" || !MEDIA_TYPE.test(type)))) {
+    throw new ConfigurationError(`${kind}() mediaTypes must be 1 to ${String(MAX_MEDIA_TYPES)} distinct lowercase "type/subtype" values without parameters or wildcards, or only "*/*".`)
+  }
+  const json = mediaTypes.find((type) => type === "application/json" || type.endsWith("+json"))
+  if (json !== undefined) throw new ConfigurationError(`${kind}() cannot declare ${json}: JSON is declared with a schema, so that it is validated.`)
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new ConfigurationError(`${kind}() maxBytes must be a positive integer.`)
+  if (lengthRequired !== undefined && typeof lengthRequired !== "boolean") throw new ConfigurationError(`${kind}() lengthRequired must be a boolean.`)
+  if (tooLarge !== undefined && tooLarge !== 400 && tooLarge !== 413) throw new ConfigurationError(`${kind}() tooLarge must be 400 or 413.`)
+  return { kind, mediaTypes: Object.freeze([...mediaTypes].sort()), maxBytes, lengthRequired: lengthRequired === true, tooLarge: tooLarge ?? 413 }
+}
+
+/** A branch of a `oneOf`: an object that holds the discriminator property. */
+export type ContractUnionBranch<K extends string> = ContractSchema<Readonly<Record<K, string>>, false>
 
 /** The builders. Each returns a schema with `.nullable()` and `.optional()`. */
 export const contractSchema = {
@@ -126,6 +194,39 @@ export const contractSchema = {
     if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) throw new ConfigurationError("array minItems must not exceed its maxItems.")
     return build<readonly InferContractSchema<TItem>[], false>({ kind: "array", item, nullable: false, ...(minItems === undefined ? {} : { minItems }), ...(maxItems === undefined ? {} : { maxItems }) }, false)
   },
+  /**
+   * One of several objects, told apart by a required property whose values are string literals (`contractSchema.enum(["card"])`),
+   * no value in two branches. The type is the union of the branches; the document says `discriminator.propertyName`.
+   */
+  oneOf<K extends string, const TBranches extends readonly [ContractUnionBranch<K>, ContractUnionBranch<K>, ...ContractUnionBranch<K>[]]>(discriminator: K, branches: TBranches): ContractSchema<InferContractSchema<TBranches[number]>, false> {
+    if (typeof discriminator !== "string" || discriminator === "" || discriminator === "__proto__") throw new ConfigurationError("A oneOf schema needs the name of its discriminator property. An undiscriminated oneOf is not supported.")
+    if (!Array.isArray(branches) || branches.length < 2 || branches.length > MAX_BRANCHES) throw new ConfigurationError(`A oneOf schema needs 2 to ${String(MAX_BRANCHES)} branches.`)
+    const seen = new Set<string>()
+    for (const branch of branches as readonly unknown[]) {
+      assertSchema(branch, "A oneOf branch")
+      const { node } = branch
+      if (node.kind !== "object" || node.nullable || branch.isOptional) throw new ConfigurationError("A oneOf branch must be an object schema made with contractSchema.object(), not nullable or optional.")
+      const property = Object.hasOwn(node.properties, discriminator) ? node.properties[discriminator] : undefined
+      if (property === undefined || property.isOptional || property.node.kind !== "field" || property.node.descriptor.type !== "enum" || property.node.descriptor.nullable === true) {
+        throw new ConfigurationError(`Every oneOf branch needs the required property "${discriminator}" declared with contractSchema.enum([...]), so that its value names the branch.`)
+      }
+      for (const value of property.node.descriptor.enumValues!) {
+        if (seen.has(value)) throw new ConfigurationError(`Two oneOf branches use "${discriminator}": ${JSON.stringify(value)}, so the value would not name one. Fix: give each branch its own values.`)
+        seen.add(value)
+      }
+    }
+    return build<InferContractSchema<TBranches[number]>, false>({ kind: "union", discriminator, branches: Object.freeze([...branches]), nullable: false }, false)
+  },
+  /** No body at all: a 204, or a 200 or 202 that answers without one. Only a contract's `output`. */
+  empty: (): ContractSchema<EmptyContent, false> => build<EmptyContent, false>({ kind: "empty" }, false),
+  /** Raw bytes as a contract's `body` or `output`. The client returns a response body unread. */
+  binary<const TMedia extends readonly [string, ...string[]], const TLength extends boolean = false>(options: ContractContentOptions<TMedia> & { readonly lengthRequired?: TLength }): ContractSchema<BinaryContent<TMedia[number], TLength extends true ? false : true>, false> {
+    return build<BinaryContent<TMedia[number], TLength extends true ? false : true>, false>(content("binary", options), false)
+  },
+  /** UTF-8 text as a contract's `body` or `output`. */
+  text<const TMedia extends readonly [string, ...string[]]>(options: ContractContentOptions<TMedia>): ContractSchema<TextContent<TMedia[number]>, false> {
+    return build<TextContent<TMedia[number]>, false>(content("text", options), false)
+  },
   /** An object that refuses any property it does not declare, on the way in and on the way out. */
   object<const TProps extends Readonly<Record<string, ContractSchemaLike>>>(properties: TProps): ContractSchema<InferContractObject<TProps>, false> {
     if (typeof properties !== "object" || properties === null || Array.isArray(properties)) throw new ConfigurationError("An object schema needs a record of property schemas.")
@@ -146,6 +247,7 @@ export function isContractSchema(value: unknown): value is ContractSchemaLike {
 
 function assertSchema(value: unknown, where: string): asserts value is ContractSchemaLike {
   if (!isContractSchema(value)) throw new ConfigurationError(`${where} must be a schema made with contractSchema.`)
+  if (isContentNode(value.node)) throw new ConfigurationError(`${where} cannot be a ${value.node.kind} body: that is only a contract's body or output.`)
 }
 
 /** The schema as JSON Schema 2020-12, as the document carries it. `entity` and `path` name the declaration in a failure. */
@@ -153,6 +255,10 @@ export function compileContractSchema(schema: ContractSchemaLike, entity: string
   assertSchema(schema, `${entity} ${path}`)
   if (depth > MAX_DEPTH) throw new ConfigurationError(`${entity} ${path} nests deeper than ${String(MAX_DEPTH)} levels, to keep the document bounded. Fix: flatten the schema or split it into smaller ones.`)
   const { node } = schema
+  if (node.kind === "union") {
+    return { oneOf: node.branches.map((branch, index) => compileContractSchema(branch, entity, `${path}|${String(index)}`, depth + 1)), discriminator: { propertyName: node.discriminator } }
+  }
+  if (isContentNode(node)) throw new ConfigurationError(`${entity} ${path} is a ${node.kind} body, which has no JSON schema.`)
   if (node.kind === "field") return { ...fieldSchema(entity, path, node.descriptor), ...node.keywords } as OpenApiJsonObject
   if (node.kind === "array") {
     return {
