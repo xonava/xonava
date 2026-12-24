@@ -4,6 +4,7 @@ import type { TrustedClientIpResolver } from "../http/requestBody"
 import type { IdempotencyPort } from "@xonava/core/events"
 import type { RateLimitStore } from "@xonava/core/rate-limit"
 import type { TelemetryPort } from "@xonava/core/telemetry"
+import type { MetricsPort, TracingPort } from "@xonava/core/telemetry"
 import type { AuthorityOrigin, DelegationHop, ExecutionIdentity, ExecutionScope, ExecutionScopeId, PolicyEvidence } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 
@@ -82,6 +83,15 @@ type FrameworkAdapterObsoleteDecisionKey =
 
 export interface FrameworkAdapterDeps {
   telemetry?: TelemetryPort
+  /** Optional tracing: a `xonava.http.request` span per handler call, with the handler's operations as its children. */
+  tracing?: TracingPort
+  /** Optional metrics: request duration per route key, and the duration of the handler's operations. */
+  metrics?: MetricsPort
+  /**
+   * Whether the incoming `traceparent` is used as the parent of the request span. Default false: the header is ignored and
+   * the request starts its own trace. Return `true` only for callers you control; anything else, a promise included, is no.
+   */
+  trustIncomingTrace?: boolean | ((request: Request) => boolean)
   /** Atomic store used by security-sensitive route policies. */
   getRateLimitStore?: () => Promise<RateLimitStore>
   /** Resolves the client IP from trusted runtime context. Forwarded headers are never used by the framework. */
@@ -142,6 +152,11 @@ export function assertFrameworkAdapterDeps(deps: unknown): asserts deps is Frame
       `Framework adapter dependencies contain invalid required member(s): ${invalidRequiredKeys.join(", ")}. ` +
       "Each member must be a function.",
     )
+  }
+
+  const trust = dependencyRecord.trustIncomingTrace
+  if (trust !== undefined && typeof trust !== "boolean" && typeof trust !== "function") {
+    throw new ConfigurationError("Framework adapter dependencies contain an invalid trustIncomingTrace. Fix: pass true, false or a function of the request.")
   }
 
   const optionalKeys = [

@@ -37,7 +37,9 @@
       "./node",
       "./opentelemetry",
       "./pg-certificate",
+      "./query-monitor",
       "./secrets",
+      "./secrets/file",
       "./server",
       "./storage"
     ],

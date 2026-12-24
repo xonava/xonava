@@ -24,6 +24,8 @@ export interface EventEnvelope<TPayload = Record<string, unknown>> {
   readonly provenance: DurableAuthorityProvenanceV1
   /** W3C trace context of the producing span. Observational and optional: consumers start their span as its child, and a malformed value is ignored. */
   readonly traceContext?: TraceContext
+  /** The outbox seal of a sealed message (0.12). Stored with the delivery, verified and removed before publishing. */
+  readonly seal?: { readonly mac: string; readonly kid: string }
   readonly payload: TPayload
 }
 

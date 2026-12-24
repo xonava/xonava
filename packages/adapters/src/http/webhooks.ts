@@ -3,6 +3,7 @@
  * binding, the handler and the contract (OpenAPI and typed client) made from one declaration so they cannot disagree. Sessions, scope and CSRF
  * are those of every other write handler; authorization and audit are the operation's.
  */
+import { jobTracing, observeHttpRequest, type HttpObservability } from "./httpTelemetry"
 import { UnauthorizedError, ValidationError } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolutionPlan } from "@xonava/core/bootstrap"
 import { webhookOperationKey, type WebhookAction } from "@xonava/core/webhooks"
@@ -87,7 +88,7 @@ export interface WebhookHttpHandlersOptions extends FrameworkErrorHandlerOptions
   readonly webhooks: { run(action: WebhookAction, input: unknown, options: { readonly request: Awaited<ReturnType<typeof resolveEndpointRequestContext>>; readonly signal?: AbortSignal }): Promise<unknown> }
   /** Includes the bindings of {@link webhookRouteBindings}. */
   readonly normalization: FrameworkRequestNormalization
-  readonly adapterDeps: Pick<FrameworkAdapterDeps, "assertValidCsrf" | "csrfReadsRequestBody" | "resolveClientIp" | "resolveHttpMetadata">
+  readonly adapterDeps: Pick<FrameworkAdapterDeps, "assertValidCsrf" | "csrfReadsRequestBody" | "resolveClientIp" | "resolveHttpMetadata" | keyof HttpObservability>
 }
 
 export type WebhookHttpHandlers = { readonly [K in WebhookAction]: (request: Request, params?: { readonly id?: string }) => Promise<Response> }
@@ -95,7 +96,7 @@ export type WebhookHttpHandlers = { readonly [K in WebhookAction]: (request: Req
 export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): WebhookHttpHandlers {
   const errors = createFrameworkErrorHandler(options)
   const deps = options.adapterDeps
-  const handler = (action: WebhookAction) => async (request: Request, params?: { readonly id?: string }): Promise<Response> => {
+  const handler = (action: WebhookAction) => (request: Request, params?: { readonly id?: string }): Promise<Response> => observeHttpRequest(deps, request, `webhooks.${action}`, async (span) => {
     const route = ROUTES[action]
     const metadata = resolveRequestMetadata(request, deps.resolveClientIp, deps.resolveHttpMetadata?.(request))
     try {
@@ -125,7 +126,7 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
         if (Object.hasOwn(input, "id")) throw new ValidationError("Unknown field: id")
         input = { ...input, id: pathId }
       }
-      const result = await options.webhooks.run(action, input, { request: context, signal: request.signal })
+      const result = await options.webhooks.run(action, input, { request: context, signal: request.signal, ...jobTracing(deps, span) })
       const response = frameworkJson(result, { status: route.successStatus })
       response.headers.set("x-request-id", metadata.requestId)
       response.headers.set("x-correlation-id", metadata.correlationId)
@@ -133,6 +134,6 @@ export function createWebhookHttpHandlers(options: WebhookHttpHandlersOptions): 
     } catch (error) {
       return errors(error, metadata)
     }
-  }
+  })
   return Object.freeze(Object.fromEntries(actions.map((action) => [action, handler(action)]))) as WebhookHttpHandlers
 }

@@ -34,4 +34,55 @@ describe("job dispatcher spans", () => {
     const traced = await runOnce({ config: { tracing: throwing } })
     expect(traced.result).toEqual(plain.result)
   })
+
+  it("continues the trace stored on the job and hands the handler the run span's context", async () => {
+    const tracing = createRecordingTracing()
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    let seen: unknown
+    await runOnce({ job: { traceContext: { traceparent } }, definition: { execute: async (execution) => { seen = execution.traceContext; return { success: true } } }, config: { tracing } })
+    const span = tracing.byName(SPAN_NAMES.jobRun)[0]!
+    expect(span).toMatchObject({ kind: "consumer", traceId: "0af7651916cd43dd8448eb211c80319c", parentSpanId: "b7ad6b7169203331" })
+    expect(seen).toEqual({ traceparent: `00-${span.traceId}-${span.spanId}-01` })
+  })
+
+  it.each(["junk", { traceparent: "00-junk" }, { traceparent: `00-${"0".repeat(32)}-b7ad6b7169203331-01` }, 7])("starts a new trace for the stored context %j", async (traceContext) => {
+    const tracing = createRecordingTracing()
+    const run = await runOnce({ job: { traceContext: traceContext as never }, config: { tracing } })
+    expect(run.result).toMatchObject({ succeeded: 1 })
+    expect(tracing.byName(SPAN_NAMES.jobRun)[0]!.parentSpanId).toBeUndefined()
+  })
+
+  it("gives the handler no context without a tracing port", async () => {
+    let seen: unknown = "unset"
+    await runOnce({ job: { traceContext: { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" } }, definition: { execute: async (execution) => { seen = "traceContext" in execution; return { success: true } } } })
+    expect(seen).toBe(false)
+  })
+})
+
+describe("job dispatcher metrics", () => {
+  const recordingMetrics = () => {
+    const records: [string, number, Record<string, string>][] = []
+    return { records, metrics: { record: (metric: { name: string }, value: number, labels: Record<string, string>) => { records.push([metric.name, value, { ...labels }]) } } }
+  }
+
+  it("records duration, attempts and the wait of a first attempt, by type and outcome", async () => {
+    const { records, metrics } = recordingMetrics()
+    await runOnce({ job: { id: "job-SECRET-1", jobType: "job", currentAttempt: 1, attemptsCompleted: 0, nextAttemptAt: null, runAt: new Date(0) }, config: { metrics } })
+    expect(records.map(([name]) => name)).toEqual(["xonava.job.run.duration", "xonava.job.attempts", "xonava.job.wait.duration"])
+    expect(records[1]).toEqual(["xonava.job.attempts", 1, { "xonava.job.type": "job", "xonava.outcome": "succeeded" }])
+    expect(records[2]![1]).toBeGreaterThan(0)
+    expect(JSON.stringify(records)).not.toContain("SECRET")
+  })
+
+  it("records no wait for a retry whose due time the claim cleared", async () => {
+    const { records, metrics } = recordingMetrics()
+    await runOnce({ job: { jobType: "job", currentAttempt: 2, attemptsCompleted: 1, nextAttemptAt: null }, config: { metrics } })
+    expect(records.map(([name]) => name)).not.toContain("xonava.job.wait.duration")
+  })
+
+  it("is unaffected by a metrics port that throws", async () => {
+    const plain = await runOnce({})
+    const measured = await runOnce({ config: { metrics: { record: () => { throw new Error("down") } } } })
+    expect(measured.result).toEqual(plain.result)
+  })
 })

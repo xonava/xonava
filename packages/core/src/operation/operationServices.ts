@@ -1,4 +1,5 @@
 import { createNoopTelemetry, type TelemetryPort } from "../telemetry/telemetry"
+import type { MetricsPort } from "../telemetry/metrics"
 import type { TracingPort } from "../telemetry/tracing"
 
 export interface OperationServices {
@@ -7,6 +8,8 @@ export interface OperationServices {
   readonly telemetry: TelemetryPort
   /** Optional distributed tracing; absent means no spans. Always used through `guardTracing`, so it can never alter a result. */
   readonly tracing?: TracingPort
+  /** Optional metrics; absent means none. Always recorded through `guardMetrics`. */
+  readonly metrics?: MetricsPort
 }
 
 export function createOperationServices(args?: {
@@ -14,6 +17,7 @@ export function createOperationServices(args?: {
   idGenerator?: () => string
   telemetry?: TelemetryPort
   tracing?: TracingPort
+  metrics?: MetricsPort
 }): OperationServices {
   const telemetry=args?.telemetry??createNoopTelemetry()
   return {
@@ -21,6 +25,7 @@ export function createOperationServices(args?: {
     idGenerator: args?.idGenerator ?? (() => crypto.randomUUID()),
     telemetry,
     ...(args?.tracing !== undefined ? { tracing: args.tracing } : {}),
+    ...(args?.metrics !== undefined ? { metrics: args.metrics } : {}),
   }
 }
 

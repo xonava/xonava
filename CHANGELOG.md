@@ -7,6 +7,56 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.12.0] — 2026-12-24
+
+Completing the base: one trace across the whole system, metrics, query monitoring with index advice, wider audit coverage,
+encrypted local secrets, a fuller OpenAPI generator and fewer cache writes. The new features are opt-in. **Two migrations must
+be applied before 0.12 starts** (PostgreSQL `0022` and `0023`, MySQL `0024` and `0025`, D1 `0023` and `0024`).
+
+### Upgrade notes
+
+1. **Apply the two migrations first**, then deploy 0.12. They are needed even if you use none of the features: the schema
+   version check lists them. On PostgreSQL the first one builds an index on `jobs`, which blocks writes to that table.
+2. **Cache: a best-effort `invalidateTag` can now throw.** Over `SharedGenerationCacheAdapter` or the in-memory adapter it
+   throws when the tag generation cannot be advanced, instead of relying on tag lists that are no longer written.
+3. **Bulk routes.** A successful answer carries `x-correlation-id`, a part download without `part` answers 400 instead of 404,
+   and `createBulkRouteContracts` returns three more contracts (`upload`, `report`, `exportDownload`).
+4. **`diffOpenApiDocuments`** reports a media type added to a response as breaking.
+5. **TypeScript:** `SpanKind` has a new member, `server`.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0120-from-011x) has the steps.
+
+### Added
+
+- **[One trace](docs/spec/telemetry.md#distributed-tracing)** from an HTTP request through the outbox, jobs, workflows and
+  schedules. HTTP handlers accept `tracing`, `metrics` and `trustIncomingTrace`.
+- **[Metrics](docs/spec/telemetry.md)** behind a port: request time, job waiting and run time, retries and more.
+  `collectQueueMetrics` reports [queue depth and age](docs/spec/telemetry.md#queue-depth-and-age), and
+  `createOpenTelemetryMetrics` implements the port.
+- **[Query monitoring and index advice](docs/guides/find-slow-queries.md)** (`@xonava/adapters/query-monitor`). Duration, rows
+  and calls per statement shape for node-postgres, mysql2 and D1, tied to the route, operation or job, with callbacks for slow
+  and repeated queries. No value is ever recorded. `xonava explain --from <file>` plans the recorded shapes and names the index
+  that would serve them.
+- **[Audit records linked in the transaction](docs/spec/audit-chain.md#linking-in-the-transaction-012)** of their write, per
+  operation (`audit.link: "transaction"`), and **[sealed outbox rows](docs/spec/audit-chain.md#outbox-rows)** that a relay
+  verifies before it publishes.
+- **[Encrypted local file secrets](docs/guides/secrets.md)** for Node.js (`@xonava/adapters/secrets/file`), with key versions,
+  rotation and the `xonava secrets` commands.
+- **OpenAPI and route contracts:** array query parameters, `empty()` responses, `binary()` and `text()` bodies, discriminated
+  `oneOf` and response headers, in the document, the typed client and the behaviour check. The bulk upload, error report and
+  part download are contracts now.
+
+### Changed
+
+- **Fewer cache writes** with no weaker invalidation ([counts per operation](docs/spec/cache.md)). Over Workers KV a set is one
+  write instead of two, and a filled read with three tags is 2 writes instead of 7 with a best-effort service. 0.11 and 0.12
+  processes can share a KV namespace.
+
+### Fixed
+
+- **`xonava explain` on PostgreSQL** can plan a declared query whose table is outside the `search_path`, and a suggested index
+  names the schema (`ON "public"."orders"`).
+
 ## [0.11.1] — 2026-12-24
 
 A patch release. No default changes and no migration.

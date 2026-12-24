@@ -287,3 +287,14 @@ describe("a handler without capacity", () => {
     expect(world.store.markRetrying).not.toHaveBeenCalled()
   })
 })
+
+describe("job dispatcher runWithin", () => {
+  it("runs each handler inside a scope labelled with its job type, and settles as without it", async () => {
+    const seen: unknown[] = []
+    const world = setup(async () => { seen.push("handler"); return { success: true } }, 1, {}, {
+      runWithin: (scope, run) => { seen.push(scope); const result = run(); seen.push("left"); return result },
+    })
+    await expect(world.run()).resolves.toMatchObject({ claimed: 1, succeeded: 1, failed: 0 })
+    expect(seen).toEqual([{ kind: "job", key: "job" }, "handler", "left"])
+  })
+})

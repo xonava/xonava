@@ -150,13 +150,15 @@ its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io`
 shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
 existing `signal` and numeric `deadline` options. The atomic-batch execution methods take `io` like every other port: PostgreSQL and MySQL run them in a transaction and inherit its deadline handling, and D1 checks before its batch.
 
-### Tracing
+### Tracing and metrics
 
-- **Context stops at the outbox.** The W3C context travels with outbox records and envelopes (`traceContext`). Jobs, workflows, schedules and HTTP requests do not carry one in 0.6: a job or workflow span starts a new trace (or continues the active OpenTelemetry context) rather than the enqueuing operation's.
+- **A schedule's trace starts at its occurrence.** The job continues `xonava.schedule.run`, which is not linked to the request that created the schedule. Rows written before 0.12, and a custom store that drops `traceContext`, start new traces.
+- **Some handlers trace the request only.** Webhook, governance, machine identity and bulk handlers run operations through services with their own environment; those operations are not children of the request span.
 - **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
 - **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
 - **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
-- **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+- **No span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+- **Metrics gaps.** No database time yet. Job wait time is recorded for first attempts only. Queue depth stops at the limit of the call, and its age is that of the counted items. Inbox consumption and schedule runs record no metric.
 
 ### OpenFeature
 
@@ -266,9 +268,12 @@ None at present.
   (`defineRouteContract`) is documented and typed from its declaration; nothing infers it from handler code. The
   behaviour check (`operations` in `assertOpenApiMatchesHandlers`) holds a handler to the contract only through the
   requests you supply, and reports declared statuses it did not provoke. Contract schemas are a small subset: scalar
-  path and query parameters (no arrays), one JSON object body, one JSON success body (200, 201 or 202; no 204, no
-  streaming or non-JSON media), no `oneOf`, per-status error bodies other than the standard envelope, response headers
-  beyond the request ids, or cookies. The client does not re-validate success bodies. A contract's 403 documents the
+  path parameters; scalar or scalar-array query parameters (repeated name only, no comma or bracket forms); one request and
+  one success body (JSON, `text()`, `binary()` or `empty()`; no multipart or form bodies, no server-sent events); `oneOf`
+  only with a string discriminator, not nullable; no `anyOf` or `allOf`; no per-status success bodies or error bodies other
+  than the standard envelope; no cookies. A `text()` or `binary()` response is one of its declared media types, chosen by the
+  handler. The behaviour check builds an oversized request only for a `maxBytes` of at most 4 MiB. The client reads a
+  `binary()` response as a stream and fails it past `maxBytes` while you read it. The client does not re-validate success bodies. A contract's 403 documents the
   framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
   custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
   against the schema at generation, not against a running handler.
@@ -364,6 +369,14 @@ None at present.
 - **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
+
+### Cache writes (0.12)
+
+- **`KvCacheAdapter` alone still writes a tag list per tag and fill.** Its generations are eventual and an advance can be refused (KV allows one write per key and second), so the lists stay as the second path. `SharedGenerationCacheAdapter` and the in-memory adapter write none.
+- **Without lists, `adapter.deleteTag` and `getTagKeys` do not see entries written by `getOrSet`.** Use `CacheService.invalidateTag`. In a best-effort service over those adapters it now throws when the generation cannot be advanced. Invalidated in-memory entries stay until their TTL or eviction.
+- **A KV tag list and value read from before a `deleteTag` can leave a retagged key out of the list,** as in 0.11, until the edge sees the delete. KV tag lists still have no TTL.
+- **A key nonce lives ten value lifetimes.** A value written shortly before its nonce expires is missed early and filled again.
+- **Rolling upgrade from 0.11 (one KV namespace).** Entries, deletes and tag invalidations work in both directions. Three edges: while a 0.11 best-effort service cannot advance a shared generation, its `deleteTag` does not reach entries 0.12 stored without a list; a 0.11 `addToTag` of a value that 0.12 wrote is not covered (both calls of one fill come from one process); and a 0.11 value without a TTL that 0.12 overwrites leaves its `__revision__:` key behind until `clear()`.
 
 ### Cache (0.9)
 
@@ -580,9 +593,10 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 
 - **Opt-in, symmetric.** Sealing needs a sealer and the chainer needs a schedule. Seals and checkpoints are HMACs: whoever can verify can forge, and an attacker holding the key can rewrite the chain. Only an anchor published earlier to storage the attacker cannot edit bounds that.
 - **Tail truncation is detected only against an anchor.** Without one, `audit verify` says `anchored: false`.
-- **Unprotected window.** A sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept.
+- **Unprotected window.** With deferred linking (the default) a sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept, or declare `audit.link: "transaction"`.
+- **Linking in the transaction serialises a chain.** Writers of one tenant wait for each other from the link to the commit ([numbers](guides/activate-the-audit-chain.md#link-with-the-write)). Run the chainer with `heads` and upgrade every process before turning it on. On D1 a lost race sends the batch again, 20 attempts, then a `ConflictError`; a D1 provider has no other whole-operation retry. The newest linked records can still be deleted unnoticed without an anchor.
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
-- **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
+- **Outbox sealing is opt-in and partial.** Sealed rows ([spec](spec/audit-chain.md#outbox-rows)) are verified by `deliverOutboxMessage` with `seals`; an application with its own publish loop must verify itself. Deleting an unpublished row or delivery record, and restoring an identical old row after its delivery record is gone, are not detected. The producer identity, trace context, aggregate and idempotency key are not covered. Rows altered before activation are adopted as they are, and until activation (or `required: true`) an unsealed message is published. R2 for the other tables remains residual.
 - **Erasure.** Erase audit records only through [data governance](guides/data-governance.md) or with the `sealAuditErasure` receipt; an UPDATE of your own breaks the chain. Details in [spec/audit-chain.md](spec/audit-chain.md).
 
 ## Approvals (0.11)
@@ -650,6 +664,15 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   name the subject (type and id): they are how the erasure is proven and how a second key is refused. Do not use an id that is
   itself personal data (an email address, a national number) as a subject id.
 
+## Encrypted secrets file (0.12)
+
+- **Memory is not wiped.** Master keys stay in process memory, and a text value is a JavaScript string that cannot be overwritten. Anyone who can read the process or has a master key reads every value.
+- **No passphrase.** Master keys are 32 random bytes; there is no key derivation from a password.
+- **Windows file modes are not checked**, and the directory of the files is not checked on any system: protect it yourself.
+- **Rollback is not detected.** Replacing the file with an older complete copy is accepted. Names, versions, dates and key ids are readable without a key.
+- **Single host.** The writer lock assumes a local file system. A lock left by another host, or whose process id is in use again, must be deleted by hand.
+- **Durability** is tested by killing the writer at each step, not by cutting power; it relies on the file system honouring `fsync` and atomic rename.
+
 ## Secrets providers (0.10)
 
 - **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public
@@ -705,3 +728,20 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   under row security, because their operators are not leakproof ([guide](guides/row-level-security.md#cost)).
 - **Differential coverage** is seeded and random over one table shape; joins and included relations are covered by the include
   suite with allow-all policies, not by a differential with restrictive ones.
+
+## Query monitoring (0.12)
+
+- **Only what goes through a wrapped driver** is seen: not another pool, not a database job or trigger, and not the statements D1 runs
+  through a binding you did not wrap.
+- **Attribution needs the scope hook.** Without `runWithin`, and for the framework's own job claims, workflow and outbox runners,
+  statements are `unattributed`. Events, workflows and schedules are not scoped by the framework.
+- **Masking is strict, so some shapes lose names:** SQLite and D1 double-quoted columns outside name positions, MySQL double-quoted
+  names, and any statement with a backslash before a quote (`unparsable`). Table and column names are recorded.
+- **A D1 batch** has no time of its own per statement: D1's reported duration is used when it gives one, otherwise the whole batch's.
+  Every statement of a failed batch counts as an error.
+- **Index advice is a hint.** Plans are made without values (MySQL with a probe value), only for single-table filter and order columns
+  the statement names, and need production-sized data. Statements with the PostgreSQL `?` operator, or cut at 2,000 characters, are not
+  exported.
+- **Not measured on deployed Workers**, and not tested behind PgBouncer or with `pg-native`, `pg-cursor` or `pg-query-stream` (their
+  handlers are observed, proven only with `pg.Query` and fakes).
+

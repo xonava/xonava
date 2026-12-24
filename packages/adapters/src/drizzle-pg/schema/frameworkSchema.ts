@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -26,6 +26,7 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   idempotencyReceipts: "idempotency_receipts",
   auditRecords: "audit_records",
   auditChainMarkers: "audit_chain_markers",
+  auditChainHeads: "audit_chain_heads",
   outboxEvents: "outbox_events",
   tagGenerations: "tag_generations",
   inboxRecords: "inbox_records",
@@ -98,6 +99,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     updatedAt: timestamptz("updated_at").notNull().default(sql`clock_timestamp()`),
     resumeSignalId: text("resume_signal_id"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     parentId: text("parent_id"),
     childKey: text("child_key"),
@@ -162,6 +164,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     resultPayload: text("result_payload"),
     metadata: text("metadata"),
     partitionKey: text("partition_key"),
+    traceContext: text("trace_context"),
     authority: text("authority"),
     createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
     startedAt: timestamptz("started_at"),
@@ -169,6 +172,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_waiting_idx`).on(sql`COALESCE(next_attempt_at, run_at)`).where(sql.raw("status = ANY (ARRAY['pending', 'retrying'])")),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
     index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
@@ -285,6 +289,13 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     mac: text("mac").notNull(),
   }, (t) => [primaryKey({ name: `${names.auditChainMarkers}_pkey`, columns: [t.scope, t.throughSeq] })])
 
+  // One row per chain, taken by writers that link in their transaction and by the chainer (0023, opt-in).
+  const auditChainHeads = table(names.auditChainHeads, {
+    scope: text("scope").primaryKey(),
+    seq: bigintNumber("seq").notNull(),
+    mac: text("mac").notNull(),
+  })
+
   const outboxEvents = table(names.outboxEvents, {
     id: text("id").primaryKey(),
     tenantId: text("tenant_id"),
@@ -297,6 +308,9 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     aggregateId: text("aggregate_id").notNull(),
     payload: jsonb("payload").notNull(),
     provenance: jsonb("provenance"),
+    // Sealed outbox rows (0023, opt-in): null on a row written without a sealer.
+    seal: text("seal"),
+    sealKid: text("seal_kid"),
     occurredAt: timestamptz("occurred_at").notNull(),
     createdAt: timestamptz("created_at").notNull().default(sql`now()`),
   }, (t) => [
@@ -564,7 +578,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, auditChainHeads, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -580,6 +594,7 @@ export const xonavaSchedules: PgFrameworkSchema["schedules"] = defaults.schedule
 export const xonavaIdempotencyReceipts: PgFrameworkSchema["idempotencyReceipts"] = defaults.idempotencyReceipts
 export const xonavaAuditRecords: PgFrameworkSchema["auditRecords"] = defaults.auditRecords
 export const xonavaAuditChainMarkers: PgFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
+export const xonavaAuditChainHeads: PgFrameworkSchema["auditChainHeads"] = defaults.auditChainHeads
 export const xonavaOutboxEvents: PgFrameworkSchema["outboxEvents"] = defaults.outboxEvents
 export const xonavaTagGenerations: PgFrameworkSchema["tagGenerations"] = defaults.tagGenerations
 export const xonavaInboxRecords: PgFrameworkSchema["inboxRecords"] = defaults.inboxRecords

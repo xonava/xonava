@@ -1,3 +1,4 @@
+import type { OutboxSealer } from "@xonava/core/events"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import { pgHoldTables } from "../drizzle-shared/holdGuard"
@@ -10,6 +11,8 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { DbTagGenerationStore } from "../cache/dbTagGenerationStore"
 import type { SemanticBatchDialect } from "../drizzle-shared/semanticBatch"
 import { DrizzleAuditSink } from "./drizzleAuditSink"
+import type { AuditInlineTables } from "../drizzle-shared/auditInline"
+import { pgRawDatabases } from "./pgSessions"
 import { DrizzlePgIdempotencyStore } from "./drizzleIdempotencyStore"
 import { DrizzleOutboxSink } from "./drizzleOutboxSink"
 import { rethrowConstraintError, type DrizzleSessionLike } from "./drizzleRepository"
@@ -21,8 +24,12 @@ export interface PgSemanticBatchTables {
   auditTable?: AnyPgTable
   /** Seals audit records for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
   auditSealer?: AuditSealer
+  /** Links the audit record of an `audit.link: "transaction"` operation in the batch's transaction. Needs `auditSealer`. */
+  auditInline?: AuditInlineTables
   outboxTable?: AnyPgTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
+  /** Seals the outbox rows of the batch (opt-in). */
+  outboxSealer?: OutboxSealer
   idempotencyTable?: AnyPgTable
   /** Shared tag-generation table (`tag`, `generation`). */
   tagGenerationTable?: AnyPgTable
@@ -70,11 +77,12 @@ export function createPgSemanticDialect(args: {
       }
     },
     async audit(record) {
-      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer).write(record)
+      const raw = pgRawDatabases.resolve(args.persistence)
+      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer, tables.auditInline, raw.inTransaction ? raw.db : undefined).write(record)
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")
-      await new DrizzleOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!).append(record)
+      await new DrizzleOutboxSink(session, tables.outboxTable!, tables.mapOutboxRecord!, tables.outboxSealer).append(record)
     },
     async idempotencyCommit(commit) {
       await new DrizzlePgIdempotencyStore(session, tables.idempotencyTable ?? required("idempotencyTable", "idempotencyCommit")).markCommittedInTransaction(commit, args.persistence)

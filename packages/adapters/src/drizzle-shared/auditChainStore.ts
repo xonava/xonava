@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, getTableColumns, gt, isNotNull, ne, isNull, lte, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, notLike, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
 import { scopeNotHeld, type HoldTables } from "./holdGuard"
 import { ConfigurationError } from "@xonava/core/domain"
 import { AUDIT_ACTIVATION_SCOPE, type AuditActivationStore, type AuditSeal, type AuditChainLink, type AuditChainPruneStore, type AuditChainReader, type AuditChainRow, type AuditChainWriter, type AuditPruneMarker } from "@xonava/core/events"
@@ -57,7 +57,10 @@ export interface DrizzleAuditChainStoreOptions {
   readonly deleteExpiredWhere: (extra: SQL, olderThanMs: number, limit: number) => Promise<number>
 }
 
-export type DrizzleAuditChainStore = AuditChainReader & AuditChainWriter & AuditChainPruneStore & AuditActivationStore
+export type DrizzleAuditChainStore = AuditChainReader & AuditChainWriter & AuditChainPruneStore & AuditActivationStore & {
+  /** The sealed, unlinked records among `ids`, oldest first: what one transaction links of its own writes. */
+  pendingByIds(ids: readonly string[]): Promise<readonly AuditChainRow[]>
+}
 
 /** One implementation of the chain's reads, writes and prune steps for every dialect; the dialect supplies atomicity, the clock and error codes. */
 export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOptions): DrizzleAuditChainStore {
@@ -75,7 +78,7 @@ export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOpti
 
   return {
     async scopes() {
-      const [linked, marked] = await Promise.all([distinct(t.chainScope!, table, isNotNull(t.chainScope!), 100_000), distinct(m.scope!, markers, ne(m.scope!, AUDIT_ACTIVATION_SCOPE), 100_000)])
+      const [linked, marked] = await Promise.all([distinct(t.chainScope!, table, isNotNull(t.chainScope!), 100_000), distinct(m.scope!, markers, notLike(m.scope!, "@%"), 100_000)])
       return [...new Set([...linked, ...marked])]
     },
     async linked(scope, afterSeq, limit) {
@@ -117,6 +120,9 @@ export function createDrizzleAuditChainStore(options: DrizzleAuditChainStoreOpti
     },
     async pendingOf(scope, limit) {
       return ((await db.select().from(table).where(and(eq(t.chainScope!, scope), sealedPending)).orderBy(asc(t.createdAt!), asc(t.id!)).limit(limit)) as Record<string, unknown>[]).map(toRow)
+    },
+    async pendingByIds(ids) {
+      return ((await db.select().from(table).where(and(inArray(t.id!, [...ids]), sealedPending)).orderBy(asc(t.createdAt!), asc(t.id!))) as Record<string, unknown>[]).map(toRow)
     },
     async append(scope: string, links: readonly AuditChainLink[]) {
       try {

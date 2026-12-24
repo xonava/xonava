@@ -1,4 +1,5 @@
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
 import {getTableConfig} from "drizzle-orm/mysql-core"
@@ -171,8 +172,8 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
   // which needs a pool to send KILL from a separate connection.
   const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,durableCodecs:true,...(args.fieldEncryption?{fieldEncryption:args.fieldEncryption}:{}),returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.savepoint":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
   // The semantic batch opens its own transaction, so only the provider outside one offers it.
-  const capabilities:PersistenceCapabilities=baseCapabilities
-  const rootCapabilities:PersistenceCapabilities={...baseCapabilities,semanticAtomicBatch:true}
+  const capabilities:PersistenceCapabilities=args.auditInline!==undefined&&args.auditSealer!==undefined?{...baseCapabilities,auditInlineLink:true}:baseCapabilities
+  const rootCapabilities:PersistenceCapabilities={...capabilities,semanticAtomicBatch:true}
   const build=(db:MySqlDatabaseLike,nested:boolean):InteractiveTransactionProvider=>{
     function repository<T,TId=string>(entity:VersionedEntityDescriptor<T>):VersionedRepository<T,TId>
     function repository<T,TId=string>(entity:UnversionedEntityDescriptor<T>):UnversionedRepository<T,TId>
@@ -191,7 +192,9 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
       try{
         return await db.transaction(async tx=>{
           const scopedDb=tx as MySqlDatabaseLike
-          if(deadlineAt===undefined){const result=await work(build(scopedDb,true));callbackCompleted=true;return result}
+          // Linking is the last write before COMMIT, so a chain's head lock is held for the link alone.
+          const run=async():Promise<TResult>=>{try{const result=await work(build(scopedDb,true));await flushAuditLinks(scopedDb,"mysql");return result}finally{discardAuditLinks(scopedDb)}}
+          if(deadlineAt===undefined){const result=await run();callbackCompleted=true;return result}
           const guard=deadline=new MySqlTransactionDeadline(scopedDb,killPool,deadlineAt)
           let result:TResult
           const signal=io?.signal
@@ -202,7 +205,7 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
             // Aborted while the session limits were being set: the watchdog had no connection to kill yet.
             if(signal?.aborted)guard.cancel(signal)
             if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})
-            result=await work(build(scopedDb,true))
+            result=await run()
             guard.disarm()
             // A transaction whose deadline passed or whose caller cancelled is never committed, even if its last statement escaped the KILL.
             if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})

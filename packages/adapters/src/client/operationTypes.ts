@@ -1,4 +1,5 @@
-import type { RouteBody, RouteCodes, RouteContract, RouteContractTypes, RouteOutput, RouteParams, RouteQuery } from "../openapi/routeContract"
+import type { BinaryContent, InferContractSchema, TextContent } from "../openapi/contractSchema"
+import type { RouteBody, RouteCodes, RouteContract, RouteContractTypes, RouteOutput, RouteParams, RouteQuery, RouteResponseHeaders } from "../openapi/routeContract"
 import type { CrudCallOptions, CrudFailure, CrudSuccess, CrudWriteKey } from "./types"
 
 /** The contracts a client is made from, by the name each is called under. */
@@ -8,6 +9,17 @@ type TypesOf<TContract> = TContract extends RouteContract<infer TTypes> ? TTypes
 type Simplify<T> = { [K in keyof T]: T[K] } & {}
 type HasKeys<T> = [keyof T] extends [never] ? false : true
 
+type IsUnion<T, U = T> = T extends unknown ? ([U] extends [T] ? false : true) : never
+/** The media types of a `binary()` or `text()` request body; `never` for a JSON body or none. */
+type RequestMedia<TContract> = InferContractSchema<TypesOf<TContract>["body"]> extends infer TValue
+  ? [TValue] extends [never] ? never : TValue extends BinaryContent<infer TMedia, boolean> | TextContent<infer TMedia> ? TMedia : never
+  : never
+/** `contentType`: required when the body takes several media types, else optional. */
+type ContentTypeInput<TContract> = [RequestMedia<TContract>] extends [never] ? {}
+  : "*/*" extends RequestMedia<TContract> ? { readonly contentType?: string }
+    : true extends IsUnion<RequestMedia<TContract>> ? { readonly contentType: RequestMedia<TContract> }
+      : { readonly contentType?: RequestMedia<TContract> }
+
 /**
  * The input a call takes, from the contract alone: `params` when the path has parameters, `query` when it declares any (optional
  * when none is required), `body` when it takes one. A contract with no input takes no input argument.
@@ -16,6 +28,7 @@ export type OperationInput<TContract> = Simplify<
   (HasKeys<RouteParams<TContract>> extends true ? { readonly params: RouteParams<TContract> } : {})
   & (HasKeys<RouteQuery<TContract>> extends true ? ({} extends RouteQuery<TContract> ? { readonly query?: RouteQuery<TContract> } : { readonly query: RouteQuery<TContract> }) : {})
   & ([RouteBody<TContract>] extends [never] ? {} : { readonly body: RouteBody<TContract> })
+  & ContentTypeInput<TContract>
 >
 
 /**
@@ -50,7 +63,10 @@ export type OperationFailure<TCode extends string> = Omit<CrudFailure, "error"> 
   readonly error: { readonly code: TCode | OperationStandardCode | "UNEXPECTED_RESPONSE"; readonly message: string; readonly details: unknown }
 }
 
-export type OperationResult<TContract> = (CrudSuccess<"ok", RouteOutput<TContract>> | OperationFailure<RouteCodes<TContract>>)
+/** `responseHeaders` of a success, only for a contract that declares any. */
+type SuccessHeaders<TContract> = HasKeys<RouteResponseHeaders<TContract>> extends true ? { readonly responseHeaders: RouteResponseHeaders<TContract> } : unknown
+
+export type OperationResult<TContract> = ((CrudSuccess<"ok", RouteOutput<TContract>> & SuccessHeaders<TContract>) | OperationFailure<RouteCodes<TContract>>)
   & (TypesOf<TContract>["idempotency"] extends "required" ? CrudWriteKey : unknown)
 
 export type OperationMethod<TContract> = (...args: OperationArgs<TContract>) => Promise<OperationResult<TContract>>

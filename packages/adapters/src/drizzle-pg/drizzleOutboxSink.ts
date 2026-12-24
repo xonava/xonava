@@ -1,3 +1,5 @@
+import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
+import type { OutboxSealer } from "@xonava/core/events"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { auditNotHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory, type OutboxTableRetentionPort } from "@xonava/core/events"
@@ -18,6 +20,7 @@ export class DrizzleOutboxSink implements OutboxSink {
     private readonly db: DrizzleSessionLike,
     private readonly table: AnyPgTable,
     private readonly mapRecord: (record: OutboxRecord) => Record<string, unknown>,
+    private readonly sealer?: OutboxSealer,
   ) {}
 
   private async prepare(record: OutboxRecord) {
@@ -52,6 +55,7 @@ export class DrizzleOutboxSink implements OutboxSink {
       idempotencyKey: record.idempotencyKey,
       eventFingerprint: fingerprint,
       ...outboxProvenanceColumn(columns, record),
+      ...(await sealedOutboxColumns(this.sealer, this.table, record)),
     }
     const scopeValue = columns.idempotencyScope ? derivedScope : record.tenantId ?? null
     return { values, fingerprint, columns, scopeColumn, keyColumn: columns.idempotencyKey, scopeValue, scopeProperty: columns.idempotencyScope ? "idempotencyScope" : "tenantId" }
@@ -117,11 +121,13 @@ const batchKey = (scope: unknown, key: unknown): string => JSON.stringify([scope
 export function createDrizzleOutboxSinkFactory(
   table: AnyPgTable,
   mapRecord: (record: OutboxRecord) => Record<string, unknown>,
+  /** Seals each row (opt-in; docs/spec/audit-chain.md, "Outbox rows"). */
+  sealer?: OutboxSealer,
 ): OutboxSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
       const session = pgSessions.resolve(persistence)
-      return new DrizzleOutboxSink(session, table, mapRecord)
+      return new DrizzleOutboxSink(session, table, mapRecord, sealer)
     },
   }
 }

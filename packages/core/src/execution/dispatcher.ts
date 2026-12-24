@@ -1,3 +1,4 @@
+import { METRIC_LABELS, METRIC_NAMES, recordMetric, startTimer, type MetricsPort } from "../telemetry/metrics"
 import { guardStop } from "../operation/ioGuard"
 import { JOB_STORE_IO } from "../operation/ioPorts"
 import { JobDefinitionUnavailableError, type JobRegistry } from "./jobRegistry"
@@ -24,7 +25,7 @@ import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
 import { ConfigurationError, type FencingToken } from "../domain"
 import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
-import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, injectTraceContext, parseTraceContext, type TraceContext, type TracingPort } from "../telemetry/tracing"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -84,6 +85,8 @@ type DispatcherLogger = TelemetryLogger
 export interface DispatcherConfig {
   store: JobStore
   registry: JobRegistry
+  /** Runs each job handler inside a labelled scope, for an observer such as the query monitor. */
+  runWithin?: import("./runWithin").RunWithin
   workerId: string
   leaseDurationMs: number
   claimLimit: number
@@ -92,6 +95,8 @@ export interface DispatcherConfig {
   telemetry?: TelemetryPort
   /** Optional tracing: a `xonava.job.claim` span per tick and a `xonava.job.run` span per claimed job. */
   tracing?: TracingPort
+  /** Optional metrics: run duration, attempts and time waited from due to claim, per job type and outcome. */
+  metrics?: MetricsPort
   timeoutPolicy?: JobTimeoutPolicy
   idGenerator?: () => string
   /** See DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS. */
@@ -295,6 +300,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   }
   endSpanOk(claimSpan)
   result.claimed = jobs.length
+  const claimedAt = config.metrics === undefined ? undefined : clock.now().getTime()
   if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(config.store, config.workerId, clock.now(), config.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await gated.countWithoutAuthority({ requester: config.requester, ...(config.fairness?.reach === undefined ? {} : { reach: config.fairness.reach }) }).catch((error: unknown) => {
@@ -312,12 +318,16 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
       const job = jobs[nextJob++]!
       // One job's failure outside executeJob's own error paths (a throwing idGenerator or clock, a context that cannot be
       // built) must stay with that job: rejecting here would strand the other claimed jobs until their leases lapse.
-      const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
-      const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
+      const enqueuedIn = parseTraceContext(job.traceContext)
+      const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "consumer", ...(enqueuedIn !== undefined ? { parent: enqueuedIn } : {}), attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
+      const runTrace = config.tracing === undefined ? undefined : injectTraceContext(config.tracing, runSpan)
+      const elapsed = config.metrics === undefined ? undefined : startTimer()
+      const outcome = await executeJob({ ...config, job, log, clock, ...(runTrace !== undefined ? { runTrace } : {}) }).catch(async (error: unknown): Promise<JobOutcome> => {
         endSpanError(runSpan, error)
         log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
         return handBack({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`, "Job released: setup failed")
       })
+      if (elapsed !== undefined) recordJobMetrics(config.metrics, job, outcome.kind, elapsed(), claimedAt!)
       if (outcome.kind === "succeeded" || outcome.kind === "released") endSpanOk(runSpan)
       else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
       if (outcome.kind === "succeeded") result.succeeded++
@@ -437,7 +447,16 @@ async function handBack(args: DispatcherConfig & { job: StoredJob; log: Dispatch
 /** Wins the execution race when the shutdown deadline arrives. */
 const RELEASE = Symbol("release")
 
-async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
+/** A claim clears `nextAttemptAt`, so the time waited is known only for a first attempt, which was due at `runAt`. */
+function recordJobMetrics(metrics: MetricsPort | undefined, job: StoredJob, outcome: string, seconds: number, claimedAt: number): void {
+  const labels = { [METRIC_LABELS.jobType]: String(job.jobType), [METRIC_LABELS.outcome]: outcome }
+  recordMetric(metrics, METRIC_NAMES.jobRunDuration, seconds, labels)
+  recordMetric(metrics, METRIC_NAMES.jobAttempts, job.attemptsCompleted + 1, labels)
+  const due = job.nextAttemptAt ?? (job.attemptsCompleted === 0 ? job.runAt : null)
+  if (due !== null) recordMetric(metrics, METRIC_NAMES.jobWaitDuration, Math.max(0, claimedAt - new Date(due).getTime()) / 1000, labels)
+}
+
+async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock; runTrace?: TraceContext }): Promise<JobOutcome> {
   const { store, registry, workerId, leaseDurationMs, log, clock } = args
   // Calls before the handler runs honour the stop signal; the handler's own outcome transitions use `store` and always land.
   const gated = stopGatedStore(args, clock)
@@ -650,6 +669,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       clock,
       assertLease: renewCurrentLease,
      }),
+    ...(args.runTrace !== undefined ? { traceContext: args.runTrace } : {}),
     payload,
   }
   let heartbeatPromise: Promise<void> | undefined
@@ -712,7 +732,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     })
     timeoutPromise.catch(() => undefined)
     heartbeatPromise = heartbeat()
-    executionPromise = def.execute(execution)
+    executionPromise = args.runWithin === undefined ? def.execute(execution) : args.runWithin({ kind: "job", key: job.jobType }, () => def.execute(execution))
     let executionResult: JobResult
     const first = await Promise.race([executionPromise, timeoutPromise, leaseLostPromise, releasePromise])
     if (first === RELEASE) {

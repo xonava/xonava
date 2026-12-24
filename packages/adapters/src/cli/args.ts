@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import type { AdminActionName } from "@xonava/core/admin"
 import { AUDIT_COMMANDS, parseAuditCommand, type AuditCommand } from "./auditChain"
 import { parseScaffoldCommand, SCAFFOLD_USAGE, type ScaffoldCommand } from "./starter/command"
+import { parseSecretsCommand, SECRETS_USAGE, type SecretsCommand } from "./secrets"
 
 /** A command line the operator got wrong: reported with the usage exit code, never run. */
 export class UsageError extends Error {
@@ -10,7 +11,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run" | "keep-periods" | "min-rows"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run" | "keep-periods" | "min-rows" | "from" | "slow-ms"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -72,18 +73,20 @@ export type ParsedCommand =
     readonly presentation?: "dry-run"
   }
   | { readonly kind: "doctor"; readonly globals: CliGlobals }
-  | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined }
+  | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined; readonly from?: string; readonly slowMs?: number }
   | { readonly kind: "openapi-diff"; readonly globals: CliGlobals; readonly base: string; readonly next: string }
   | { readonly kind: "audit"; readonly globals: CliGlobals; readonly command: AuditCommand }
   /** `init` and `generate`: they create files in a directory and need no operations config. */
   | { readonly kind: "scaffold"; readonly command: ScaffoldCommand }
   | { readonly kind: "rls"; readonly globals: CliGlobals; readonly command: "sql" | "diff" }
+  /** `secrets`: the local encrypted file; it needs no operations config. */
+  | { readonly kind: "secrets"; readonly command: SecretsCommand }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
-  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "keep-periods": { type: "string" }, "min-rows": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
+  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "keep-periods": { type: "string" }, "min-rows": { type: "string" }, from: { type: "string" }, "slow-ms": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
   "dry-run": { type: "boolean" }, anchors: { type: "string" }, out: { type: "string" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
@@ -144,8 +147,9 @@ export function usage(): string {
   lines.push(`  ${"rls sql".padEnd(28)} Print the PostgreSQL row level security script generated from the current policies (changes nothing)`)
   lines.push(`  ${"rls diff".padEnd(28)} Compare the database with that script; exit 9 when they differ`)
   lines.push(`  ${"doctor".padEnd(28)} Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)`)
-  lines.push(`  ${"explain".padEnd(28)} Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)`)
+  lines.push(`  ${"explain".padEnd(28)} Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>; --from <file> plans recorded query shapes, --slow-ms <n>)`)
   lines.push(`  ${"openapi diff <base> <next>".padEnd(28)} Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)`)
+  lines.push(`  ${"secrets <command>".padEnd(28)} Set, list, prune and rekey the local encrypted secrets file (needs no --config; see xonava secrets --help)`)
   lines.push("", "Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 9 findings (full scans, breaking changes), 130 interrupted")
   return lines.join("\n")
 }
@@ -156,11 +160,16 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     const scaffold = parseScaffoldCommand(argv)
     return scaffold === "help" ? { kind: "help", text: SCAFFOLD_USAGE } : { kind: "scaffold", command: scaffold }
   }
+  if (argv[0] === "secrets") {
+    const secrets = parseSecretsCommand(argv, env, (text) => parseDuration(text, "timeout"))
+    return secrets === "help" ? { kind: "help", text: SECRETS_USAGE } : { kind: "secrets", command: secrets }
+  }
   let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>
   try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`The command line was refused: ${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
   const { values, positionals } = parsed
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
+  if (group === "secrets") throw new UsageError("secrets takes its own flags, so it comes first. Fix: run xonava secrets <command> [flags].")
   if (group === "audit") return { kind: "audit", globals: globalsOf(values, env), command: parseAuditCommand(positionals, values, GLOBAL_FLAGS, parseCount) }
   if (group === "rls") {
     if ((name !== "sql" && name !== "diff") || rest.length !== 0) throw new UsageError("rls takes the command sql or diff. Fix: run xonava rls sql or xonava rls diff.")
@@ -174,8 +183,9 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   }
   if (group === "explain") {
     if (positionals.length !== 1) throw new UsageError("explain takes no arguments, because it plans every query the project declares. Fix: run xonava explain with only flags.")
-    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag) && flag !== "min-rows") throw new UsageError(`--${flag} does not apply to explain, which only reads. Fix: remove --${flag} from the explain command.`)
-    return { kind: "explain", globals: globalsOf(values, env), minRows: values["min-rows"] === undefined ? undefined : parseCount(values["min-rows"], "min-rows") }
+    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag) && !["min-rows", "from", "slow-ms"].includes(flag)) throw new UsageError(`--${flag} does not apply to explain, which only reads. Fix: remove --${flag} from the explain command.`)
+    if (values["slow-ms"] !== undefined && values.from === undefined) throw new UsageError("--slow-ms selects recorded statements, so it needs --from. Fix: pass --from <file>, or remove --slow-ms.")
+    return { kind: "explain", globals: globalsOf(values, env), minRows: values["min-rows"] === undefined ? undefined : parseCount(values["min-rows"], "min-rows"), ...(values.from === undefined ? {} : { from: String(values.from) }), ...(values["slow-ms"] === undefined ? {} : { slowMs: parseCount(String(values["slow-ms"]), "slow-ms") }) }
   }
   if (group === "openapi") {
     if (name !== "diff" || rest.length !== 2) throw new UsageError("openapi takes the command diff and two documents. Fix: run xonava openapi diff <base> <next>.")

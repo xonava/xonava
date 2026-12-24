@@ -15,6 +15,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
   readonly runtimeCapabilities: import("../bootstrap/runtimeCapabilities").RuntimeCapabilities
   readonly request?: RequestContext
   readonly services: OperationServices
+  /** The span or context every operation run of this environment is a child of (see `CreateOperationContextArgs.traceParent`). */
+  readonly traceParent?: import("../telemetry/tracing").SpanHandle | import("../telemetry/tracing").TraceContext
   readonly signal?: AbortSignal
   readonly deadline?: ExecutionDeadline
   readonly executionBudget?: ExecutionBudget
@@ -48,6 +50,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
   readonly strictEffectTyping: boolean
   /** Internal: this run's `xonava.operation` span (absent when untraced); parent of its transaction, authorization and outbox spans. */
   readonly traceSpan?: SpanHandle
+  /** Runs the operation inside a labelled scope, for an observer such as the query monitor. */
+  readonly runWithin?: import("../execution/runWithin").RunWithin
   readonly onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
 }
 

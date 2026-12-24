@@ -90,6 +90,7 @@ export interface OperationAuthorizationPort<TInput = unknown> {
 
 /** The delivery guarantee requested for an operation audit record. */
 export type AuditGuarantee = "atomic" | "durable" | "best-effort"
+export type AuditLinkMode = "deferred" | "transaction"
 
 export interface OperationAuditConfig<TInput, TResult> extends AuditReasonConfig<TInput> {
   action: string
@@ -97,6 +98,12 @@ export interface OperationAuditConfig<TInput, TResult> extends AuditReasonConfig
   required?: boolean
   auditGuarantee?: AuditGuarantee
   fallbackAuditGuarantee?: "best-effort"
+  /**
+   * When the sealed record joins the tamper-evident chain. `"deferred"` (default): the chainer links it later. `"transaction"`: it is
+   * linked in the same transaction or batch as the write, which needs `auditGuarantee: "atomic"` and a sink that seals and links.
+   * One chain then serialises its writers (docs/spec/audit-chain.md).
+   */
+  link?: AuditLinkMode
   resolveResourceId: (args: { input: TInput; result: TResult }) => string
   extractOldValue?: (args: { input: TInput }) => Record<string, unknown> | null
   extractNewValue?: (args: { input: TInput; result: TResult }) => Record<string, unknown> | null

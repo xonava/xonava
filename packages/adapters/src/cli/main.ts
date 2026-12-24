@@ -1,5 +1,6 @@
 import { loadConfigModule } from "./loadConfig"
 import { runCli, type LoadedOperations } from "./run"
+import { readSecretInput, type SecretInputStream } from "./secretInput"
 
 /** The slice of `process` the command needs, so the wrapper is testable without a real process. */
 export interface CliProcess {
@@ -7,6 +8,7 @@ export interface CliProcess {
   readonly env: Readonly<Record<string, string | undefined>>
   readonly stdout: { write(text: string): unknown }
   readonly stderr: { write(text: string): unknown }
+  readonly stdin?: SecretInputStream
   on(event: "SIGINT", listener: () => void): unknown
   exit(code: number): never
 }
@@ -24,11 +26,13 @@ export async function main(proc: CliProcess, loadConfig: (path: string) => Promi
     if (interrupts === 1) controller.abort()
     else proc.exit(130)
   })
+  const { stdin } = proc
   return runCli(proc.argv.slice(2), {
     stdout: (text) => { proc.stdout.write(text) },
     stderr: (text) => { proc.stderr.write(text) },
     loadConfig,
     signal: controller.signal,
     env: proc.env,
+    ...(stdin === undefined ? {} : { readSecret: (name: string, signal: AbortSignal) => readSecretInput(stdin, (text) => { proc.stderr.write(text) }, name, signal) }),
   })
 }
