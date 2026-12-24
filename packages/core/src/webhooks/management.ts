@@ -5,12 +5,15 @@
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
 import { createOperation } from "../operation/createOperation"
+import { runComposedOperation } from "../operation/operationPipeline"
+import type { AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { ExecutionDeadline } from "../operation/deadline"
 import type { AuthorizationDecision, OperationDefinition } from "../operation/operationDefinition"
 import type { AuthorizationOperationContext } from "../operation/operationContext"
 import type { OperationEnvironment } from "../operation/operationRunContext"
 import { checkWebhookUrl, type WebhookUrlPolicy } from "./address"
 import { enqueueWebhookAttempt, newWebhookDelivery, sealWebhookSecret, WEBHOOK_TEST_EVENT_TYPE, type WebhookRuntime } from "./delivery"
+import { deleteWebhookEndpointCommand, insertWebhookDeliveryCommand, insertWebhookEndpointCommand, updateWebhookDeliveryCommand, updateWebhookEndpointCommand, checkWebhookEndpointCommand } from "./records"
 import { generateWebhookSecret } from "./signature"
 import type { WebhookDeliveryRecord, WebhookDeliveryStatus, WebhookEndpointRecord, WebhookStore } from "./types"
 
@@ -94,11 +97,58 @@ export interface WebhookManagementOptions {
   readonly urlPolicy: WebhookUrlPolicy
 }
 
+/** The writes of one action: applied by the store inside the transaction, or collected as commands of one batch. */
+interface Writes {
+  insertEndpoint(record: WebhookEndpointRecord): Promise<void>
+  /** Refused with a conflict when the stored version moved. */
+  updateEndpoint(record: WebhookEndpointRecord, expectedVersion: number, resetFailures?: boolean): Promise<void>
+  deleteEndpoint(record: WebhookEndpointRecord): Promise<void>
+  insertDelivery(record: WebhookDeliveryRecord): Promise<WebhookDeliveryRecord>
+  updateDelivery(record: WebhookDeliveryRecord, expected: { readonly attempts: number; readonly generation: number }): Promise<void>
+  /** Keeps the batch from committing if the endpoint changed after it was read. */
+  unchanged(record: WebhookEndpointRecord): void
+}
+
 interface Run {
   readonly store: WebhookStore
+  readonly writes: Writes
   readonly tenantId: string
   /** Deliveries to enqueue once the operation has committed. */
   readonly enqueue: WebhookDeliveryRecord[]
+  /** The most rows one `replay-range` may write. */
+  readonly maxRange: number
+}
+
+const endpointConflict = (): never => { throw new ConflictError("The webhook endpoint changed while it was being updated. Fix: read it again and retry.") }
+const deliveryConflict = (): never => { throw new ConflictError("The delivery changed while it was being replayed. Fix: read it again and retry.") }
+
+function storeWrites(store: WebhookStore, tenantId: string): Writes {
+  return {
+    insertEndpoint: (record) => store.insertEndpoint(record),
+    async updateEndpoint(record, expectedVersion, resetFailures) {
+      if (!(await store.updateEndpoint(record, expectedVersion))) endpointConflict()
+      if (resetFailures === true) await store.recordEndpointOutcome(tenantId, record.id, true)
+    },
+    async deleteEndpoint(record) {
+      if (!(await store.deleteEndpoint(tenantId, record.id))) endpointConflict()
+    },
+    insertDelivery: async (record) => (await store.insertDelivery(record)).delivery,
+    async updateDelivery(record, expected) {
+      if (!(await store.updateDelivery(record, expected))) deliveryConflict()
+    },
+    unchanged: () => {},
+  }
+}
+
+function batchWrites(commands: AtomicBatchCommand[]): Writes {
+  return {
+    insertEndpoint: async (record) => { commands.push(insertWebhookEndpointCommand(record)) },
+    updateEndpoint: async (record, expectedVersion, resetFailures) => { commands.push(updateWebhookEndpointCommand(record, expectedVersion, resetFailures)) },
+    deleteEndpoint: async (record) => { commands.push(deleteWebhookEndpointCommand(record)) },
+    insertDelivery: async (record) => { commands.push(insertWebhookDeliveryCommand(record)); return record },
+    updateDelivery: async (record, expected) => { commands.push(updateWebhookDeliveryCommand(record, expected)) },
+    unchanged: (record) => { commands.push(checkWebhookEndpointCommand(record)) },
+  }
 }
 
 export interface WebhookManagement {
@@ -129,7 +179,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
 
   const change = async (run: Run, current: WebhookEndpointRecord, patch: Partial<WebhookEndpointRecord>): Promise<WebhookEndpointRecord> => {
     const next = { ...current, ...patch, version: current.version + 1, updatedAt: now().toISOString() }
-    if (!(await run.store.updateEndpoint(next, current.version))) throw new ConflictError("The webhook endpoint changed while it was being updated. Fix: read it again and retry.")
+    await run.writes.updateEndpoint(next, current.version)
     return next
   }
 
@@ -145,7 +195,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
   /** A new generation: the same webhook-id, a new round of attempts. An older job of the delivery then does nothing. */
   const replay = async (run: Run, record: WebhookDeliveryRecord): Promise<WebhookDeliveryRecord> => {
     const next: WebhookDeliveryRecord = { ...record, status: "pending", attempts: 0, generation: record.generation + 1, updatedAt: now().toISOString() }
-    if (!(await run.store.updateDelivery(next, { attempts: record.attempts, generation: record.generation }))) throw new ConflictError("The delivery changed while it was being replayed. Fix: read it again and retry.")
+    await run.writes.updateDelivery(next, { attempts: record.attempts, generation: record.generation })
     run.enqueue.push(next)
     return next
   }
@@ -159,7 +209,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       const secret = generateWebhookSecret()
       const at = now().toISOString()
       const record: WebhookEndpointRecord = { id, tenantId: run.tenantId, ...fields, status: "active", secrets: [{ sealed: await sealWebhookSecret(runtime, run.tenantId, id, secret), createdAt: at }], consecutiveFailures: 0, version: 1, createdAt: at, updatedAt: at }
-      await run.store.insertEndpoint(record)
+      await run.writes.insertEndpoint(record)
       return { endpoint: webhookEndpointView(record, now()), secret }
     },
     async "endpoints.update"(raw, run) {
@@ -180,9 +230,8 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       const current = await endpoint(run, text(only(raw, ["id"]), "id"))
       const { statusReason: _reason, ...rest } = current
       const next = { ...rest, status: "active" as const, consecutiveFailures: 0, version: current.version + 1, updatedAt: now().toISOString() }
-      if (!(await run.store.updateEndpoint(next, current.version))) throw new ConflictError("The webhook endpoint changed while it was being resumed. Fix: read it again and retry.")
-      await run.store.recordEndpointOutcome(run.tenantId, current.id, true)
-      return webhookEndpointView(next, now())
+      await run.writes.updateEndpoint(next, current.version, true)
+      return webhookEndpointView({ ...next, consecutiveFailures: 0 }, now())
     },
     async "endpoints.rotate-secret"(raw, run) {
       const input = only(raw, ["id", "overlapSeconds"])
@@ -200,7 +249,7 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
     },
     async "endpoints.delete"(raw, run) {
       const id = text(only(raw, ["id"]), "id")
-      if (!(await run.store.deleteEndpoint(run.tenantId, id))) throw new NotFoundError("Webhook endpoint not found")
+      await run.writes.deleteEndpoint(await endpoint(run, id))
       return { id, deleted: true }
     },
     async "endpoints.get"(raw, run) {
@@ -216,7 +265,8 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       const target = await activeFor(run, text(only(raw, ["id"]), "id"))
       const eventId = `test:${runtime.id()}`
       const body = JSON.stringify({ type: WEBHOOK_TEST_EVENT_TYPE, timestamp: now().toISOString(), data: {} })
-      const { delivery: stored } = await run.store.insertDelivery(newWebhookDelivery(runtime, target, { eventId, eventType: WEBHOOK_TEST_EVENT_TYPE, body }))
+      run.writes.unchanged(target)
+      const stored = await run.writes.insertDelivery(newWebhookDelivery(runtime, target, { eventId, eventType: WEBHOOK_TEST_EVENT_TYPE, body }))
       run.enqueue.push(stored)
       return deliveryView(stored, true)
     },
@@ -237,14 +287,15 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
     },
     async "deliveries.replay"(raw, run) {
       const record = await delivery(run, text(only(raw, ["id"]), "id"))
-      await activeFor(run, record.endpointId)
+      run.writes.unchanged(await activeFor(run, record.endpointId))
       return deliveryView(await replay(run, record), false)
     },
     async "deliveries.replay-range"(raw, run) {
       const input = only(raw, ["endpointId", "from", "to", "status", "after", "limit"])
-      const limit = whole(input, "limit", DEFAULT_PAGE, 1, MAX_PAGE)
+      const limit = Math.min(whole(input, "limit", DEFAULT_PAGE, 1, MAX_PAGE), run.maxRange)
       const status = statusFilter(input.status)
       const target = await activeFor(run, text(input, "endpointId"))
+      run.writes.unchanged(target)
       const rows = await run.store.listDeliveries(run.tenantId, {
         endpointId: target.id, limit, from: instant(input, "from"), to: instant(input, "to"),
         ...(status === undefined ? {} : { status }), ...(input.after === undefined ? {} : { after: text(input, "after") }),
@@ -254,9 +305,14 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
     },
   }
 
+  const persistence = (options.environment as { readonly persistence?: { readonly capabilities?: { readonly maxBatchItems?: number } } }).persistence
+  // One batch also holds the endpoint check and the audit record.
+  const maxRange = runtime.store.bind === undefined ? (persistence?.capabilities?.maxBatchItems ?? MAX_PAGE) - 2 : MAX_PAGE
+
   function definition(action: WebhookAction, enqueue: WebhookDeliveryRecord[], tenantId: string): OperationDefinition<Input, unknown> {
     const key = webhookOperationKey(action)
-    const authorization = { authorize: async ({ operation, input }: { operation: AuthorizationOperationContext; input: Input }) => options.authorize({ action, input, operation }) }
+    const authorize = async ({ operation, input }: { operation: AuthorizationOperationContext; input: Input }) => options.authorize({ action, input, operation })
+    const authorization = { authorize }
     const audit = {
       action: `webhooks.${action}`,
       resourceType: action.startsWith("endpoints.") ? "webhook-endpoint" : "webhook-delivery",
@@ -268,15 +324,33 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
         return rest
       },
     }
-    // Inside a transaction the store joins it, so the change and its audit record commit together.
-    const bound = (persistence: unknown): Run => ({ store: runtime.store.bind?.(persistence as never) ?? runtime.store, tenantId, enqueue })
+    const run = (store: WebhookStore, writes: Writes): Run => ({ store, writes, tenantId, enqueue, maxRange })
     if (READ_ACTIONS.has(action)) {
-      return { key, kind: "read", exposure: "protected", authorization, audit: { ...audit, required: false, auditGuarantee: "best-effort" }, execute: ({ input }) => actions[action](input, { store: runtime.store, tenantId, enqueue }) }
+      return { key, kind: "read", exposure: "protected", authorization, audit: { ...audit, required: false, auditGuarantee: "best-effort" }, execute: ({ input }) => actions[action](input, run(runtime.store, storeWrites(runtime.store, tenantId))) }
     }
-    const mutation = { key, kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, authorization, audit: { ...audit, auditGuarantee: "atomic" as const }, execute: ({ operation, input }: { operation: { persistence: unknown }; input: Input }) => actions[action](input, bound(operation.persistence)) }
-    if (runtime.store.bind !== undefined) return { ...mutation, atomicity: { kind: "standard", mode: "required" } }
-    // A store that cannot join a transaction (D1) writes while the batch is prepared; the batch then carries the audit record.
-    return { ...mutation, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { commands: "semantic", prepare: async ({ input }: { input: Input }) => ({ commands: [], result: await actions[action](input, { store: runtime.store, tenantId, enqueue }) }) } }
+    const mutation = { key, kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, audit: { ...audit, auditGuarantee: "atomic" as const } }
+    if (runtime.store.bind !== undefined) {
+      return {
+        ...mutation, authorization, atomicity: { kind: "standard", mode: "required" },
+        // Inside a transaction the store joins it, so the change and its audit record commit together.
+        execute: ({ operation, input }: { operation: { persistence: unknown }; input: Input }) => {
+          const store = runtime.store.bind!(operation.persistence as never)
+          return actions[action](input, run(store, storeWrites(store, tenantId)))
+        },
+      }
+    }
+    return {
+      ...mutation,
+      atomicity: { kind: "atomic-batch" },
+      commands: "semantic",
+      // The commands are built here and each names the tenant; an authorization plan's row constraints are not applied to them.
+      authorization: { authorize: async (args: { operation: AuthorizationOperationContext; input: Input }) => ((await authorize(args)).allowed ? { allowed: true } : { allowed: false }) },
+      prepare: async ({ input }: { input: Input }) => {
+        const commands: AtomicBatchCommand[] = []
+        const result = await actions[action](input, run(runtime.store, batchWrites(commands)))
+        return { commands, result }
+      },
+    } as unknown as OperationDefinition<Input, unknown>
   }
 
   return {
@@ -285,11 +359,13 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       const scope = call.request.scope
       if (scope.kind !== "tenant") throw new ForbiddenError("Webhooks are managed inside a tenant")
       const enqueue: WebhookDeliveryRecord[] = []
-      const operation = createOperation(definition(action, enqueue, scope.tenantId))
-      const result = await operation.run({
-        operation: { ...options.environment, request: call.request, signal: call.signal ?? call.request.signal, ...(call.deadline === undefined ? {} : { deadline: call.deadline }) },
-        input: (input ?? {}) as Input,
-      })
+      const operation = { ...options.environment, request: call.request, signal: call.signal ?? call.request.signal, ...(call.deadline === undefined ? {} : { deadline: call.deadline }) }
+      const batched = runtime.store.bind === undefined && !READ_ACTIONS.has(action)
+      const result = batched
+        ? await runComposedOperation({ operation: { ...operation, requireMutationPlan: false }, definition: definition(action, enqueue, scope.tenantId), input: (input ?? {}) as Input })
+        : await createOperation(definition(action, enqueue, scope.tenantId)).run({ operation, input: (input ?? {}) as Input })
+      // A batch cannot delete by condition. Rows left by a crash here are never sent: their endpoint is gone.
+      if (batched && action === "endpoints.delete") await runtime.store.deleteDeliveries(scope.tenantId, (result as { id: string }).id)
       // After the commit, so a worker never reads a row that is not there yet. A replay repairs a lost enqueue.
       for (const record of enqueue) await enqueueWebhookAttempt(runtime, record)
       return result

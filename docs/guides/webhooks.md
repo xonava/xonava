@@ -72,6 +72,9 @@ Both refuse redirects and never read the response body.
 `createDrizzlePgWebhookStore(db)`, `createDrizzleMySqlWebhookStore(db)` and `createDrizzleD1WebhookStore(db)` come from the
 matching adapter. `createInMemoryWebhookStore()` is for tests.
 
+On D1, also register the tables on the registry of your persistence provider, or management is refused:
+`registerWebhookEntities(registry, createD1FrameworkSchema())`.
+
 ## Offer endpoint management over HTTP
 
 ```text
@@ -91,6 +94,12 @@ an execution plan, for a read `{ allowed: true }`. The signing secret is in the 
 Register `webhooks.publisher` as an outbox consumer and `webhooks.jobDefinition` in the job registry. Deliveries are
 ordinary tenant jobs, so [fairness](../spec/execution.md#tenant-fairness-normative-opt-in), leases and shutdown apply.
 Delete old finished deliveries with `webhooks.retentionPrune({ olderThanMs })` in your retention runner.
+
+## Recover a delivery that stays pending
+
+A replay or a test send enqueues after it commits. If the process or the queue fails in between, the delivery stays
+`pending` and nothing sends it. Replay it (`deliveries.replay`), or run `deliveries.replay-range` over the interval with
+`status: "pending"`. The `webhook-id` does not change, so a receiver that did get it deduplicates.
 
 ## Check a receiver that is not built with this framework
 

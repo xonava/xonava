@@ -1,5 +1,6 @@
-import { and, asc, eq, gt, gte, inArray, lt, ne, sql, type AnyColumn, type SQL } from "drizzle-orm"
-import type { ListWebhookDeliveries, WebhookDeliveryRecord, WebhookEndpointRecord, WebhookStore } from "@xonava/core/webhooks"
+import { and, asc, eq, getTableColumns, gt, gte, inArray, lt, ne, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
+import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY, webhookDeliveryFromRow, webhookDeliveryRow, webhookEndpointFromRow, webhookEndpointRow, type ListWebhookDeliveries, type WebhookStore } from "@xonava/core/webhooks"
+import type { DrizzleEntityRegistryLike } from "./defineDrizzleEntity.js"
 
 /** The columns both webhook tables have in every dialect. */
 export interface WebhookTables {
@@ -9,6 +10,15 @@ export interface WebhookTables {
 
 type Row = Record<string, unknown>
 type Columns = Record<string, AnyColumn>
+
+/**
+ * Registers the webhook tables on the registry of the application's persistence provider. A store that cannot join a
+ * transaction (D1) needs it: management commits its writes and audit record as one batch through that provider.
+ */
+export function registerWebhookEntities<TTable extends Table>(registry: DrizzleEntityRegistryLike<TTable>, tables: { readonly webhookEndpoints: TTable; readonly webhookDeliveries: TTable }): void {
+  registry.register(WEBHOOK_ENDPOINT_ENTITY, tables.webhookEndpoints, getTableColumns(tables.webhookEndpoints) as Record<string, AnyColumn>)
+  registry.register(WEBHOOK_DELIVERY_ENTITY, tables.webhookDeliveries, getTableColumns(tables.webhookDeliveries) as Record<string, AnyColumn>)
+}
 
 /** What differs between the dialects. `db` is the Drizzle database or transaction. */
 export interface WebhookStoreDriver {
@@ -27,30 +37,6 @@ export interface WebhookStoreDriver {
 /** At most this many ids per prune statement, within D1's 100 bound values. */
 const PRUNE_CHUNK = 90
 
-const endpointOf = (row: Row): WebhookEndpointRecord => ({
-  id: row.id as string, tenantId: row.tenantId as string, url: row.url as string, description: row.description as string,
-  eventTypes: JSON.parse(row.eventTypes as string) as string[], status: row.status as WebhookEndpointRecord["status"],
-  ...(row.statusReason === null || row.statusReason === undefined ? {} : { statusReason: row.statusReason as string }),
-  secrets: JSON.parse(row.secrets as string) as WebhookEndpointRecord["secrets"], consecutiveFailures: Number(row.consecutiveFailures),
-  version: Number(row.version), createdAt: row.createdAt as string, updatedAt: row.updatedAt as string,
-})
-
-/** Every column but the failure counter, which only `recordEndpointOutcome` writes after the insert. */
-const endpointValues = (record: WebhookEndpointRecord): Row => ({
-  id: record.id, tenantId: record.tenantId, url: record.url, description: record.description, eventTypes: JSON.stringify(record.eventTypes),
-  status: record.status, statusReason: record.statusReason ?? null, secrets: JSON.stringify(record.secrets), version: record.version,
-  createdAt: record.createdAt, updatedAt: record.updatedAt,
-})
-
-const deliveryOf = (row: Row): WebhookDeliveryRecord => ({
-  id: row.id as string, tenantId: row.tenantId as string, endpointId: row.endpointId as string, eventId: row.eventId as string,
-  eventType: row.eventType as string, body: row.body as string, status: row.status as WebhookDeliveryRecord["status"],
-  attempts: Number(row.attempts), generation: Number(row.generation), history: JSON.parse(row.history as string) as WebhookDeliveryRecord["history"],
-  createdAt: row.createdAt as string, updatedAt: row.updatedAt as string,
-})
-
-const deliveryValues = (record: WebhookDeliveryRecord): Row => ({ ...record, history: JSON.stringify(record.history) })
-
 export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore {
   const { db } = driver
   const endpoints = driver.tables.webhookEndpoints as unknown as Columns
@@ -62,19 +48,22 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
 
   return {
     async insertEndpoint(record) {
-      await db.insert(endpointTable).values({ ...endpointValues(record), consecutiveFailures: record.consecutiveFailures })
+      await db.insert(endpointTable).values({ ...webhookEndpointRow(record), consecutiveFailures: record.consecutiveFailures })
     },
     async getEndpoint(tenantId, id) {
       const row = await first(endpointTable, mine(tenantId, id))
-      return row === undefined ? null : endpointOf(row)
+      return row === undefined ? null : webhookEndpointFromRow(row)
     },
     async listEndpoints(tenantId, { after, limit }) {
       const where = and(eq(endpoints.tenantId!, tenantId), after === undefined ? undefined : gt(endpoints.id!, after))
-      return ((await db.select().from(endpointTable).where(where).orderBy(asc(endpoints.id!)).limit(limit)) as Row[]).map(endpointOf)
+      return ((await db.select().from(endpointTable).where(where).orderBy(asc(endpoints.id!)).limit(limit)) as Row[]).map(webhookEndpointFromRow)
     },
     async updateEndpoint(record, expectedVersion) {
-      const { id: _id, tenantId: _tenant, createdAt: _createdAt, ...values } = endpointValues(record)
+      const { id: _id, tenantId: _tenant, createdAt: _createdAt, ...values } = webhookEndpointRow(record)
       return driver.affected(await db.update(endpointTable).set(values).where(and(mine(record.tenantId, record.id), eq(endpoints.version!, expectedVersion)))) > 0
+    },
+    async deleteDeliveries(tenantId, endpointId) {
+      await db.delete(deliveryTable).where(and(eq(deliveries.tenantId!, tenantId), eq(deliveries.endpointId!, endpointId)))
     },
     async deleteEndpoint(tenantId, id) {
       if ((await first(endpointTable, mine(tenantId, id))) === undefined) return false
@@ -90,14 +79,14 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
       return driver.affected(result) > 0 ? 0 : null
     },
     async insertDelivery(record) {
-      await driver.insertIgnore(deliveryTable, deliveryValues(record))
+      await driver.insertIgnore(deliveryTable, webhookDeliveryRow(record))
       const row = await first(deliveryTable, and(eq(deliveries.endpointId!, record.endpointId), eq(deliveries.eventId!, record.eventId))!)
       if (row === undefined) throw new Error("The webhook delivery was not stored")
-      return { created: row.id === record.id, delivery: deliveryOf(row) }
+      return { created: row.id === record.id, delivery: webhookDeliveryFromRow(row) }
     },
     async getDelivery(tenantId, id) {
       const row = await first(deliveryTable, and(eq(deliveries.tenantId!, tenantId), eq(deliveries.id!, id))!)
-      return row === undefined ? null : deliveryOf(row)
+      return row === undefined ? null : webhookDeliveryFromRow(row)
     },
     async listDeliveries(tenantId, query: ListWebhookDeliveries) {
       const where = and(
@@ -107,10 +96,10 @@ export function createSqlWebhookStore(driver: WebhookStoreDriver): WebhookStore 
         query.to === undefined ? undefined : lt(deliveries.createdAt!, query.to),
         query.after === undefined ? undefined : gt(deliveries.id!, query.after),
       )
-      return ((await db.select().from(deliveryTable).where(where).orderBy(asc(deliveries.id!)).limit(query.limit)) as Row[]).map(deliveryOf)
+      return ((await db.select().from(deliveryTable).where(where).orderBy(asc(deliveries.id!)).limit(query.limit)) as Row[]).map(webhookDeliveryFromRow)
     },
     async updateDelivery(record, expected) {
-      const { id: _id, tenantId: _tenant, endpointId: _endpoint, eventId: _event, createdAt: _createdAt, ...values } = deliveryValues(record)
+      const { id: _id, tenantId: _tenant, endpointId: _endpoint, eventId: _event, createdAt: _createdAt, ...values } = webhookDeliveryRow(record)
       const where = and(eq(deliveries.tenantId!, record.tenantId), eq(deliveries.id!, record.id), eq(deliveries.attempts!, expected.attempts), eq(deliveries.generation!, expected.generation))
       return driver.affected(await db.update(deliveryTable).set(values).where(where)) > 0
     },

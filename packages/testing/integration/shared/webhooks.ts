@@ -23,6 +23,8 @@ export interface WebhookDriver {
   /** Columns an operator mutation plan must list on this database. */
   readonly writableFields?: ReadonlySet<string>
   auditRows(action: string, resourceId: string): Promise<number>
+  /** Makes every audit insert fail. Given where management commits one batch, to prove the write goes with it. */
+  setAuditFault?(armed: boolean): Promise<void>
 }
 
 let sequence = 0
@@ -51,7 +53,7 @@ export function defineWebhookScenarios(driver: WebhookDriver): void {
     })
 
     const key = crypto.getRandomValues(new Uint8Array(32))
-    const build = (sent: WebhookSendRequest[], answers: number[] = [], delayMs = 0) => composeWebhooks({
+    const parts = (sent: WebhookSendRequest[], answers: number[] = [], delayMs = 0) => ({
       store: driver.store(), jobs: driver.jobs(),
       encryption: createFieldEncryption({ keys: { currentKey: async () => ({ id: "k1", material: key }), keyById: async () => ({ id: "k1", material: key }) } as never }),
       transport: { async send(request) { sent.push(request); await new Promise((resolve) => setTimeout(resolve, delayMs)); return { status: answers.shift() ?? 200 } } },
@@ -63,7 +65,8 @@ export function defineWebhookScenarios(driver: WebhookDriver): void {
         return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: driver.writableFields ?? new Set<string>() }) }
       },
       policy: { delayMs: 1, backoffMultiplier: 1 },
-    })
+    }) satisfies Parameters<typeof composeWebhooks>[0]
+    const build = (...args: Parameters<typeof parts>) => composeWebhooks(parts(...args))
     const call = (webhooks: ReturnType<typeof build>, tenantId: string, action: WebhookAction, input: unknown) => webhooks.run(action, input, { request: requestFor(tenantId, webhookOperationKey(action)) }) as Promise<any>
     const envelope = (tenantId: string, messageId: string) => {
       const request = requestFor(tenantId, "orders.create")
@@ -123,6 +126,40 @@ export function defineWebhookScenarios(driver: WebhookDriver): void {
       await expect(call(webhooks, unique("t"), "endpoints.delete", { id: endpoint.id })).rejects.toThrow(/not found/)
       await call(webhooks, tenant, "endpoints.delete", { id: endpoint.id })
       expect((await call(webhooks, tenant, "endpoints.list", {})).rows).toEqual([])
+    })
+
+    it.runIf(driver.setAuditFault !== undefined)("changes nothing when the audit insert of the batch fails, auto-stop included", async () => {
+      const sent: WebhookSendRequest[] = []
+      const webhooks = build(sent, [410])
+      const tenant = unique("t")
+      const input = { url: "https://example.com/hook", eventTypes: ["order.created"] }
+      const { endpoint } = await call(webhooks, tenant, "endpoints.create", input)
+      const before = await driver.store().getEndpoint(tenant, endpoint.id)
+      await webhooks.publisher.publish(envelope(tenant, unique("m")))
+      await driver.setAuditFault!(true)
+      try {
+        for (const [action, args] of [["endpoints.create", input], ["endpoints.update", { id: endpoint.id, description: "new" }], ["endpoints.rotate-secret", { id: endpoint.id }], ["endpoints.delete", { id: endpoint.id }]] as const) {
+          await expect(call(webhooks, tenant, action, args), action).rejects.toThrow()
+        }
+        await worker(webhooks, tenant, "w1")
+        expect(sent).toHaveLength(1)
+        expect(await driver.store().getEndpoint(tenant, endpoint.id)).toEqual({ ...before, consecutiveFailures: 1 })
+        expect(await driver.store().listEndpoints(tenant, { limit: 10 })).toHaveLength(1)
+      } finally {
+        await driver.setAuditFault!(false)
+      }
+    })
+
+    it.runIf(driver.setAuditFault !== undefined)("refuses a batch built on a version that moved", async () => {
+      const webhooks = build([])
+      const tenant = unique("t")
+      const { endpoint } = await call(webhooks, tenant, "endpoints.create", { url: "https://example.com/hook", eventTypes: ["order.created"] })
+      const stale = (await driver.store().getEndpoint(tenant, endpoint.id))!
+      await call(webhooks, tenant, "endpoints.pause", { id: endpoint.id })
+      const late = composeWebhooks({ ...parts([]), store: { ...driver.store(), getEndpoint: async () => stale } })
+      await expect(call(late, tenant, "endpoints.update", { id: endpoint.id, description: "lost" })).rejects.toThrow()
+      expect(await call(webhooks, tenant, "endpoints.get", { id: endpoint.id })).toMatchObject({ description: "", status: "paused" })
+      expect(await driver.auditRows("webhooks.endpoints.update", endpoint.id)).toBe(0)
     })
 
     it("receives a message once on the real idempotency store, and lets a failed one be retried", async () => {

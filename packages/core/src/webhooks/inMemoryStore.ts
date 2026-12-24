@@ -1,13 +1,17 @@
 import type { ListWebhookDeliveries, WebhookDeliveryRecord, WebhookEndpointRecord, WebhookStore } from "./types"
 
-/** A single-process store for tests and local development. It keeps nothing across restarts. */
+/**
+ * A single-process store for tests and local development. It keeps nothing across restarts, and its writes are not undone
+ * when the transaction it joins rolls back. It needs a persistence provider with transactions.
+ */
 export function createInMemoryWebhookStore(): WebhookStore {
   const endpoints = new Map<string, WebhookEndpointRecord>()
   const deliveries = new Map<string, WebhookDeliveryRecord>()
   const copy = <T>(value: T): T => structuredClone(value)
   const own = <T extends { readonly tenantId: string }>(record: T | undefined, tenantId: string): T | null => (record !== undefined && record.tenantId === tenantId ? copy(record) : null)
   const byId = <T extends { readonly id: string }>(rows: Iterable<T>): T[] => [...rows].sort((a, b) => (a.id < b.id ? -1 : 1))
-  return {
+  const store: WebhookStore = {
+    bind: () => store,
     async insertEndpoint(record) {
       if (endpoints.has(record.id)) throw new Error("duplicate webhook endpoint id")
       endpoints.set(record.id, copy(record))
@@ -24,6 +28,9 @@ export function createInMemoryWebhookStore(): WebhookStore {
       // The failure counter belongs to recordEndpointOutcome: a management write must not undo a concurrent count.
       endpoints.set(record.id, { ...copy(record), consecutiveFailures: current.consecutiveFailures })
       return true
+    },
+    async deleteDeliveries(tenantId, endpointId) {
+      for (const [id, row] of deliveries) if (row.tenantId === tenantId && row.endpointId === endpointId) deliveries.delete(id)
     },
     async deleteEndpoint(tenantId, id) {
       if (endpoints.get(id)?.tenantId !== tenantId) return false
@@ -64,4 +71,5 @@ export function createInMemoryWebhookStore(): WebhookStore {
       return old.length
     },
   }
+  return store
 }

@@ -39,8 +39,16 @@ are operations: validated, authorized by the application, scoped to the request'
 id and starts a new round of attempts. `replay-range` is bounded by two instants and a page of at most 100.
 A secret appears only in the result of `create` and `rotate-secret`, never in audit records, logs or lists.
 
-On PostgreSQL and MySQL a change and its audit record commit together. **On D1 they do not**: the store writes while the
-atomic batch is prepared and the batch then writes the audit record, so a failure in between leaves the change unaudited.
+A change and its audit record MUST commit together. On PostgreSQL and MySQL the store joins the operation's transaction.
+On D1 the change, the checks that the rows it was built on did not move, and the audit record are one atomic batch, so the
+application's persistence provider MUST have the webhook tables registered (`registerWebhookEntities`); auto-pause and
+auto-disable do the same. A batch cannot delete by condition: `endpoints.delete` removes the endpoint and audits it in the
+batch, then removes its delivery rows. Rows left by a crash in between are never sent, and are pruned once finished.
+`replay-range` on D1 takes at most `maxBatchItems - 2` rows a call (98 by default).
+
+`deliveries.replay`, `replay-range` and `endpoints.test` enqueue after the commit. A crash or a queue failure in between
+leaves the delivery `pending` with no job. Replaying it recovers it: `deliveries.replay` for one, or `replay-range` over
+the same interval with `status: "pending"`.
 
 ## Destination rules
 

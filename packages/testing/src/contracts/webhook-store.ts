@@ -120,6 +120,18 @@ export function runWebhookStoreContractTests(options: WebhookStoreContractOption
       expect(await store.getDelivery(owner.tenantId, record.id)).toBeNull()
     })
 
+    it("removes the delivery rows of one tenant's endpoint only", async () => {
+      const store = await options.create()
+      const owner = endpoint(unique("t"))
+      await store.insertEndpoint(owner)
+      const record = delivery(owner)
+      await store.insertDelivery(record)
+      await store.deleteDeliveries(unique("t"), owner.id)
+      expect(await store.getDelivery(owner.tenantId, record.id)).not.toBeNull()
+      await store.deleteDeliveries(owner.tenantId, owner.id)
+      expect(await store.getDelivery(owner.tenantId, record.id)).toBeNull()
+    })
+
     it("prunes only finished deliveries older than the bound, at most the limit", async () => {
       const store = await options.create()
       const owner = endpoint(unique("t"))

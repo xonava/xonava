@@ -28,9 +28,10 @@ const endpoint = s.object({
   id, url, description, eventTypes: s.array(s.string()), status: s.enum(["active", "paused", "disabled"]), statusReason: s.string().optional(),
   consecutiveFailures: s.integer(), signingSecrets: s.integer(), createdAt: time, updatedAt: time,
 })
+const attempt = s.object({ attempt: s.integer(), generation: s.integer(), at: time, durationMs: s.integer(), status: s.integer().optional(), errorClass: s.string().optional() })
 const delivery = s.object({
-  id, endpointId: id, eventId: s.string(), eventType: s.string(), status: deliveryStatus, attempts: s.integer(), generation: s.integer(), createdAt: time, updatedAt: time,
-  lastStatus: s.integer().optional(), lastDurationMs: s.integer().optional(), lastError: s.string().optional(), nextAttemptAt: time.optional(), body: s.string().optional(),
+  id, endpointId: id, eventId: s.string(), eventType: s.string(), status: deliveryStatus, attempts: s.integer(), generation: s.integer(), history: s.array(attempt), createdAt: time, updatedAt: time,
+  body: s.string().optional(),
 })
 const withSecret = s.object({ endpoint, secret: s.string() })
 const nextCursor = s.string().nullable()

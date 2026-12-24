@@ -76,6 +76,10 @@ export interface ListWebhookDeliveries {
  * Persistence of webhooks. Every read and write is scoped by tenant: a record of another tenant is not found. Only `prune`
  * crosses tenants. `packages/testing` has the in-memory store and the contract every store passes.
  */
+/**
+ * A store either joins the operation's transaction (`bind`), or writes tables that the application's persistence provider
+ * also has registered (`registerWebhookEntities`), so that management can commit its writes and audit record in one batch.
+ */
 export interface WebhookStore {
   /** Binds the store to an operation's persistence, so its writes join that transaction. A store without it writes on its own. */
   bind?(persistence: PersistenceProvider): WebhookStore
@@ -85,6 +89,8 @@ export interface WebhookStore {
   /** Writes `record` if the stored version is `expectedVersion`. */
   updateEndpoint(record: WebhookEndpointRecord, expectedVersion: number, io?: IoContext): Promise<boolean>
   /** Removes the endpoint and its deliveries. */
+  /** Removes the delivery rows of an endpoint that was deleted by a batch, which cannot delete by condition. */
+  deleteDeliveries(tenantId: string, endpointId: string): Promise<void>
   deleteEndpoint(tenantId: string, id: string, io?: IoContext): Promise<boolean>
   /** Atomically sets the failure counter to 0 (`success`) or adds one, and returns it. Null when the endpoint is gone. */
   recordEndpointOutcome(tenantId: string, id: string, success: boolean, io?: IoContext): Promise<number | null>

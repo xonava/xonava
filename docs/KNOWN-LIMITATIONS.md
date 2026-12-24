@@ -396,7 +396,8 @@ None at present.
 - **Workers cannot resolve or pin a destination.** The `fetch` transport refuses IP literals and local names, but a public
   name that resolves to an internal address is not detected. The Node transport has no such gap.
 - **At least once.** A crash between sending and recording repeats the request with the same `webhook-id`.
-- **D1 management is not atomic with its audit record** (see [the spec](spec/webhooks.md#management)).
+- A replay or test send whose enqueue is lost after the commit stays `pending` until [replayed](spec/webhooks.md#management).
+- On D1, `endpoints.delete` removes the delivery rows after its batch.
 - Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
 - No event ordering: retries let a later event arrive first.
 

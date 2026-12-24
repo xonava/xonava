@@ -208,3 +208,51 @@ describe("webhook delivery under crashes and races", () => {
     expect(h.queue.jobs).toHaveLength(0)
   })
 })
+
+describe("webhook management in one batch (a store that joins no transaction)", () => {
+  const create = { url: "https://example.com/h", eventTypes: ["order.created"] }
+
+  it("changes nothing when the audit record cannot be written", async () => {
+    const h = harness()
+    const faults = (h.persistence as unknown as { fault: { audit: boolean } }).fault
+    const { endpoint } = await h.call("endpoints.create", create)
+    const before = await h.store.getEndpoint("t1", endpoint.id)
+    faults.audit = true
+    await expect(h.call("endpoints.create", create)).rejects.toThrow("audit insert failed")
+    await expect(h.call("endpoints.update", { id: endpoint.id, description: "new" })).rejects.toThrow("audit insert failed")
+    await expect(h.call("endpoints.rotate-secret", { id: endpoint.id })).rejects.toThrow("audit insert failed")
+    await expect(h.call("endpoints.delete", { id: endpoint.id })).rejects.toThrow("audit insert failed")
+    expect(await h.store.getEndpoint("t1", endpoint.id)).toEqual(before)
+    expect(await h.store.listEndpoints("t1", { limit: 10 })).toHaveLength(1)
+  })
+
+  it("refuses a write on a version that moved", async () => {
+    const h = harness()
+    const { endpoint } = await h.call("endpoints.create", create)
+    const stale = (await h.store.getEndpoint("t1", endpoint.id))!
+    await h.call("endpoints.pause", { id: endpoint.id })
+    const get = h.store.getEndpoint
+    h.store.getEndpoint = async () => stale
+    await expect(h.call("endpoints.update", { id: endpoint.id, description: "lost" })).rejects.toThrow(/matched no row/)
+    h.store.getEndpoint = get
+    expect(await h.call("endpoints.get", { id: endpoint.id })).toMatchObject({ description: "", status: "paused" })
+  })
+
+  it.each([true, false])("recovers a replay whose enqueue was lost after the commit by replaying again (transactional: %s)", async (transactional) => {
+    const h = harness({ transactional })
+    const { endpoint } = await h.call("endpoints.create", create)
+    await h.webhooks.publisher.publish(h.envelope("m1"))
+    await h.drain()
+    const [row] = (await h.call("deliveries.list", { endpointId: endpoint.id })).rows
+    const enqueue = h.queue.store.enqueue
+    h.queue.store.enqueue = async () => { throw new Error("queue down") }
+    await expect(h.call("deliveries.replay", { id: row.id })).rejects.toThrow("queue down")
+    h.queue.store.enqueue = enqueue
+    expect(await h.call("deliveries.get", { id: row.id })).toMatchObject({ status: "pending", attempts: 0 })
+    await h.call("deliveries.replay-range", { endpointId: endpoint.id, from: "2000-01-01T00:00:00Z", to: "2999-01-01T00:00:00Z", status: "pending" })
+    await h.drain()
+    expect(h.sent).toHaveLength(2)
+    expect(h.sent[1]!.headers["webhook-id"]).toBe(row.id)
+    expect(await h.call("deliveries.get", { id: row.id })).toMatchObject({ status: "succeeded" })
+  })
+})

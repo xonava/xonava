@@ -13,7 +13,10 @@ import { durableProvenanceFromRequest } from "../../security/durableExecutionAut
 import { createInMemoryWebhookStore } from "../inMemoryStore"
 import { createWebhooks, type CreateWebhooksOptions } from "../webhooks"
 import { webhookOperationKey } from "../management"
-import type { WebhookSendRequest, WebhookStore } from "../types"
+import type { WebhookDeliveryRecord, WebhookEndpointRecord, WebhookSendRequest, WebhookStore } from "../types"
+import type { AtomicBatchCommand } from "../../persistence/atomicBatchCommands"
+import { ConflictError } from "../../domain/errors"
+import { WEBHOOK_ENDPOINT_ENTITY, webhookDeliveryFromRow, webhookDeliveryRow, webhookEndpointFromRow, webhookEndpointRow } from "../records"
 
 export function requestFor(tenantId: string, operationKey = "r", actorId = "user-1", correlationId = "corr-1"): RequestContext {
   const scope = { kind: "tenant", tenantId } as const
@@ -44,6 +47,47 @@ export interface HarnessOptions {
   readonly allow?: boolean
 }
 
+/** A semantic-batch provider that applies the webhook commands to `store`, all or none, as a database adapter would. */
+export function applying(store: WebhookStore) {
+  const provider = createSemanticTestProvider()
+  const record = provider.executeSemanticAtomicBatch.bind(provider)
+  const fault = { audit: false }
+  return Object.assign(provider, {
+    fault,
+    async executeSemanticAtomicBatch(commands: readonly AtomicBatchCommand[]) {
+      const writes: Array<() => Promise<unknown>> = []
+      for (const command of commands) {
+        if (command.kind === "audit") { if (fault.audit) throw new Error("audit insert failed"); continue }
+        if (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete" && command.kind !== "check") continue
+        const endpoints = command.entity.name === WEBHOOK_ENDPOINT_ENTITY.name
+        if (command.kind === "insert") {
+          writes.push(() => (endpoints ? store.insertEndpoint(webhookEndpointFromRow(command.values)) : store.insertDelivery(webhookDeliveryFromRow(command.values))))
+          continue
+        }
+        const where = Object.fromEntries((command.condition as { filters: Array<{ field: string; value: unknown }> }).filters.map((filter) => [filter.field, filter.value]))
+        const tenantId = where.tenantId as string
+        const current = endpoints ? await store.getEndpoint(tenantId, String(command.id)) : await store.getDelivery(tenantId, String(command.id))
+        if (current === null || Object.entries(where).some(([field, value]) => (current as unknown as Record<string, unknown>)[field] !== value)) throw new ConflictError("The batch condition matched no row. Fix: read the row again and retry.")
+        if (command.kind === "delete") writes.push(() => store.deleteEndpoint(tenantId, String(command.id)))
+        if (command.kind !== "update") continue
+        if (endpoints) {
+          const row = { ...webhookEndpointRow(current as WebhookEndpointRecord), consecutiveFailures: (current as WebhookEndpointRecord).consecutiveFailures, ...command.values }
+          writes.push(async () => {
+            await store.updateEndpoint(webhookEndpointFromRow(row), where.version as number)
+            if (command.values.consecutiveFailures === 0) await store.recordEndpointOutcome(tenantId, current.id, true)
+          })
+        } else {
+          const row = { ...webhookDeliveryRow(current as WebhookDeliveryRecord), ...command.values }
+          writes.push(() => store.updateDelivery(webhookDeliveryFromRow(row), where as { attempts: number; generation: number }))
+        }
+      }
+      const results = await record(commands.filter((command) => command.kind === "audit"))
+      for (const write of writes) await write()
+      return commands.map((command) => ({ kind: command.kind, result: command.kind === "audit" ? results[0]!.result : { affectedRows: command.kind === "check" ? 0 : 1 } }))
+    },
+  })
+}
+
 export function harness(options: HarnessOptions = {}) {
   let clock = Date.parse("2030-01-01T00:00:00.000Z")
   let counter = 0
@@ -52,8 +96,9 @@ export function harness(options: HarnessOptions = {}) {
   const answers = [...(options.answers ?? [])]
   const queue = fakeQueue()
   const base = createInMemoryWebhookStore()
-  const store: WebhookStore = options.transactional === true ? { ...base, bind: () => store } : base
-  const persistence = (options.transactional === true ? transactionProvider() : createSemanticTestProvider()) as PersistenceProvider
+  const { bind: _bind, ...unbound } = base
+  const store: WebhookStore = options.transactional === true ? base : unbound
+  const persistence = (options.transactional === true ? transactionProvider() : applying(base)) as PersistenceProvider
   const environment = createOperationContext({
     persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, clock: { now: () => new Date(clock) },
     idGenerator: () => `op-${++counter}`, auditSinkFactory: { create: () => ({ write: async (record: AuditRecord) => { audits.push(record) } }) },
@@ -99,5 +144,5 @@ export function harness(options: HarnessOptions = {}) {
   }
   /** Audit records: written by the sink in a transaction, or carried as a command of the atomic batch. */
   const recorded = (): AuditRecord[] => [...audits, ...((persistence as { received?: Array<Array<{ kind: string; record?: AuditRecord }>> }).received ?? []).flat().flatMap((command) => (command.kind === "audit" ? [command.record!] : []))]
-  return { webhooks, store, queue, sent, recorded, call, run, drain, envelope, advance: (ms: number) => { clock += ms }, now: () => new Date(clock) }
+  return { persistence, webhooks, store, queue, sent, recorded, call, run, drain, envelope, advance: (ms: number) => { clock += ms }, now: () => new Date(clock) }
 }
