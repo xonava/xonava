@@ -40,7 +40,6 @@ export default defineConfig({
     "@xonava/adapters/query-monitor": path.resolve(import.meta.dirname, "../adapters/src/query-monitor/index.ts"),
     "@xonava/adapters/client": path.resolve(import.meta.dirname, "../adapters/src/client/index.ts"),
     "@xonava/adapters/openapi": path.resolve(import.meta.dirname, "../adapters/src/openapi/index.ts"),
-    "@xonava/adapters/explain": path.resolve(import.meta.dirname, "../adapters/src/explain/index.ts"),
     "@xonava/adapters/bulk": path.resolve(import.meta.dirname, "../adapters/src/bulk/index.ts"),
     "@xonava/adapters/http": path.resolve(import.meta.dirname, "../adapters/src/http/index.ts"),
     "@xonava/adapters/server": path.resolve(import.meta.dirname, "../adapters/src/server/index.ts"),
