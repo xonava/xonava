@@ -7,8 +7,6 @@ export interface PersistenceCapabilities {
   atomicBatchCacheGeneration?: boolean
   /** The provider implements `executeSemanticAtomicBatch` (see `SemanticAtomicBatchProvider`). */
   semanticAtomicBatch?: boolean
-  /** An atomic batch links an audit record that asks for it (`link: "transaction"`) into its chain. Without it such a record is refused. */
-  auditInlineLink?: boolean
   /**
    * The provider's repositories apply the entity's durable field codecs: values are encoded on write and decoded on read
    * (`withDurableCodecs`). An entity with codec fields is refused on a provider that does not declare it.
