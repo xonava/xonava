@@ -398,7 +398,7 @@ describe("MySQL atomic lease backend", () => {
     expect(result).toBe("changed")
     const key = `${SCOPE}:ns:r1`
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
-      ["INSERT IGNORE INTO `app`.`app_leases`(resource_key,lease,revision) VALUES(?,NULL,0)", [key]],
+      ["INSERT INTO `app`.`app_leases`(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key", [key]],
       ["SELECT lease FROM `app`.`app_leases` WHERE resource_key=? FOR UPDATE", [key]],
       ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["UPDATE `app`.`app_leases` SET lease=?,revision=revision+1 WHERE resource_key=?", ['{"owner":"b"}', key]],
@@ -414,7 +414,7 @@ describe("MySQL atomic lease backend", () => {
     let current: unknown = "unset"
     await new MySqlAtomicLeaseBackend(scripted.pool as never).transition(resourceKey as never, ((value: unknown) => { current = value; return { lease: null, result: 1 } }) as never)
     expect(current).toBeNull()
-    expect(scripted.calls[0]!.sql).toBe("INSERT IGNORE INTO `leases`(resource_key,lease,revision) VALUES(?,NULL,0)")
+    expect(scripted.calls[0]!.sql).toBe("INSERT INTO `leases`(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key")
     expect(scripted.calls[3]!.params).toEqual([null, `${SCOPE}:ns:r1`])
   })
 

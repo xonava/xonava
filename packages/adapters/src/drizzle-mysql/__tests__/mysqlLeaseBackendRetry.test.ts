@@ -4,7 +4,7 @@ import { createMySqlLeaseStore } from "../mysqlAtomicBackends"
 
 const resource = { scopeId: "scope" as never, namespace: "jobs", resourceId: "r1" }
 
-/** A pool whose first `failures` UPDATEs are aborted by InnoDB the way concurrent INSERT IGNORE / SELECT FOR UPDATE pairs are. */
+/** A pool whose first `failures` UPDATEs are aborted by InnoDB the way concurrent INSERT INTO / SELECT FOR UPDATE pairs are. */
 function pool(failures: number, code = "ER_LOCK_DEADLOCK") {
   const log = { begins: 0, commits: 0, rollbacks: 0, released: 0, open: 0 }
   let remaining = failures
@@ -15,7 +15,7 @@ function pool(failures: number, code = "ER_LOCK_DEADLOCK") {
     rollback: async () => { log.rollbacks++ },
     release: () => { log.released++ },
     query: async (sql: string, params?: unknown[]) => {
-      if (sql.startsWith("INSERT IGNORE")) return [{}, undefined]
+      if (sql.startsWith("INSERT INTO")) return [{}, undefined]
       if (sql.startsWith("SELECT lease")) return [[{ lease: stored }], undefined]
       if (sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [[{ now: Date.parse("2030-06-01T00:00:00.000Z") }], undefined]
       if (sql.startsWith("UPDATE")) {
