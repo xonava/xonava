@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { setFlagsFromString } from "node:v8"
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { createJobRegistry, dispatchDueJobs, JobCapacityError, type DispatcherConfig, type JobDefinition, type JobResult, type JobStore, type StoredJob } from "@xonava/core/execution"
 import { createShutdownCoordinator } from "@xonava/core/execution"
@@ -15,6 +16,9 @@ async function pool(options: Partial<WorkerThreadPoolOptions> = {}): Promise<Wor
 }
 
 const workerHandles = (): number => process.getActiveResourcesInfo().filter((name) => name === "Worker").length
+
+// Node ignores a thread's memory limit while a process-wide heap flag is set, as NODE_OPTIONS may do for this run.
+beforeAll(() => { setFlagsFromString("--max-old-space-size=0") })
 
 afterEach(async () => {
   await Promise.all(pools.splice(0).map(async (created) => {
@@ -273,6 +277,25 @@ describe("worker thread pool", () => {
     expect(await threads.run("echo", 3)).toBe(3)
     expect(threads.threads).toBe(1)
   }, 30_000)
+
+  it("refuses to start when a process-wide heap flag makes Node ignore the memory limit", async () => {
+    setFlagsFromString("--max-old-space-size=1024")
+    try {
+      const limited = { resourceLimits: { maxOldGenerationSizeMb: 32 } }
+      await expect(pool(limited)).rejects.toThrow(/resourceLimits have no effect: a Node heap flag gives each thread 1072 MB\. Fix: remove --max-old-space-size/)
+      expect(workerHandles()).toBe(0)
+      // Without a heap limit, or with one the flag stays under, there is nothing to refuse.
+      expect(await (await pool()).run("echo", 1)).toBe(1)
+      expect(await (await pool({ resourceLimits: { stackSizeMb: 2 } })).run("echo", 2)).toBe(2)
+      expect(await (await pool({ resourceLimits: { maxOldGenerationSizeMb: 2048 } })).run("echo", 3)).toBe(3)
+    } finally {
+      setFlagsFromString("--max-old-space-size=0")
+    }
+  })
+
+  it.each([[{ maxOldGenerationSizeMb: 8 }], [{ maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 1 }], [{ maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 100 }], [{ maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 }]])("accepts a limit Node applies: %j", async (resourceLimits) => {
+    expect(await (await pool({ resourceLimits })).run("echo", 1)).toBe(1)
+  })
 
   it("keeps the thread after a task throws or returns something uncopyable, even with a failing logger", async () => {
     const onError = vi.fn(() => { throw new Error("logger down") })
