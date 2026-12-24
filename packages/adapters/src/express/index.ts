@@ -4,7 +4,7 @@ import { pipeline } from "node:stream/promises"
 import type { ReadableStream } from "node:stream/web"
 import { createFrameworkErrorHandler } from "../http/handleFrameworkCoreError"
 import { API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH, createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
-import { crudHttpRoutes, invokeHttpHandler, type HttpHandler, type HttpCrudHandlers } from "../http/frameworkAdapter"
+import { crudHttpRoutes, invokeHttpHandler, routePatternOf, type HttpHandler, type HttpCrudHandlers } from "../http/frameworkAdapter"
 import { nodeAbortSignal, nodeRequest, mustCloseConnection, nodeRequestBody, responseHeaders, validateNodeOptions, type NodeHttpAdapterOptions } from "../http/nodeAdapter"
 
 export type ExpressAdapterOptions = NodeHttpAdapterOptions
@@ -19,7 +19,11 @@ export function createExpressHandler(handler: HttpHandler, options: ExpressAdapt
       try {
         const body = nodeRequestBody(request, request.body as unknown, maxBodyBytes)
         const fetchRequest = nodeRequest(request, request.originalUrl, origin, body, abort.signal)
-        response = await invokeHttpHandler(handler, fetchRequest, request.params as Record<string, string>, options)
+        const params = request.params as Record<string, string>
+        const path = (request.route as { path?: unknown } | undefined)?.path
+        // The mount path holds the values it matched, so it is reduced to a pattern first.
+        const route = options.runWithin !== undefined && typeof path === 'string' ? `${routePatternOf(request.baseUrl, params)}${path}` : undefined
+        response = await invokeHttpHandler(handler, fetchRequest, params, options, route)
       } catch (error) {
         response = createFrameworkErrorHandler(options)(error)
       }

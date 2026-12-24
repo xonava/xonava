@@ -86,6 +86,9 @@ export function shapeOf(sql: string): string {
 export interface IndexSuggestion {
   readonly table: string
   readonly columns: readonly string[]
+  /** The columns the statement filters that table by, and the ones it orders by, as far as the index serves them. */
+  readonly filterColumns: readonly string[]
+  readonly orderColumns: readonly string[]
   /** The statement that creates it. */
   readonly statement: string
   readonly notes: readonly string[]
@@ -117,7 +120,30 @@ function splitTop(tokens: readonly Token[], stop: (word: string) => boolean): { 
   return { head, byWord }
 }
 
-const CLAUSES = (word: string): boolean => ["from", "where", "group", "order", "having", "limit", "offset", "join", "on", "union"].includes(word)
+const CLAUSES = (word: string): boolean => ["from", "where", "group", "order", "having", "limit", "offset", "join", "on", "union", "for", "returning"].includes(word)
+
+/**
+ * Without the parentheses that only group conditions (`WHERE (a = ? AND b = ?)`, as a query builder writes it): a group after WHERE or
+ * AND with no OR, list or subquery of its own reads the same without them.
+ */
+function ungrouped(tokens: readonly Token[]): Token[] {
+  const dropped = new Set<number>()
+  for (let i = 1; i < tokens.length; i += 1) {
+    const previous = tokens[i - 1]!
+    if (tokens[i]!.kind !== "punct" || tokens[i]!.text !== "(" || !(dropped.has(i - 1) || ["where", "and"].includes(previous.kind === "word" ? previous.text.toLowerCase() : ""))) continue
+    let depth = 0
+    let plain = true
+    let j = i
+    for (; j < tokens.length; j += 1) {
+      const { kind, text } = tokens[j]!
+      if (kind === "punct" && text === "(") depth += 1
+      else if (kind === "punct" && text === ")") { depth -= 1; if (depth === 0) break }
+      else if (depth === 1 && ((kind === "punct" && text === ",") || (kind === "word" && ["or", "select"].includes(text.toLowerCase())))) plain = false
+    }
+    if (plain && j < tokens.length) { dropped.add(i); dropped.add(j) }
+  }
+  return tokens.filter((_token, index) => !dropped.has(index))
+}
 
 function scopesOf(tokens: readonly Token[]): Token[][] {
   const scopes: Token[][] = [[...tokens]]
@@ -140,7 +166,9 @@ function refsOf(tokens: readonly Token[]): Map<string, string> {
     const token = tokens[i]!
     if (token.kind === "punct" && token.text === "(") depth += 1
     if (token.kind === "punct" && token.text === ")") depth -= 1
-    if (depth !== 0 || token.kind !== "word" || !["from", "join"].includes(token.text.toLowerCase())) continue
+    const word = token.text.toLowerCase()
+    const updated = word === "update" && !["for", "do", "key"].includes(tokens[i - 1]?.text.toLowerCase() ?? "")
+    if (depth !== 0 || token.kind !== "word" || !(updated || word === "from" || word === "join")) continue
     let j = i + 1
     for (;;) {
       let name = tokens[j]
@@ -183,7 +211,7 @@ export function suggestIndex(dialect: PlanDialect, sql: string, table: string, s
     const refs = refsOf(scopeTokens)
     if (![...refs.values()].includes(wanted)) continue
     const scope: Scope = { tokens: scopeTokens, refs }
-    const { byWord } = splitTop(scope.tokens, CLAUSES)
+    const { byWord } = splitTop(ungrouped(scope.tokens), CLAUSES)
     const single = refs.size === 1
     const resolve = (parts: readonly Token[]): string | undefined => {
       const [first, dot, second] = parts
@@ -240,7 +268,7 @@ export function suggestIndex(dialect: PlanDialect, sql: string, table: string, s
     const name = base.length <= 63 ? base : `${base.slice(0, 54)}_${hash(base).slice(0, 8)}`
     const target = schema === undefined ? q(table) : `${q(schema)}.${q(table)}`
     const list = columns.map((column) => (column.endsWith(" DESC") ? `${q(column.slice(0, -5))} DESC` : q(column))).join(", ")
-    return { table, columns, statement: `CREATE INDEX ${q(name)} ON ${target} (${list});`, notes }
+    return { table, columns, filterColumns: [...equality, ...(range === undefined ? [] : [range])], orderColumns: order, statement: `CREATE INDEX ${q(name)} ON ${target} (${list});`, notes }
   }
   return undefined
 }

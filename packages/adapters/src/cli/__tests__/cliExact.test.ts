@@ -60,7 +60,7 @@ describe("usage text", () => {
         rls sql                      Print the PostgreSQL row level security script generated from the current policies (changes nothing)
         rls diff                     Compare the database with that script; exit 9 when they differ
         doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
-        explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)
+        explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>; --from <file> plans recorded query shapes, --slow-ms <n>)
         openapi diff <base> <next>   Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)
 
       Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 9 findings (full scans, breaking changes), 130 interrupted"

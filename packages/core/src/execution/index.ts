@@ -1,4 +1,5 @@
 export * from "./types"
+export type { ExecutionScopeLabel, RunWithin } from "./runWithin"
 export * from "./jobRegistry"
 export * from "./jobProgress"
 export * from "./scheduleLifecycle"

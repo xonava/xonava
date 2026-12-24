@@ -9,6 +9,8 @@ export interface DatabaseInspector {
   readonly dialect: PlanDialect
   /** The plan of one statement, planned and not run. Never `EXPLAIN ANALYZE`: a statement is never executed. */
   explain(sql: string, params: readonly unknown[]): Promise<ReadPlan>
+  /** PostgreSQL: the generic plan of a statement with `count` placeholders and no values, never run. `explain --from` needs it. */
+  explainGeneric?(sql: string, count: number): Promise<ReadPlan>
   /** How many rows `table` has, counted up to `cap` (it reads at most `cap` rows). */
   countUpTo(table: string, schema: string | undefined, cap: number): Promise<number>
   /** The names (lower case) of every index, and on SQLite every table, of the database's own schemas. */
@@ -45,6 +47,28 @@ export function createPgInspector(pool: PgInspectorPool): DatabaseInspector {
   return {
     dialect: "postgres",
     explain: (sql, params) => readOnly(async (query) => readPgPlan(await query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]))),
+    explainGeneric: async (sql, parameters) => {
+      const client = await pool.connect()
+      const query = async (text: string) => (await client.query(text)).rows
+      let prepared = false
+      try {
+        await query("BEGIN READ ONLY")
+        try {
+          await query("SET LOCAL statement_timeout = 10000")
+          const version = Number((await query("SHOW server_version_num"))[0]?.server_version_num)
+          if (version >= 160000) return readPgPlan(await query(`EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) ${sql}`))
+          // Before 16: a prepared statement planned generically shows the same plan; the planner does not use its NULL arguments.
+          await query("SET LOCAL plan_cache_mode = force_generic_plan")
+          await query(`PREPARE xonava_explain AS ${sql}`)
+          prepared = true
+          return readPgPlan(await query(`EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE xonava_explain${parameters === 0 ? "" : `(${new Array<string>(parameters).fill("NULL").join(", ")})`}`))
+        } finally {
+          await query("ROLLBACK")
+          // A prepared statement outlives the rolled back transaction, on this connection.
+          if (prepared) await query("DEALLOCATE xonava_explain")
+        }
+      } finally { client.release() }
+    },
     countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT count(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quotePg(schema)}.`}${quotePg(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
     objectNames: () => readOnly(async (query) => new Set((await query("SELECT indexname FROM pg_indexes WHERE schemaname = ANY (current_schemas(false))")).map((row) => String(row.indexname).toLowerCase()))),
     indexNamesOn: (table, schema) => readOnly(async (query) => {
@@ -69,16 +93,25 @@ export interface MySqlInspectorPool {
 /** MySQL: every call runs in a `START TRANSACTION READ ONLY` that is always rolled back. */
 export function createMySqlInspector(pool: MySqlInspectorPool): DatabaseInspector {
   const rowsOf = (result: unknown): Record<string, unknown>[] => (Array.isArray(result) && Array.isArray(result[0]) ? result[0] : []) as Record<string, unknown>[]
-  const readOnly = async <T>(work: (query: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T> => {
+  type Work<T> = (query: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>
+  const rolledBack = async <T>(begin: string, work: Work<T>): Promise<T> => {
     const connection = await pool.getConnection()
     try {
-      await connection.query("START TRANSACTION READ ONLY")
+      await connection.query(begin)
       try { return await work(async (text, values) => rowsOf(await connection.query(text, values))) } finally { await connection.query("ROLLBACK") }
     } finally { connection.release() }
   }
+  const readOnly = <T>(work: Work<T>): Promise<T> => rolledBack("START TRANSACTION READ ONLY", work)
   return {
     dialect: "mysql",
-    explain: (sql, params) => readOnly(async (query) => readMySqlPlan(await query(`EXPLAIN ${sql}`, [...params]) as never)),
+    explain: async (sql, params) => {
+      const plan = async (query: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>) => readMySqlPlan(await query(`EXPLAIN ${sql}`, [...params]) as never)
+      try { return await readOnly(plan) } catch (error) {
+        // MySQL refuses even to plan a write in a read-only transaction. EXPLAIN runs nothing, and the transaction is rolled back.
+        if ((error as { code?: unknown }).code !== "ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION" || !/^(?:update|delete|insert|with)\b/i.test(sql)) throw error
+        return await rolledBack("START TRANSACTION", plan)
+      }
+    },
     countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quoteMy(schema)}.`}${quoteMy(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
     objectNames: () => readOnly(async (query) => new Set((await query("SELECT DISTINCT index_name AS n FROM information_schema.statistics WHERE table_schema = DATABASE()")).map((row) => String(row.n ?? row.INDEX_NAME ?? row.index_name).toLowerCase()))),
     indexNamesOn: (table, schema) => readOnly(async (query) => new Set((await query("SELECT DISTINCT index_name AS n FROM information_schema.statistics WHERE table_schema = COALESCE(?, DATABASE()) AND table_name = ?", [schema ?? null, table])).map((row) => String(row.n ?? row.INDEX_NAME).toLowerCase()))),

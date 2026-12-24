@@ -2,3 +2,4 @@ export { fullScansOf, isBounded, readMySqlPlan, readPgPlan, readSqlitePlan, type
 export { assertReadOnlyQuery, shapeOf, suggestIndex, UnsafeQueryError, type IndexSuggestion } from "./sqlShape"
 export { createD1Inspector, createMySqlInspector, createPgInspector, type D1InspectorDatabase, type DatabaseInspector, type MySqlInspectorPool, type PgInspectorPool } from "./inspector"
 export { DEFAULT_EXPLAIN_MIN_ROWS, runExplain, type DeclaredQuery, type ExplainFinding, type ExplainInput, type ExplainQueryReport, type ExplainQueryStatus, type ExplainReport } from "./explain"
+export { runExplainShapes, type ExplainShapeReport, type ExplainShapesInput, type ExplainShapesReport } from "./fromShapes"

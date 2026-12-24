@@ -2,10 +2,12 @@ import { defineOperationsConfig, createAdminRunner, type AdminResult, type Opera
 import { parseCommandLine, UsageError } from "./args"
 import { classifyFailure, EXIT, type ExitCode } from "./exitCodes"
 import { configFailureReport, runDoctor, type DoctorProject, type DoctorReport } from "./doctor"
-import { renderDoctor, renderExplain, renderOpenApiDiff, renderResult } from "./render"
+import { renderDoctor, renderExplain, renderExplainShapes, renderOpenApiDiff, renderResult } from "./render"
 import { readFile } from "node:fs/promises"
 import { ConfigurationError } from "@xonava/core/domain"
 import { runExplain } from "../explain/explain"
+import { runExplainShapes } from "../explain/fromShapes"
+import { MAX_SHAPE_FILE_BYTES, parseShapeFile, ShapeFileError, type QueryShapeFile } from "../query-monitor/shapeFile"
 import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
 import type { OpenApiDocument } from "../openapi/types"
 import { runAuditCommand, type CliAuditChain } from "./auditChain"
@@ -46,6 +48,17 @@ async function readDocument(io: CliIo, path: string): Promise<OpenApiDocument> {
   try { value = JSON.parse(text) } catch { throw new UsageError(`The document "${path}" is not valid JSON. Fix: pass an OpenAPI document as JSON (convert YAML to JSON first).`) }
   if (typeof value !== "object" || value === null || Array.isArray(value) || typeof (value as { openapi?: unknown }).openapi !== "string" || typeof (value as { paths?: unknown }).paths !== "object") throw new UsageError(`The document "${path}" is not an OpenAPI 3 document (it needs "openapi" and "paths"). Fix: pass the document the application serves or generates.`)
   return value as OpenApiDocument
+}
+
+/** Reads a recorded shape file. It is hostile input until parsed; a refusal is the operator's input to fix: exit 2. */
+async function readShapes(io: CliIo, path: string): Promise<QueryShapeFile> {
+  let text: string
+  try { text = await (io.readText ?? ((file: string) => readFile(file, "utf8")))(path) } catch { throw new UsageError(`The query shape file "${path}" could not be read. Fix: check the path and that the file is readable.`) }
+  if (text.length > MAX_SHAPE_FILE_BYTES) throw new UsageError(`The query shape file "${path}" is larger than ${MAX_SHAPE_FILE_BYTES} bytes, so it was not read. Fix: pass a file written from monitor.exportShapes().`)
+  try { return parseShapeFile(text) } catch (error) {
+    if (error instanceof ShapeFileError) throw new UsageError(error.message)
+    throw error
+  }
 }
 
 function emit(io: CliIo, json: boolean, ok: boolean, payload: Readonly<Record<string, unknown>>, text: string, toStdout = false): void {
@@ -107,6 +120,17 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       // A failed check is a wiring problem: the configuration exit code, whichever check it was.
       const exitCode = report.failed > 0 ? EXIT.configuration : EXIT.ok
       emit(io, json, exitCode === EXIT.ok, { action: "doctor", exitCode, result: report }, renderDoctor(report), true)
+      return exitCode
+    }
+    if (command.kind === "explain" && command.from !== undefined) {
+      const file = await readShapes(io, command.from)
+      loaded = await io.loadConfig(command.globals.config)
+      defineOperationsConfig(loaded.config)
+      const inspector = loaded.project?.inspector
+      if (inspector === undefined) throw new ConfigurationError("The config module's `project` export has no `inspector`, so there is no database to plan against. Fix: export `project = { inspector: createPgInspector(pool) }` (or createMySqlInspector, createD1Inspector).")
+      const report = await runExplainShapes({ inspector, file, signal: io.signal, ...(command.minRows === undefined ? {} : { minRows: command.minRows }), ...(command.slowMs === undefined ? {} : { slowMs: command.slowMs }) })
+      const exitCode = report.errors > 0 ? EXIT.configuration : report.fullScans > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "explain", exitCode, result: report }, renderExplainShapes(report), true)
       return exitCode
     }
     if (command.kind === "explain") {
