@@ -373,6 +373,9 @@ None at present.
 ### Choosing what is cached (0.13)
 
 - **A size limit still pays the lookup.** `cache.maxEntryBytes` is checked after the data was read, so a route whose answers are always larger costs less with `list: false` or `detail: false`.
+- **Deleting a key that was never filled does not stop a fill already running on another instance.** `CacheService.delete(key)`
+  retires the key's nonce, and a first fill has none yet, so that instance can still store the value it read before the delete,
+  until it expires. Invalidate a tag instead: that is always seen. Generated writes use tags and are not affected.
 - **A key nonce that stays unreadable keeps its key uncached.** Nothing is stored while it cannot be read. Deleting the key, or the nonce's own expiry, ends it.
 - **The invalidation state is still required.** With permission rules, a read fails when the tag generations cannot be read. A rate limit counted in the same backend keeps its own failure rule.
 
