@@ -53,3 +53,11 @@ the tenant is its tenant scope (any other scope is refused) and the actor is its
 required and only `true` admits. Writes are semantic atomic-batch commands with `auditGuarantee: "atomic"`, so a hold, release
 or request and its audit record commit together. A batch that inserts a hold first takes the placement lock of its database.
 `LegalHoldStore.place` and `release` are the storage port; they check no permission and write no audit record.
+
+## Snapshots older than a hold (PostgreSQL)
+
+A `REPEATABLE READ` or `SERIALIZABLE` transaction whose snapshot predates a committed hold does not see it. Placement updates
+the one row of `governance_gate`, and every guarded delete locks that row when `transaction_isolation` is not
+`read committed`, so such a transaction fails with a serialization error (retryable) and deletes nothing. It fails that way
+even for rows the hold does not cover. `READ COMMITTED` evaluates no lock. The database role that deletes needs `UPDATE` on
+`governance_gate` to lock it.

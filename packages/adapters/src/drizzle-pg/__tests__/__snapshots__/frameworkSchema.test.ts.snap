@@ -81,6 +81,10 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "unique index audit_records_chain_uq (chain_scope, chain_seq)",
     "index audit_records_pending_idx (created_at, id) where seal IS NOT NULL AND chain_seq IS NULL",
   ],
+  "governanceGate": [
+    "table governance_gate",
+    "column id integer [PgInteger] not null primary key",
+  ],
   "governanceHolds": [
     "table governance_holds",
     "column id text [PgText] not null primary key",

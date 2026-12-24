@@ -45,7 +45,7 @@ describe("PostgreSQL subject export, erasure and retention", () => {
     chain: (keyring) => createDrizzlePgAuditChain({ db, table: tables.auditRecords, markers: tables.auditChainMarkers, keyring }),
     insert: async (table, row) => { await db.insert(inserts[table]).values(row as never) },
     dump: async () => JSON.stringify(await Promise.all((await names()).map(async (name) => (await pool.query(`SELECT * FROM ${name}`)).rows))),
-    reset: async () => { await pool.query(`TRUNCATE ${(await names()).filter((name) => !name.endsWith("schema_version")).join(", ")} CASCADE`) },
+    reset: async () => { await pool.query(`TRUNCATE ${(await names()).filter((name) => !/schema_version|governance_gate/.test(name)).join(", ")} CASCADE`) },
   }
   registerGovernanceSubjectTests(() => harness)
 })

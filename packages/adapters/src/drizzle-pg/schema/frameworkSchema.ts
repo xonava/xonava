@@ -39,6 +39,7 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
   governanceHolds: "governance_holds",
+  governanceGate: "governance_gate",
   governanceRequests: "governance_requests",
   governanceSubjectKeys: "governance_subject_keys",
 })
@@ -437,6 +438,8 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
+  const governanceGate = table(names.governanceGate, { id: integer("id").primaryKey() })
+
   const governanceHolds = table(names.governanceHolds, {
     id: text("id").primaryKey(),
     tenantId: text("tenant_id").notNull(),
@@ -479,7 +482,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -508,5 +511,6 @@ export const xonavaApprovals: PgFrameworkSchema["approvals"] = defaults.approval
 export const xonavaApprovalDecisions: PgFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion
 export const xonavaGovernanceHolds: PgFrameworkSchema["governanceHolds"] = defaults.governanceHolds
+export const xonavaGovernanceGate: PgFrameworkSchema["governanceGate"] = defaults.governanceGate
 export const xonavaGovernanceRequests: PgFrameworkSchema["governanceRequests"] = defaults.governanceRequests
 export const xonavaGovernanceSubjectKeys: PgFrameworkSchema["governanceSubjectKeys"] = defaults.governanceSubjectKeys

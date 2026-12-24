@@ -14,9 +14,14 @@ export interface HoldTables {
   readonly holds: string
   /** MySQL only: the row a delete shares and a hold placement locks. */
   readonly gate?: string
+  /** PostgreSQL only: the row a placement updates, locked by a delete whose snapshot may predate that placement. */
+  readonly snapshotGate?: string
 }
 
-export const pgHoldTables = (schema: string | undefined): HoldTables => ({ holds: schema === undefined ? "governance_holds" : `${schema}.governance_holds` })
+export const pgHoldTables = (schema: string | undefined): HoldTables => {
+  const prefix = schema === undefined ? "" : `${schema}.`
+  return { holds: `${prefix}governance_holds`, snapshotGate: `${prefix}governance_gate` }
+}
 export const mysqlHoldTables = (database: string | undefined): HoldTables => {
   const prefix = database === undefined ? "" : `\`${database}\`.`
   return { holds: `${prefix}\`governance_holds\``, gate: `${prefix}\`governance_gate\`` }
@@ -35,12 +40,23 @@ function match(row: HeldBy): string {
 }
 
 /**
+ * What a deleting statement evaluates before it reads the holds, ending in `AND `. On MySQL it shares the gate row. On
+ * PostgreSQL READ COMMITTED reads holds as they are and pays nothing; an older snapshot locks the gate row and fails with a
+ * serialization error when a hold was placed after it.
+ */
+function gatePrefix(tables: HoldTables): string {
+  if (tables.gate !== undefined) return `EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1 FOR SHARE) AND `
+  if (tables.snapshotGate === undefined) return ""
+  return `CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN true ELSE EXISTS (SELECT 1 FROM ${tables.snapshotGate} g WHERE g.id = 1 FOR SHARE) END AND `
+}
+
+/**
  * True for a row no active hold keeps. `lock` is for a statement that deletes: a count never locks. A missing holds table makes
  * the statement fail, so nothing is deleted when holds cannot be read.
  */
 export function notHeld(tables: HoldTables, row: HeldBy, lock = true): string {
   const share = lock && tables.gate !== undefined ? " FOR SHARE" : ""
-  const gate = share === "" ? "" : `EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1${share}) AND `
+  const gate = lock ? gatePrefix(tables) : ""
   return `(${gate}NOT EXISTS (SELECT 1 FROM ${tables.holds} h WHERE h.released_at IS NULL AND ${match(row)}${share}))`
 }
 
@@ -84,7 +100,7 @@ export function governedDelete(args: {
   const key = args.asText(column(entity.primaryKey ?? "id"))
   const subject = entity.governance.subject
   const share = tables.gate !== undefined ? sql.raw(" FOR SHARE") : sql``
-  const gate = tables.gate !== undefined ? sql.raw(`EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1 FOR SHARE) AND `) : sql``
+  const gate = sql.raw(gatePrefix(tables))
   const tenant = entity.tenantField === undefined ? sql`` : sql` AND h.tenant_id = ${args.asText(column(entity.tenantField))}`
   const bySubject = subject === undefined ? sql`` : sql` OR (h.kind = 'subject' AND h.target_type = ${sql.raw(literal(subject.type))} AND h.target_id = ${args.asText(column(subject.field))})`
   const covered = sql`(h.kind = 'tenant' OR (h.kind = 'entity' AND h.target_type = ${sql.raw(literal(name))}) OR (h.kind = 'resource' AND h.target_type = ${sql.raw(literal(name))} AND h.target_id = ${key})${bySubject})`
@@ -96,7 +112,7 @@ export function governedDelete(args: {
 export function tenantNotHeld(tables: HoldTables, tenant: AnyColumn | undefined, lock = true): SQL<unknown> {
   if (tenant === undefined) return sql.raw(notHeld(tables, "any", lock)) as SQL<unknown>
   const share = lock && tables.gate !== undefined ? sql.raw(" FOR SHARE") : sql``
-  const gate = lock && tables.gate !== undefined ? sql.raw(`EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1 FOR SHARE) AND `) : sql``
+  const gate = lock ? sql.raw(gatePrefix(tables)) : sql``
   return sql`(${gate}NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL AND (${tenant} IS NULL OR h.tenant_id = ${tenant})${share}))`
 }
 
@@ -121,6 +137,6 @@ export interface SemanticHolds {
 export function scopeNotHeld(tables: HoldTables, scope: string): SQL<unknown> {
   const tenant = scope.startsWith("t:") ? sql` AND h.tenant_id = ${scope.slice(2)}` : sql``
   const share = tables.gate === undefined ? sql`` : sql.raw(" FOR SHARE")
-  const gate = tables.gate === undefined ? sql`` : sql.raw(`EXISTS (SELECT 1 FROM ${tables.gate} g WHERE g.id = 1 FOR SHARE) AND `)
+  const gate = sql.raw(gatePrefix(tables))
   return sql`(${gate}NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.holds)} h WHERE h.released_at IS NULL${tenant}${share}))`
 }

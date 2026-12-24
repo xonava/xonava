@@ -195,6 +195,23 @@ export function registerGovernanceSubjectTests(harness: () => SubjectHarness): v
     expect(await harness().dump()).not.toContain("asked")
   })
 
+  for (const isolationLevel of ["repeatable read", "serializable"] as const) {
+    it(`never deletes past a hold placed after a ${isolationLevel} transaction took its snapshot`, async ({ skip }) => {
+      if (harness().dialect === "d1") skip()
+      await seed()
+      const provider = persistence("t1") as unknown as { runInTransaction<T>(work: (tx: PersistenceProvider) => Promise<T>, options: object): Promise<T> }
+      let attempts = 0
+      const deleted = provider.runInTransaction(async (tx) => {
+        const carts = tx.repository<Row>(CARTS as never)
+        expect(await carts.findById("cart-1")).not.toBeNull()
+        if (++attempts === 1) await management().placeHold(caller, { target: { kind: "resource", entity: "carts", id: "cart-1" }, reason: "case" })
+        await carts.delete("cart-1", {} as never)
+      }, { isolationLevel })
+      await expect(deleted).rejects.toThrow()
+      expect(await persistence("t1").repository<Row>(CARTS as never).findById("cart-1")).not.toBeNull()
+    }, 30_000)
+  }
+
   it("makes a hold wait for a delete already running, and blocks the next one", async ({ skip }) => {
     if (harness().dialect === "d1") skip()
     await seed()
