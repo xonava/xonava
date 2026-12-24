@@ -38,10 +38,10 @@ const WRITES = {
 } as const
 
 /** A write whose answer, and the reads after it, must be right: the cache holds the old answers when it starts. */
-const write = (route: keyof typeof WRITES, commit: Commit, audited: "atomic" | "best-effort" = "atomic"): Flow => ({
-  name: `${route} (${commit}${audited === "atomic" ? "" : ", best-effort audit"})`,
+const write = (route: keyof typeof WRITES, commit: Commit, audited: "atomic" | "durable" | "best-effort" = "atomic"): Flow => ({
+  name: `${route} (${commit}${audited === "atomic" ? "" : `, ${audited} audit`})`,
   world: async (recorder) => {
-    const world = await itemWorld(recorder, { commit, audit: audited === "atomic" ? ATOMIC_AUDIT : {}, entity: rateLimit(route) })
+    const world = await itemWorld(recorder, { commit, audit: audited === "atomic" ? ATOMIC_AUDIT : audited === "durable" ? { ...ATOMIC_AUDIT, auditGuarantee: "durable" } : {}, entity: rateLimit(route) })
     const { path, method, headers, body } = WRITES[route]
     await world.warm("list", "/items")
     if (route !== "create") {
@@ -50,7 +50,7 @@ const write = (route: keyof typeof WRITES, commit: Commit, audited: "atomic" | "
     }
     return {
       act: async () => httpOutcome(await world.send(route, path, { method, headers: { ...headers, "idempotency-key": `${route}-1` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })),
-      state: () => Promise.resolve([["work", world.committed(audited === "atomic")]]),
+      state: () => Promise.resolve([["work", world.committed(audited !== "best-effort")]]),
       crash: world.crash,
     }
   },
@@ -134,5 +134,5 @@ function renameHandler(world: ItemWorld, commit: Commit): () => Promise<Response
 export const crudFlows: readonly Flow[] = [
   ...(["list", "detail"] as const).flatMap((route) => [read(route), read(route, "cached"), read(route, "audited"), read(route, "rate limit fails open")]),
   ...COMMITS.flatMap((commit) => [write("create", commit), write("update", commit), write("delete", commit), custom(commit)]),
-  refused, write("update", "transaction", "best-effort"), write("update", "batch", "best-effort"),
+  refused, write("update", "transaction", "durable"), write("update", "transaction", "best-effort"), write("update", "batch", "best-effort"),
 ]

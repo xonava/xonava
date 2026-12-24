@@ -18,6 +18,7 @@ import { TransactionRolledBackError } from "../../domain/errors"
 import type { InteractiveTransactionProvider, PersistenceProvider, TransactionOptions } from "../../persistence/provider"
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan } from "../../security"
+import { canonicalJsonString } from "../../serialization"
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
@@ -426,6 +427,21 @@ describe("audit record construction", () => {
       aggregateId: "res-9",
       idempotencyKey: expect.stringMatching(/^audit:.+:records\.outbox$/),
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
+  it("queues the audit record as JSON, which is all an outbox store accepts", async () => {
+    const append = vi.fn(async (_record: { payload: unknown }) => undefined)
+    await runOperation({
+      operation: environment({ outboxSinkFactory: { create: () => ({ append }) }, auditSanitizer: (value: Record<string, unknown>) => value }),
+      definition: mutation({
+        audit: { action: "records.outbox", resourceType: "record", resolveResourceId: () => "res-9", auditGuarantee: "durable", extractNewValue: () => ({ due: fixedNow, note: undefined, n: 1 }) },
+      }),
+      input: {},
+    })
+    const { payload } = append.mock.calls[0]![0]
+    expect(payload).toMatchObject({ action: "records.outbox", occurredAt: fixedNow.toISOString(), newValue: { due: fixedNow.toISOString(), n: 1 } })
+    // What the outbox stores fingerprint an event with; it throws for a Date or an undefined member.
+    expect(JSON.parse(canonicalJsonString(payload))).toEqual(payload)
   })
 
   it("writes best-effort audit records after commit to the audit sink", async () => {

@@ -66,6 +66,8 @@ Traceability: `packages/core/src/operation`; operation and adversarial suites.
 
 Once an operation's business transaction (or atomic batch) has committed, best-effort post-commit work — `onBusinessResult`, `afterCommit` hooks, and best-effort effects — MUST NOT turn the operation into an error, in either pipeline. A caller that saw an error would retry and duplicate a committed mutation. Each such failure MUST instead be reported through telemetry (`operation.effect.failure`), the optional `onCommittedEffectFailure` environment handler (whose own failures are ignored), and `runOperationDetailed().postCommitEffectFailures` (at most 100 retained records per operation). Work that must not be lost belongs in the transactional outbox (`addDurableEffect`).
 
+The framework's own best-effort audit write is waited for at most `BEST_EFFORT_WAIT_MS` (five seconds); then the operation answers and the effect is reported as failed with `TimeoutError`. The write is not stopped, so it may still succeed. The hooks and effects of the application are awaited until they settle: give them a limit of their own.
+
 When an atomic-batch `after` (representation) hook fails after the batch committed, there is no correct result to return: the pipeline throws `OperationCommittedEffectError` with `committed: true`, `operationId`, and the committed result. Callers and transports MUST treat it as committed and MUST NOT retry the mutation.
 
 ## Read exposure (normative)

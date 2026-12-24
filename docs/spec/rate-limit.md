@@ -28,7 +28,7 @@ A store MAY declare algorithms and weighted-cost support. An undeclared algorith
 
 ## Errors and failure behavior
 
-Empty keys, invalid limits/windows/algorithms/costs, and malformed store results are validation failures: a blank key is a request-input `ValidationError`; an invalid limit, window, algorithm, cost, consistency, or failure mode is a `ConfigurationError` (never subject to fail-open); a malformed store bucket is a store fault (`UnavailableError`) handled by the failure mode. Fail-closed propagates provider/capability failure. Fail-open MAY allow only when best-effort consistency is explicit; its synthetic remaining equals limit and reset equals current time plus window. Blocked enforcement raises canonical rate-limit failure with non-negative retry duration.
+Empty keys, invalid limits/windows/algorithms/costs, and malformed store results are validation failures: a blank key is a request-input `ValidationError`; an invalid limit, window, algorithm, cost, consistency, or failure mode is a `ConfigurationError` (never subject to fail-open); a malformed store bucket is a store fault (`UnavailableError`) handled by the failure mode. Fail-closed propagates provider/capability failure. Fail-open MAY allow only when best-effort consistency is explicit; a store that has not answered after five seconds counts as failed, and the synthetic remaining equals limit and reset equals current time plus window. Blocked enforcement raises canonical rate-limit failure with non-negative retry duration.
 
 ## Security and conformance
 

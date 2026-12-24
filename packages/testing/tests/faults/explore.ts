@@ -42,7 +42,13 @@ export type Rule =
 export interface AllowedGap { readonly flow: string; readonly call: string; readonly modes?: readonly FaultMode[]; readonly rule: Rule; readonly reason: string }
 
 export interface Violation { readonly flow: string; readonly call: string; readonly method: string; readonly mode: FaultMode; readonly rule: Rule; readonly detail: string }
-export interface Report { readonly calls: readonly RecordedCall[]; readonly runs: number; readonly violations: readonly Violation[] }
+export interface Report {
+  readonly calls: readonly RecordedCall[]
+  readonly runs: number
+  readonly violations: readonly Violation[]
+  /** The calls that left the caller without any answer when they hung. */
+  readonly unanswered: readonly string[]
+}
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z|\b1[78]\d{11}\b/g
@@ -106,7 +112,7 @@ function halfSaved(state: Groups, clean: CleanRun): string | undefined {
   return undefined
 }
 
-async function brokenRun(flow: Flow, clean: CleanRun, index: number, mode: FaultMode): Promise<Violation[]> {
+async function brokenRun(flow: Flow, clean: CleanRun, index: number, mode: FaultMode): Promise<{ violations: Violation[]; answered: boolean }> {
   const call = clean.calls[index]!
   const violations: Violation[] = []
   const report = (rule: Rule, detail: string): void => { violations.push({ flow: flow.name, call: call.id, method: call.method, mode, rule, detail: short(detail) }) }
@@ -119,7 +125,7 @@ async function brokenRun(flow: Flow, clean: CleanRun, index: number, mode: Fault
   const recorder = new Recorder({ index, mode, async: call.async })
   const world = await flow.world(recorder)
   recorder.start()
-  const { rejections } = await collectingRejections(async () => {
+  const { rejections, value: answered } = await collectingRejections(async () => {
     const attempt = async (): Promise<{ answered: boolean; outcome?: Outcome }> => {
       try {
         const settled = await settle(world.act())
@@ -168,10 +174,11 @@ async function brokenRun(flow: Flow, clean: CleanRun, index: number, mode: Fault
     dropTimers()
     // Late rejections of what was left behind.
     await pass(0)
+    return first.answered
   })
   world.close?.()
   for (const rejection of rejections) report("unhandled rejection", String(rejection))
-  return violations
+  return { violations, answered }
 }
 
 /** Runs `flow` once clean, then once for every recorded call and every way it can break, and checks the rules after each run. */
@@ -185,14 +192,17 @@ export async function explore(flow: Flow): Promise<Report> {
     const listed = (run: CleanRun) => run.calls.map((call) => call.id).join("\n")
     if (listed(clean) !== listed(again)) throw new Error(`${flow.name}: the call list is not deterministic:\n${listed(clean)}\n--- then ---\n${listed(again)}`)
     const violations: Violation[] = []
+    const unanswered: string[] = []
     let runs = 2
     for (const [index, call] of clean.calls.entries()) {
       for (const mode of call.async ? FAULT_MODES : (["fail"] as const)) {
-        violations.push(...await brokenRun(flow, clean, index, mode))
+        const broken = await brokenRun(flow, clean, index, mode)
+        violations.push(...broken.violations)
+        if (!broken.answered) unanswered.push(call.id)
         runs += 1
       }
     }
-    return { calls: clean.calls, runs, violations }
+    return { calls: clean.calls, runs, violations, unanswered }
   } finally {
     stopFakeTime()
   }
