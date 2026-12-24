@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it, vi } from "vitest"
 import { defineOperationsConfig, type AdminSchemaPorts, type SchemaApplyResult, type SchemaStatusView } from "@xonava/core/admin"
 import { harness, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"

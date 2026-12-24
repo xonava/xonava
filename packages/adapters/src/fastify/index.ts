@@ -1,4 +1,3 @@
-// @ts-nocheck
 import type { FastifyPluginAsync, RouteHandlerMethod } from "fastify"
 import { Readable } from "node:stream"
 import type { ReadableStream } from "node:stream/web"

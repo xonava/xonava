@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it, vi } from "vitest"
 import type { AdminResult, OperationsConfig, SchemaStatusView } from "@xonava/core/admin"
 import { EXIT, renderDoctor, runCli, runDoctor, type DoctorProject } from ".."

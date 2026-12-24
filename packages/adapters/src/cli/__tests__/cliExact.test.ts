@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, ForbiddenError, NotFoundError, TimeoutError } from "@xonava/core/domain"
 import { delivery, harness, job, patched, workflow, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"

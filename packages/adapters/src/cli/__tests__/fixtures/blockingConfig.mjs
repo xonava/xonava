@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A config module for the real-process CLI tests. Its operator resolver is the "action": it announces itself on stdout and then blocks
 // until the CLI aborts it (the signal it was handed), so a test can send SIGINT at a known point. XONAVA_FIXTURE_MODE=stubborn makes
 // the action ignore the abort after announcing it, which is what a second SIGINT has to cut short.

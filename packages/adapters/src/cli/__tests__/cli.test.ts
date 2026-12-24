@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { delivery, harness, job, workflow, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"

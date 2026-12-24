@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { createQueryMonitor, failureOf, QUERY_DURATION_BUCKETS_MS, recorderOf, type QueryMonitor, type QueryMonitorOptions } from "../monitor"

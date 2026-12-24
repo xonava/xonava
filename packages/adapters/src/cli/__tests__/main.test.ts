@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { EventEmitter } from "node:events"
 import { describe, expect, it } from "vitest"
 import { delivery, harness, job } from "../../../../core/src/admin/__tests__/adminFixtures"

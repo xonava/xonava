@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { pgSchema, pgTable, text } from "drizzle-orm/pg-core"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { describe, expect, it, vi } from "vitest"

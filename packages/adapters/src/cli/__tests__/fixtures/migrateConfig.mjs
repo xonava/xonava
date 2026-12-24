@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A config module for the real-process `migrate` and `doctor` tests. Its schema migrator runs on a real SQLite database file
 // (XONAVA_FIXTURE_DB, through node:sqlite behind a D1-shaped binding); its audit sink appends one JSON line per audit record to
 // XONAVA_FIXTURE_AUDIT, so a test can read what the process audited.

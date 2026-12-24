@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, it } from "vitest"
 import type { SqlDialect } from "../lexer"
 import { createQueryMonitor } from "../monitor"
