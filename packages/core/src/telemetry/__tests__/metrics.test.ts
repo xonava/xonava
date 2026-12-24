@@ -25,20 +25,28 @@ describe("metric definitions", () => {
 })
 
 describe("the metric list", () => {
-  it("is exactly this: names, kinds, units and labels are a public contract", () => {
-    expect(Object.values(METRIC_NAMES).map((metric) => `${metric.name} ${metric.kind} ${metric.unit} ${metric.labels.join(",")}`)).toEqual([
-      "xonava.http.request.duration histogram s xonava.http.route,xonava.http.method,xonava.http.status_class",
-      "xonava.operation.duration histogram s xonava.operation.key,xonava.outcome",
-      "xonava.job.run.duration histogram s xonava.job.type,xonava.outcome",
-      "xonava.job.attempts histogram {attempt} xonava.job.type,xonava.outcome",
-      "xonava.job.wait.duration histogram s xonava.job.type,xonava.outcome",
-      "xonava.outbox.delivery.attempts histogram {attempt} xonava.event.type,xonava.outcome",
-      "xonava.outbox.delivery.lag histogram s xonava.event.type,xonava.outcome",
-      "xonava.workflow.step.duration histogram s xonava.workflow.type,xonava.outcome",
-      "xonava.cache.lookups counter {lookup} xonava.cache.result",
-      "xonava.queue.depth gauge {item} xonava.queue",
-      "xonava.queue.oldest_age gauge s xonava.queue",
-      "xonava.db.duration histogram s ",
+  it("is exactly this: keys, names, kinds, units and labels are a public contract", async () => {
+    // Evaluated inside the test, so that mutation testing sees the strings the module is built from.
+    vi.resetModules()
+    const fresh = await import("../metrics")
+    expect(fresh.METRIC_LABELS).toEqual({
+      routeKey: "xonava.http.route", httpMethod: "xonava.http.method", statusClass: "xonava.http.status_class",
+      operationKey: "xonava.operation.key", outcome: "xonava.outcome", jobType: "xonava.job.type", eventType: "xonava.event.type",
+      workflowType: "xonava.workflow.type", cacheResult: "xonava.cache.result", queue: "xonava.queue",
+    })
+    expect(Object.entries(fresh.METRIC_NAMES).map(([key, metric]) => `${key} ${metric.name} ${metric.kind} ${metric.unit} ${metric.labels.join(",")}`)).toEqual([
+      "httpRequestDuration xonava.http.request.duration histogram s xonava.http.route,xonava.http.method,xonava.http.status_class",
+      "operationDuration xonava.operation.duration histogram s xonava.operation.key,xonava.outcome",
+      "jobRunDuration xonava.job.run.duration histogram s xonava.job.type,xonava.outcome",
+      "jobAttempts xonava.job.attempts histogram {attempt} xonava.job.type,xonava.outcome",
+      "jobWaitDuration xonava.job.wait.duration histogram s xonava.job.type,xonava.outcome",
+      "outboxDeliveryAttempts xonava.outbox.delivery.attempts histogram {attempt} xonava.event.type,xonava.outcome",
+      "outboxDeliveryLag xonava.outbox.delivery.lag histogram s xonava.event.type,xonava.outcome",
+      "workflowStepDuration xonava.workflow.step.duration histogram s xonava.workflow.type,xonava.outcome",
+      "cacheLookups xonava.cache.lookups counter {lookup} xonava.cache.result",
+      "queueDepth xonava.queue.depth gauge {item} xonava.queue",
+      "queueOldestAge xonava.queue.oldest_age gauge s xonava.queue",
+      "databaseDuration xonava.db.duration histogram s ",
     ])
   })
 

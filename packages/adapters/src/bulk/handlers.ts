@@ -175,7 +175,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   }
 
   /** Stored before the files or the job that makes them, so that no file is ever left without its removal. */
-  const manageFiles = async (context: RequestContext, of: "upload" | "export", prefix: string, keptMs: number): Promise<void> => {
+  const manageFiles = async ({ context, span }: Pick<RequestSession, "context" | "span">, of: "upload" | "export", prefix: string, keptMs: number): Promise<void> => {
     await enqueueBulkCleanup({
       jobs,
       scope: context.scope as Exclude<RequestContext["scope"], { kind: "application" }>,
@@ -188,6 +188,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       }),
       payload: { moduleKey, of, prefix, round: 0 },
       runAt: new Date(Date.now() + keptMs),
+      ...jobTracing(runtime.adapterDeps, span),
     })
   }
 
@@ -211,7 +212,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
       return found
     }
     const prefix = prefixOfFiles(content)
-    if (operation === "export") await manageFiles(context, "export", prefix, definition.export!.lifetimeMs + jobTimeoutMs)
+    if (operation === "export") await manageFiles(session, "export", prefix, definition.export!.lifetimeMs + jobTimeoutMs)
     const job = await jobs.enqueue({
       requester,
       job: { executionScope: scope, jobType, jobVersion: 1, payload: content, idempotencyKey, correlationId: bulkFilesCorrelation(prefix), ...jobTracing(runtime.adapterDeps, session.span) },
@@ -247,7 +248,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
   /** Only the stable code of a job's last error; its message may name internal detail. */
   const errorCode = (job: StoredJob): string | undefined => job.lastError === null ? undefined : /^([A-Z][A-Z_]+):/.exec(job.lastError)?.[1] ?? "BULK_FAILED"
 
-  const upload = handle("import", true, async (request, { context }) => {
+  const upload = handle("import", true, async (request, { context, span }) => {
     const rules = definition.import!
     const parameters = new URL(request.url).searchParams
     const format = parameters.get("format")
@@ -262,7 +263,7 @@ export function createBulkHttpHandlers(deps: BulkHandlerDeps) {
     if (size > rules.maxBytes) throw new ValidationError(`The file is larger than ${rules.maxBytes} bytes`)
     const uploadId = uuidv7()
     const key = `${prefixOf(context, "uploads")}/${uploadId}`
-    await manageFiles(context, "upload", key, rules.uploadLifetimeMs)
+    await manageFiles({ context, ...(span === undefined ? {} : { span }) }, "upload", key, rules.uploadLifetimeMs)
     const sha = createSha256()
     let received = 0
     const measure = new TransformStream<Uint8Array, Uint8Array>({
