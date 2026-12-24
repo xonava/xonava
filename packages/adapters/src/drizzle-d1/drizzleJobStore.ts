@@ -545,7 +545,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const id = this.jobs.id!
     const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < ${d1ColumnCutoff(this.jobs.completedAt!, completedTtlMs, "D1 job retention requires an integer or timestamp completedAt column")}`)
     const unheld = tenantNotHeld(D1_HOLD_TABLES, (this.jobs as Record<string, AnyColumn | undefined>).tenantId)
-    const selected = (await this.db.select({ id }).from(this.jobsTable).where(and(expired, unheld)).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
+    // In the order of the `(status, completed_at)` index, so the read stops after `limit` rows however large the backlog is
+    // (an order by id reads and sorts all of it, and D1 bills by rows read).
+    const selected = (await this.db.select({ id }).from(this.jobsTable).where(and(expired, unheld)).orderBy(sql`${this.jobs.status!}, ${this.jobs.completedAt!}, ${id}`).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
     // The orphan sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash leaves orphans).
     if (selected.length === 0) return { deleted: 0 }
     // D1 binds at most 100 values in one statement, so the ids are deleted in groups that leave room for the window's own values.
