@@ -95,6 +95,11 @@ Register `webhooks.publisher` as an outbox consumer and `webhooks.jobDefinition`
 ordinary tenant jobs, so [fairness](../spec/execution.md#tenant-fairness-normative-opt-in), leases and shutdown apply.
 Delete old finished deliveries with `webhooks.retentionPrune({ olderThanMs })` in your retention runner.
 
+## Which writes send a webhook
+
+Webhooks carry the external events your operations publish to the outbox. Generated create, update and delete routes, and
+bulk imports, publish none, so they send no webhook. To send one, write through an operation that publishes the event.
+
 ## Recover a delivery that stays pending
 
 A replay or a test send enqueues after it commits. If the process or the queue fails in between, the delivery stays
