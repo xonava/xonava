@@ -525,7 +525,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, webhookEndpoints, apiKeys, machineIdentityClaims, webhookDeliveries, approvals, approvalDecisions, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
