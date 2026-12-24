@@ -3,7 +3,8 @@
  * That the condition is on every delete is proven by `deletionPaths.test.ts` and, on the databases, by the governance suites.
  */
 export function withoutHoldGuard(text: string): string {
-  let out = text
+  // PostgreSQL's snapshot gate is part of the condition.
+  let out = text.replace(/CASE WHEN current_setting\('transaction_isolation'\) = 'read committed' THEN true ELSE EXISTS \(SELECT 1 FROM \S*governance_gate g WHERE g\.id = 1 FOR SHARE\) END AND /g, "")
   for (;;) {
     const found = /\((?:EXISTS \(SELECT 1 FROM \S*governance_gate\S* g |NOT EXISTS \(SELECT 1 FROM \S*governance_holds\S* h )/.exec(out)
     if (!found) return out
