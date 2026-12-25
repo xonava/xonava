@@ -89,8 +89,13 @@ export interface LiveHub {
    * the bus fails: this process is done, and the others end them at their next check.
    */
   revoke(target: LiveRevocation): Promise<void>
-  /** Closes idle connections and runs the checks that are due. Only `maintenance: "external"` needs to call it. */
-  maintain(): Promise<void>
+  /**
+   * Closes idle connections and runs the checks that are due, or due within `aheadMs`, so that a host pays for one wake-up instead
+   * of many. Only `maintenance: "external"` needs to call it.
+   */
+  maintain(aheadMs?: number): Promise<void>
+  /** When `maintain` next has something to do, in epoch ms, or undefined without connections. */
+  nextMaintenanceAt(): number | undefined
   readonly connectionCount: number
   /** Closes every connection and leaves no timer. Admits nobody afterwards. */
   close(): Promise<void>
@@ -282,7 +287,14 @@ class Hub implements LiveHub {
     }
   }
 
-  async maintain(): Promise<void> {
+  nextMaintenanceAt(): number | undefined {
+    if (this.entries.size === 0) return undefined
+    let next = Infinity
+    for (const entry of this.entries) next = Math.min(next, entry.checkBy, ...(entry.connection ? [entry.dueAt, entry.expiresAt, this.heardAt(entry) + this.limits.idleMs] : []))
+    return next
+  }
+
+  async maintain(aheadMs = 0): Promise<void> {
     const now = this.now()
     const checks: Promise<void>[] = []
     for (const entry of [...this.entries]) {
@@ -293,7 +305,7 @@ class Hub implements LiveHub {
       }
       if (now - this.heardAt(entry) >= this.limits.idleMs) { this.end(entry, "idle"); continue }
       if (entry.checking) { if (now >= entry.checkBy) this.end(entry, "checkFailed"); continue }
-      if (now >= entry.dueAt || now >= entry.expiresAt) checks.push(this.check(entry))
+      if (now + aheadMs >= entry.dueAt || now >= entry.expiresAt) checks.push(this.check(entry))
     }
     await Promise.all(checks)
   }
@@ -627,7 +639,12 @@ class Hub implements LiveHub {
       const control = readLiveControl(scopeId, message)
       if (control?.kind === "gap") {
         this.event("live.bus.gap", "warn", {})
-        for (const entry of this.entries) if (entry.connection) this.holdGap(entry)
+        for (const entry of this.entries) {
+          if (!entry.connection) continue
+          this.holdGap(entry)
+          // A revocation may be among what was lost.
+          entry.dueAt = this.now()
+        }
       } else if (control) this.apply(control.target)
       else for (const [subscription, entry] of this.index.get(`${scopeId}\n${message.topic}`) ?? []) this.hold(entry, subscription, message)
     }

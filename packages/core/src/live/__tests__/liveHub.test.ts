@@ -521,6 +521,52 @@ describe("gaps, restoring and closing", () => {
     pending.release()
   })
 
+  it("checks every connection after a gap, because a revocation may have been lost", async () => {
+    let listener!: Parameters<LiveBus["subscribe"]>[0]
+    const { connect, clock } = world({ bus: { publish: async () => undefined, subscribe: async (given) => { listener = given; return async () => undefined } } })
+    let signedIn = true
+    const { socket } = await connect(async () => { if (!signedIn) throw new UnauthorizedError(); return contextOf() })
+    signedIn = false
+    const gap = liveGapBatch(); listener(gap.scopeId, gap.messages)
+    await clock.advance(1_000)
+    expect(socket.closedWith).toBe(4401)
+  })
+
+  it("closes a connection whose check waits for its turn too long", async () => {
+    const { connect, clock } = world({ timings: { checkConcurrency: 1, recheckMs: 5_000, checkTimeoutMs: 5_000 } })
+    const connections = []
+    for (let index = 0; index < 3; index++) {
+      let first = true
+      connections.push(await connect(() => { if (first) { first = false; return Promise.resolve(contextOf({ id: `u${index}` })) } return new Promise(() => undefined) }))
+    }
+    await clock.advance(9_000); expect(connections.map(({ socket }) => socket.closedWith)).toEqual([undefined, undefined, undefined])
+    await clock.advance(1_000); expect(connections.map(({ socket }) => socket.closedWith)).toEqual([4503, 4503, 4503])
+    expect(connections[2]!.resolve).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not count the signals of an ended subscription as held", async () => {
+    const { connect, clock, bus } = world()
+    const { socket, subscribe, send } = await connect(); await subscribe(); await subscribe("b", "o2")
+    const many = (id: string) => Array.from({ length: 200 }, (_, index) => ({ topic: `orders?id=${id}`, kind: "changed", id: String(index) }))
+    await bus.publish(scopeOf(), many("o1")); await send({ type: "unsubscribe", sub: "a" }); await bus.publish(scopeOf(), many("o2"))
+    await clock.advance(50)
+    expect(socket.types).not.toContain("gap"); expect(socket.types.filter((type) => type === "signal")).toHaveLength(200)
+  })
+
+  it("tells a host when to wake it, and checks ahead when asked", async () => {
+    const { hub, clock, connect } = world({ maintenance: "external" })
+    expect(hub.nextMaintenanceAt()).toBeUndefined()
+    const admission = await hub.admit(async () => contextOf()); expect(hub.nextMaintenanceAt()).toBe(START + 10_000)
+    admission.release()
+    const { resolve, socket } = await connect(); expect(hub.nextMaintenanceAt()).toBe(START + 60_000)
+    await clock.advance(50_000)
+    await hub.maintain(9_999); expect(resolve).toHaveBeenCalledTimes(1)
+    await hub.maintain(10_000); expect(resolve).toHaveBeenCalledTimes(2)
+    expect(hub.nextMaintenanceAt()).toBe(START + 90_000)
+    socket.activity = START + 40_000; expect(hub.nextMaintenanceAt()).toBe(START + 110_000)
+    await connect({ id: "u2", expiresAt: START + 55_000 }); expect(hub.nextMaintenanceAt()).toBe(START + 55_000)
+  })
+
   const stateOf = async (caller: Caller = { session: "login-1" }) => {
     const { connect } = world(); const { socket, subscribe, send } = await connect(caller)
     await subscribe(); await subscribe("b", "o2"); await send({ type: "unsubscribe", sub: "b" })
