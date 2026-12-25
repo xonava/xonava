@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.15.0: from 0.14.x](#upgrading-to-0150-from-014x)
   - [Upgrading to 0.14.0: from 0.13.x](#upgrading-to-0140-from-013x)
   - [Upgrading to 0.13.0: from 0.12.x](#upgrading-to-0130-from-012x)
   - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
@@ -284,6 +285,17 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.15.0: from 0.14.x
+
+Apply one migration before deploying; the schema version check lists it. It creates the two quota tables and changes no existing
+table. Apply it also when you do not use [quotas](quotas.md).
+
+| Database   | Quotas             | Notes                                 |
+|------------|--------------------|---------------------------------------|
+| PostgreSQL | `0025_quotas.sql`  | After `0024`                          |
+| MySQL      | `0027_quotas.sql`  | After `0026`                          |
+| D1, libSQL | `0026_quotas.sql`  | After `0025`                          |
 
 ### Upgrading to 0.14.0: from 0.13.x
 

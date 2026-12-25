@@ -59,7 +59,7 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, and enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port, tracing port, events, and safe attributes |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
-| `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/quota` | Quotas per tenant or subject: `createQuota`, the store contract, retention, an in-memory store |
 | `@xonava/core/resilience` | Retry, circuit-breaker and bulkhead policy |
 | `@xonava/core/rules` | Deterministic, versioned, and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
