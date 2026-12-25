@@ -108,11 +108,12 @@ const TABLES: Readonly<Record<FrameworkDatabase, Readonly<Record<FrameworkDomain
     reference: ["records"],
   },
   d1: {
-    base: ["xonava_schema_version"],
+    // Every atomic batch on D1 writes its guard rows here, whatever domain it is about.
+    base: ["xonava_schema_version", "idempotency_assertions"],
     "legal-holds": ["framework_governance_holds"],
     governance: ["framework_governance_requests", "framework_governance_subject_keys"],
     audit: ["audit_chain_markers", "audit_records"],
-    idempotency: ["idempotency_assertions", "idempotency_receipts"],
+    idempotency: ["idempotency_receipts"],
     events: ["framework_inbox_records", "framework_outbox_delivery_records", "outbox_events"],
     cache: ["tag_generations"],
     leases: ["framework_lease_records"],

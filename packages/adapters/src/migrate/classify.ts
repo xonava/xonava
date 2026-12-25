@@ -1,5 +1,6 @@
 import type { SchemaState } from "@xonava/core/admin"
 import { addDomainsCommand, domainOfMigration, FRAMEWORK_DOMAIN_DEPENDENCIES, FRAMEWORK_DOMAINS, migrationsOf, type FrameworkDomain } from "../drizzle-shared/frameworkDomains"
+import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../drizzle-shared/frameworkSchema"
 
 export type SchemaRefusal = "SCHEMA_AHEAD" | "SCHEMA_UNVERSIONED" | "SCHEMA_INCONSISTENT" | "SCHEMA_OUTDATED" | "SCHEMA_TABLES_EXIST"
 
@@ -84,10 +85,10 @@ export function classifySchema(input: ClassifyInput): SchemaClassification {
   const selected = new Set(domains)
   const strangers = input.tables.filter((table) => {
     const domain = input.tableDomains.get(table)!
-    return domain !== "base" && selected.has(domain) && !have.has(domain)
+    return table !== FRAMEWORK_SCHEMA_VERSION_TABLE && selected.has(domain) && !have.has(domain)
   })
   if (strangers.length > 0) {
-    const names = [...new Set(strangers.map((table) => input.tableDomains.get(table)!))].filter((domain) => domain !== "base")
+    const names = [...new Set(strangers.map((table) => input.tableDomains.get(table)!))]
     return managed
       ? refuse("conflict", "SCHEMA_TABLES_EXIST", `the tables ${strangers.join(", ")} exist, but the domains they belong to (${names.join(", ")}) are not recorded; rename or remove those tables, then add the domains with \`${addDomainsCommand(names)}\``)
       : refuse("unversioned", "SCHEMA_UNVERSIONED", `the tables ${strangers.join(", ")} exist but no record says which migrations created them; use an empty database or schema, or rename those tables if they are your own`)

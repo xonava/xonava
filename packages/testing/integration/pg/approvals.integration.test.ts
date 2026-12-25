@@ -17,7 +17,7 @@ runApprovalContractTests({
   async setup() {
     const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-    await applyShippedPgMigrations(pool, SCHEMA)
+    await applyShippedPgMigrations(pool, SCHEMA, ["approvals", "audit"])
     await pool.query(`CREATE TABLE ${SCHEMA}.approval_contract_orders (id text PRIMARY KEY, tenant_id text NOT NULL, amount integer NOT NULL, version bigint NOT NULL)`)
     const registry = registerPgApprovalEntities(new DrizzleEntityRegistry(), tables).register(APPROVAL_CONTRACT_ORDER, orders, { id: orders.id, tenantId: orders.tenantId, amount: orders.amount, version: orders.version })
     return {

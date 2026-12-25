@@ -49,7 +49,7 @@ describe("D1 idempotency store differential", () => {
   }
 
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["idempotency"])
     const db = drizzle(fixture.db as never)
     realStore = createDrizzleD1IdempotencyStore<unknown>(db as never, idempotency) as never
     provider = createDrizzlePersistenceProvider({ db, registry: new DrizzleEntityRegistry(), idempotencyTable: idempotency, idempotencyAssertionTable: assertions } as never) as unknown as AtomicProvider

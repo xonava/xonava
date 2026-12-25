@@ -44,7 +44,7 @@ describe("PostgreSQL idempotency store differential", () => {
     })),
   }
 
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["idempotency"]) })
   afterAll(async () => { printCoverage("pg"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   defineIdempotencyRegressions(driver)

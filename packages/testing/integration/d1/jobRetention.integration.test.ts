@@ -17,7 +17,7 @@ describe("D1 job retention", () => {
   let fixture: D1Fixture
   let store: JobStore & JobRetentionPort
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["jobs"])
     store = createDrizzleJobStore(createDrizzleD1Adapter(drizzle(fixture.db as never) as never).repository, { jobsTable: jobs, executionsTable: execs, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(execs) as never } })
   })
   afterAll(async () => { await fixture?.close() })

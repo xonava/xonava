@@ -21,7 +21,7 @@ describe("MySQL notifications", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
     pool = mysqlPoolFor(DATABASE)
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["notifications", "events", "webhooks"])
     await pool.query("CREATE TABLE notification_delivery_records (record_key VARCHAR(512) PRIMARY KEY, record JSON NULL, revision BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB")
     const registry = new DrizzleMySqlEntityRegistry().register(WEBHOOK_ENDPOINT_ENTITY as never, schema.webhookEndpoints, getTableColumns(schema.webhookEndpoints) as never)
     registerNotificationEntities(registry as never, schema as never)

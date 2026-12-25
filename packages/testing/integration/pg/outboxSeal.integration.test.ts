@@ -29,7 +29,7 @@ describe("PostgreSQL sealed outbox", () => {
   const store = createDrizzlePgOutboxStore(new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: "seal_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   const text = (statement: string) => { let n = 0; return statement.replaceAll("{outbox}", `${SCHEMA}.outbox_events`).replace(/\?/g, () => `$${++n}`) }
   beforeAll(async () => {
-    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA)
+    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["audit", "events"])
     await pool.query("DROP TABLE IF EXISTS seal_delivery_records")
     await pool.query("CREATE TABLE seal_delivery_records (record_key text PRIMARY KEY, record jsonb NOT NULL, revision bigint NOT NULL DEFAULT 0)")
   })

@@ -23,7 +23,7 @@ describe("PostgreSQL quota store", () => {
   }
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; DROP SCHEMA IF EXISTS ${DDL_SCHEMA} CASCADE; CREATE SCHEMA ${DDL_SCHEMA}; ${postgresQuotaSchemaSql(DDL_SCHEMA)}`)
-    await applyShippedPgMigrations(pool, SCHEMA)
+    await applyShippedPgMigrations(pool, SCHEMA, ["quotas"])
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; DROP SCHEMA IF EXISTS ${DDL_SCHEMA} CASCADE`); await pool.end() })
 

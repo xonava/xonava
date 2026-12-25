@@ -15,7 +15,7 @@ const { outboxEvents: outbox } = createPgFrameworkSchema({ schema: SCHEMA })
 describe("PostgreSQL outbox table retention", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
   const delivery = createDrizzlePgOutboxStore(new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["events"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineOutboxTableRetentionScenarios({
     label: "postgres",

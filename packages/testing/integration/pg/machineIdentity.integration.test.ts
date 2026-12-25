@@ -16,7 +16,7 @@ let store: MachineIdentityStore
 
 beforeAll(async () => {
   await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-  await applyShippedPgMigrations(pool, SCHEMA)
+  await applyShippedPgMigrations(pool, SCHEMA, ["machine-identity", "audit"])
   const schema = createPgFrameworkSchema({ schema: SCHEMA })
   const registry = new DrizzleEntityRegistry()
   registerMachineIdentityEntities(registry, schema)

@@ -41,7 +41,7 @@ describe("PostgreSQL job store differential", () => {
     executions: async (ids) => (await q(`SELECT id, job_id, attempt, worker_id, status FROM ${SCHEMA}.job_executions WHERE id = ANY($1)`, [ids])).map((r) => ({ id: r.id as string, jobId: r.job_id as string, attempt: r.attempt as number, workerId: r.worker_id as string, status: r.status as string })),
   })
 
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["jobs"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   defineJobFencing("postgres", driverFor("best_effort"))

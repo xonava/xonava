@@ -26,7 +26,7 @@ describe("PostgreSQL workflow store differential", () => {
 
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-    await applyShippedPgMigrations(pool, SCHEMA)
+    await applyShippedPgMigrations(pool, SCHEMA, ["workflows"])
   })
   afterAll(async () => { printCoverage("postgres"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 

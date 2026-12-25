@@ -7,6 +7,8 @@ import { bootstrapD1Fixture } from "../../fixtures/d1/bootstrap.js"
 import { tolerateStaleConnections } from "./staleConnection.js"
 import { applyShippedD1Migrations } from "./frameworkMigrations.js"
 
+import type { FrameworkDomain } from "@xonava/adapters/migrate"
+
 export type D1Database = Awaited<ReturnType<Miniflare["getD1Database"]>>
 
 export interface D1Fixture {
@@ -36,11 +38,11 @@ export async function openD1Fixture(persistPath?: string): Promise<D1Fixture> {
   return fixture
 }
 
-/** A fresh local D1 database with every shipped domain. */
-export async function openShippedD1Database(): Promise<D1Fixture> {
+/** A fresh local D1 database with these domains and the ones they need (default: every shipped domain). */
+export async function openShippedD1Database(domains?: readonly FrameworkDomain[]): Promise<D1Fixture> {
   const fixture = await openBareD1()
   try {
-    await applyShippedD1Migrations(fixture.db)
+    await applyShippedD1Migrations(fixture.db, domains)
     return fixture
   } catch (error) {
     await fixture.close()

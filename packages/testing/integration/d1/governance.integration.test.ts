@@ -14,7 +14,7 @@ import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/w
 import { approvalRetentionPrune } from "@xonava/core/approval"
 import { newLegalHold, releaseFields } from "@xonava/core/governance"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
-import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
+import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const tables = createD1FrameworkSchema()
 
@@ -42,6 +42,7 @@ describe("D1 legal holds", () => {
       scrubber: createDrizzleD1GovernanceScrubber(db, d1GovernanceScrubTables(tables)),
       sealedScrubber: (fieldEncryption) => createDrizzleD1GovernanceScrubber(db, d1GovernanceScrubTables(tables), { fieldEncryption }),
       dialect: "d1", db, tables: tables as unknown as Tables, holds: createDrizzleD1LegalHoldStore(db as never, tables.governanceHolds),
+      exec: (statement) => fixture.db.prepare(statement.replaceAll("{schema}", "")).run(),
       reset: async () => { for (const table of [tables.approvalDecisions, tables.approvals, tables.jobs, tables.jobExecutions, tables.jobProgress, tables.idempotencyReceipts, tables.auditRecords, tables.outboxEvents, tables.workflowSignals, tables.workflows, tables.temporalRevisions, tables.temporalSnapshots, tables.sequences, tables.quotaWindows, tables.quotaReceipts, tables.inboxRecords, tables.governanceHolds, tables.notifications, tables.webhookDeliveries, tables.webhookEndpoints, tables.serviceAccounts, tables.apiKeys, tables.machineIdentityClaims]) await db.delete(table) },
       webhooks: createDrizzleD1WebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
@@ -99,4 +100,5 @@ describe("D1 legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleD1GovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleD1SubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerMissingDomainTests(() => harness)
 })

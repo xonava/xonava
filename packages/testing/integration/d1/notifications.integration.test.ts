@@ -13,7 +13,7 @@ describe("D1 notifications", () => {
   let fixture: D1Fixture
   let persistence: PersistenceProvider
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["notifications", "events", "webhooks"])
     const registry = new DrizzleEntityRegistry()
     registerWebhookEntities(registry, schema)
     registerNotificationEntities(registry, schema)

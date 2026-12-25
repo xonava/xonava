@@ -3,7 +3,9 @@ import { DrizzleMySqlEntityRegistry, createDrizzleMySqlPersistenceProvider, regi
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { createMachineIdentityStore, type MachineIdentityStore } from "@xonava/core/machine-identity"
 import { runMachineIdentityContractTests } from "../../src/index.js"
-import { openMySqlFixture } from "./database.js"
+import { openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
+
+useOnlyMySqlDomains(["machine-identity", "audit"])
 
 const TABLES = ["service_accounts", "api_keys", "machine_identity_claims", "audit"]
 let fixture: Awaited<ReturnType<typeof openMySqlFixture>>

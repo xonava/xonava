@@ -2,7 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import mysql, { type Pool } from "mysql2/promise"
 import { outboxClaimFence, type OutboxDeliveryRecord } from "@xonava/core/events"
 import { createMySqlLeaseStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
+import { mysqlCertificationUrl, openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
+
+useOnlyMySqlDomains(["events", "leases"])
 
 const WORKERS = 32
 const scopeId = "tenant:t1" as never

@@ -14,7 +14,7 @@ describe("D1 sealed outbox", () => {
   let fixture: D1Fixture
   let db: ReturnType<typeof drizzle>
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["audit", "events"])
     db = drizzle(fixture.db as never)
     await fixture.db.prepare("CREATE TABLE seal_delivery_records (record_key TEXT PRIMARY KEY, record TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0)").run()
   })

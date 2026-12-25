@@ -14,7 +14,7 @@ import { createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore, re
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
-import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
+import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const DATABASE = uniqueMySqlDatabase("governance")
 const tables = createMySqlFrameworkSchema()
@@ -46,6 +46,7 @@ describe("MySQL legal holds", () => {
       scrubber: createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables)),
       sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables), { fieldEncryption }),
       dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
+      exec: (statement) => pool.query(statement.replaceAll("{schema}", "")),
       reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "quota_windows", "quota_receipts", "atomic_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
       webhooks: createDrizzleMySqlWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
@@ -74,4 +75,5 @@ describe("MySQL legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleMySqlGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerMissingDomainTests(() => harness)
 })

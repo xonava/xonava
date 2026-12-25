@@ -22,7 +22,7 @@ describe("MySQL outbox table retention", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
     pool = mysqlPoolFor(DATABASE)
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["events"])
     delivery = createMySqlOutboxStore(pool, "df_outbox_retention_records")
     await pool.query("CREATE TABLE df_outbox_retention_records (record_key VARCHAR(512) PRIMARY KEY, record JSON NULL, revision BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB")
     retention = createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, outbox, { delivery })

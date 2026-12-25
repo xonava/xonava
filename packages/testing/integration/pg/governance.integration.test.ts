@@ -14,7 +14,7 @@ import { createDrizzlePgNotificationStore, createDrizzlePgWebhookStore, register
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
-import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
+import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const SCHEMA = "df_governance"
 const tables = createPgFrameworkSchema({ schema: SCHEMA })
@@ -45,6 +45,7 @@ describe("PostgreSQL legal holds", () => {
       scrubber: createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(tables)),
       sealedScrubber: (fieldEncryption) => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(tables), { fieldEncryption }),
       dialect: "pg", db, tables: tables as unknown as Tables, holds: createDrizzlePgLegalHoldStore(db, tables.governanceHolds),
+      exec: (statement) => pool.query(statement.replaceAll("{schema}", `${SCHEMA}.`)),
       reset: async () => { await pool.query(`TRUNCATE ${["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "quota_windows", "quota_receipts", "inbox_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
       webhooks: createDrizzlePgWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
@@ -73,4 +74,5 @@ describe("PostgreSQL legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzlePgGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzlePgSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerMissingDomainTests(() => harness)
 })
