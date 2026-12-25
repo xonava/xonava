@@ -129,7 +129,8 @@ describe.each([["a transaction", false], ["a semantic batch", true]])("notify in
     const mine = outbox.find((record) => (record.payload as { id: string }).id === row!.id && (record.payload as { channel: string }).channel === "email")!
     expect(mine.payload).toEqual({ id: row!.id, channel: "email" })
     expect(JSON.stringify(mine.payload)).not.toContain("o1")
-    expect(mine).toMatchObject({ idempotencyKey: `${String(row!.id)}:email` })
+    expect(mine).toMatchObject({ idempotencyKey: `${String(row!.id)}:email`, aggregateType: "xonava.notification", producer: { service: "xonava.notifications" }, correlationId: "corr-1" })
+    expect(mine).not.toHaveProperty("causationId")
   })
 
   it("signals the inboxes after commit, with ids only", async () => {
@@ -294,6 +295,13 @@ describe("the inbox", () => {
     expect(second.rows.map((row) => row.payload)).toEqual([{ orderId: "o0" }])
     expect(second.nextCursor).toBeNull()
     expect(first.rows[0]).toEqual({ id: expect.stringMatching(/^ntf_/), type: "listed", version: 1, payload: { orderId: "o2" }, createdAt: "2030-01-01T00:00:00.003Z", read: false, readAt: null, archived: false })
+  })
+
+  it("gives the store the tenant of the request", async () => {
+    const h = harness()
+    const list = vi.spyOn(h.store, "list")
+    await h.service.run("list", {}, { request: h.request("t2") })
+    expect(list.mock.calls[0]![0]).toEqual({ scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "t2" }), tenantId: "t2", recipientId: "user-1" })
   })
 
   it("shows the subject", async () => {
