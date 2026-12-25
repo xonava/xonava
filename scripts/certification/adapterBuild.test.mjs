@@ -34,8 +34,8 @@ const base = {
   "dist/shared/index.js": "export const shared = 2\n",
   "dist/shared/extra.js": "export const extra = 3\n",
   "dist/other/unrelated.js": "export const unrelated = 4\n",
-  "migrations/postgres/0001_framework.sql": "CREATE TABLE t();\n",
-  "migrations/mysql/0001_framework.sql": "CREATE TABLE m();\n",
+  "migrations/postgres/base/0001_baseline.sql": "CREATE TABLE t();\n",
+  "migrations/mysql/base/0001_baseline.sql": "CREATE TABLE m();\n",
 }
 
 after(async () => { for (const root of roots) await rm(root, { recursive: true, force: true }) })
@@ -50,7 +50,7 @@ describe("adapter build file set", () => {
       "dist/pg/repo.js",
       "dist/shared/extra.js",
       "dist/shared/index.js",
-      "migrations/postgres/0001_framework.sql",
+      "migrations/postgres/base/0001_baseline.sql",
     ])
   })
 
@@ -92,7 +92,7 @@ describe("adapter build id", () => {
     await put(root, "dist/pg/buildId.js", "export const ADAPTER_BUILD_ID = 'anything'\n")
     await put(root, "dist/certificates/pg.json", "{}\n")
     await put(root, "dist/other/unrelated.js", "export const unrelated = 99\n")
-    await put(root, "migrations/mysql/0001_framework.sql", "CHANGED\n")
+    await put(root, "migrations/mysql/base/0001_baseline.sql", "CHANGED\n")
     assert.equal((await computeAdapterBuildId(root, profile)).buildId, before)
   })
 

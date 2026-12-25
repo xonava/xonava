@@ -70,11 +70,10 @@ export function assertDomainsApplied(database: string, table: string, shipped: r
   const missing = migrationsOf(shipped, domains).filter((id) => !have.has(id))
   if (missing.length === 0) return
   const names = [...new Set(missing.map(domainOfMigration))]
-  const what = recorded === null ? `framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${names.join(", ")})`
-    : `framework schema is missing the domains ${names.join(", ")} (not recorded in ${table}: ${missing.join(", ")})`
-  // The full set is what the command applies without a selection.
+// The full set is what the command applies without a selection.
   const command = domains.length === FRAMEWORK_DOMAINS.length ? "xonava migrate apply --yes" : addDomainsCommand(names)
-  throw new ConfigurationError(`${database} ${what}. Fix: run \`${command}\`, or name in \`domains\` only the domains this application uses.`)
+  if (recorded === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${names.join(", ")}). Fix: run \`${command}\`, or name in \`domains\` only the domains this application uses.`)
+  throw new ConfigurationError(`${database} framework schema is missing the domains ${names.join(", ")} (not recorded in ${table}: ${missing.join(", ")}). Fix: run \`${command}\`, or name in \`domains\` only the domains this application uses.`)
 }
 
 /**
