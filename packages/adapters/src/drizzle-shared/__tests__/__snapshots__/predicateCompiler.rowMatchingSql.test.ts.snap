@@ -14533,7 +14533,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   },
   "{"kind":"condition","field":"s","op":"eq","value":"1970-01-01T00:00:00.000Z"}": {
     "params": [
-      1970-01-01T00:00:00.000Z,
+      "1970-01-01T00:00:00.000Z",
     ],
     "sql": "COALESCE("t"."s" = ?, FALSE)",
   },
@@ -14691,7 +14691,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   },
   "{"kind":"condition","field":"s","op":"neq","value":"1970-01-01T00:00:00.000Z"}": {
     "params": [
-      1970-01-01T00:00:00.000Z,
+      "1970-01-01T00:00:00.000Z",
     ],
     "sql": "COALESCE("t"."s" <> ?, FALSE)",
   },

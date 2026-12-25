@@ -18,6 +18,7 @@
       "./drizzle-d1",
       "./drizzle-d1-build",
       "./drizzle-d1/schema",
+      "./libsql",
       "./drizzle-mysql",
       "./drizzle-mysql-build",
       "./drizzle-mysql/schema",

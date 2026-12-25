@@ -33,6 +33,8 @@ The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the rele
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
   replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
 - **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
+- **libSQL is not certified.** `@xonava/adapters/libsql` runs the D1 stores, and the D1 suites run on it, but there is no libSQL
+  certificate set, and the D1 set does not cover it.
 - **Only the release check emits sets.** `npm run test:certificate:<pg|mysql|d1>` proves the emit-and-verify path for one
   adapter from one local run; it is not a release and produces no release summary.
 - **The build id covers the adapter and its migrations, not `@xonava/core`.** The set's `frameworkVersion` and
@@ -61,6 +63,18 @@ These differences are intentional. The differential suites accept exactly these 
   started job back in the same `UPDATE ... RETURNING`.
 - **Transactions on D1.** D1 has no interactive transactions. Commit-outcome classification is proven
   on PostgreSQL and MySQL only.
+- **libSQL** (`@xonava/adapters/libsql`, 0.14; [guide](guides/libsql.md)) runs the D1 stores, with D1's limits, and differs in this:
+  - Proven on a local database file only. The path to a libSQL server is unit tested with a scripted client; no server was run.
+  - An embedded replica (`syncUrl`) is refused. With a remote client every read runs in a write transaction, so that it reaches the
+    primary, unless you declare `singleNode: true`, which nothing can check.
+  - An integer above 2^53 is refused on read, where D1 rounds it. On a server, a write with `RETURNING` of such a value has
+    committed when the refusal is raised.
+  - Text with U+0000 is refused on write, because a local client returns text only up to that character. Such text written by
+    another program comes back cut short. NaN and the infinities are refused, where D1 stores NULL.
+  - A local client blocks the process while a statement runs or waits for a lock.
+  - A local client that has run an `EXPLAIN` is refused for writes afterwards.
+  - The adapter does not see a lock failure on a client the application also uses directly, and it opens that client's connections
+    again after one of its own. Give it a client of its own.
 - **MySQL transaction timeouts.** Timeouts use a session `max_execution_time` and
   `innodb_lock_wait_timeout`, plus a `KILL QUERY` watchdog at the deadline. The watchdog needs the same
   MySQL user or `CONNECTION_ADMIN`, and a pooled client. A single-connection client gets session limits
@@ -68,7 +82,7 @@ These differences are intentional. The differential suites accept exactly these 
 - **Execution history.** `executionHistory` accepts `"required"` or `"best_effort"`. MySQL defaults to
   `"required"`. Set the option explicitly when comparing deployments.
 - **PostgreSQL text.** PostgreSQL `text` cannot hold U+0000. The job store replaces each U+0000 in
-  failure text with U+FFFD instead of failing the write. MySQL and D1 do not need this replacement.
+  failure text with U+FFFD instead of failing the write. The D1 job store does the same, for libSQL. MySQL keeps the character.
 - **PostgreSQL cursors.** String-mode cursor values of `infinity` and `-infinity` compare as text.
 - **Column types in authorization.** `datetime` policy literals are compared as canonical UTC instants.
   A `datetime` column must hydrate as a `Date`, or as that exact canonical string. A column that stores

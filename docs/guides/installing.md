@@ -28,6 +28,7 @@ ones you use, at the versions in the adapters' `package.json`:
 | `@xonava/adapters/drizzle-pg` | `drizzle-orm pg @types/pg` |
 | `@xonava/adapters/drizzle-mysql` | `drizzle-orm mysql2` |
 | `@xonava/adapters/drizzle-d1` | `drizzle-orm` |
+| `@xonava/adapters/libsql` | `drizzle-orm @libsql/client` |
 | `@xonava/adapters/express` | `express @types/express` |
 | `@xonava/adapters/fastify` | `fastify` |
 | `@xonava/adapters/hono` | `hono` (4 or 5) |

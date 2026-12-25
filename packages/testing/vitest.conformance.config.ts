@@ -14,6 +14,7 @@ export default mergeConfig(integration, defineConfig({
     "@xonava/adapters/drizzle-d1/schema": dist("drizzle-d1/schema/index.js"),
     "@xonava/adapters/drizzle-pg/schema": dist("drizzle-pg/schema/index.js"),
     "@xonava/adapters/drizzle-mysql/schema": dist("drizzle-mysql/schema/index.js"),
+    "@xonava/adapters/libsql": dist("libsql/index.js"),
     "@xonava/adapters/drizzle-d1": dist("drizzle-d1/index.js"),
     "@xonava/adapters/drizzle-pg": dist("drizzle-pg/index.js"),
     "@xonava/adapters/drizzle-mysql": dist("drizzle-mysql/index.js"),

@@ -414,6 +414,8 @@ class Comparison {
       case "boolean": return typeof value === "boolean" ? { left: column, right: value } : INCOMPARABLE
       case "text":
         if (typeof value === "number" || typeof value === "boolean") return INCOMPARABLE
+        // SQLite has no date type and D1 refuses to bind a Date, so an instant is compared as its canonical text.
+        if (value instanceof Date && this.dialect === "sqlite") return Number.isNaN(value.getTime()) ? INCOMPARABLE : { left: this.textExact(), right: value.toISOString() }
         return purpose === "exact" ? { left: this.textExact(), right: typeof value === "string" ? this.textLiteral(value) : value } : { left: this.textOrdered(), right: value }
       case "textual": return typeof value === "string" ? { left: this.textForm(), right: value } : INCOMPARABLE
       case "uuid":

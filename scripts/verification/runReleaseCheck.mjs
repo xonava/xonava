@@ -202,6 +202,8 @@ function runShare(database) {
   for (const adapter of ["d1", "pg", "mysql"].filter(needs)) {
     for (const kind of ["integration", "conformance", "race", "scale"]) npm(["run", `test:${kind}:${adapter}`, "-w", "@xonava/testing"])
   }
+  // The D1 stores on libSQL. These runs record under a phase of their own and are not certificate evidence.
+  if (needs("d1")) for (const kind of ["integration", "conformance", "race", "scale", "crash"]) npm(["run", `test:${kind}:libsql`, "-w", "@xonava/testing"])
   // Performance against the latest published release, on the PostgreSQL server of this share: fails only on a clear slowdown that a
   // second measurement repeats (docs/performance/README.md says how to accept an intended one). Costs about two minutes.
   if (needs("pg")) {
