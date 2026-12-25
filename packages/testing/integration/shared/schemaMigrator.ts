@@ -66,22 +66,20 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
     expect(await f.migrator().apply()).toEqual({ applied: true, state: "current", migrations: [], remaining: [] })
   })
 
-  scenario("each domain applies alone with what it needs, creates only those tables, and the full set can follow", async (f) => {
-    const all = JSON.parse(await oldChain(f.dialect, "catalog.json")) as SchemaCatalog
-    for (const domain of FRAMEWORK_DOMAINS) {
-      const alone = await open()
-      try {
-        const needed = resolveFrameworkDomains([domain])
-        expect(await alone.migrator([domain]).apply(), domain).toEqual({ applied: true, state: "current", migrations: idsOf(alone, needed), remaining: [] })
-        expect(await alone.migrator([domain]).status(), domain).toMatchObject({ state: "current", columns: { ok: true } })
-        expect((await alone.migrator([domain]).status()).domains.filter((entry) => entry.applied).map((entry) => entry.name)).toEqual(needed)
-        expect(FRAMEWORK_DOMAIN_DEPENDENCIES[domain].every((name) => needed.includes(name))).toBe(true)
-        expect(await alone.catalog(), domain).not.toEqual(all)
-        expect(await alone.migrator().apply(), domain).toMatchObject({ applied: true, migrations: f.shipped.filter((id) => !idsOf(f, needed).includes(id)) })
-        expect(await alone.catalog(), domain).toEqual(all)
-      } finally { await alone.dispose() }
-    }
-  })
+  for (const domain of FRAMEWORK_DOMAINS) {
+    scenario(`${domain} applies alone with what it needs, creates only those tables, and the full set can follow`, async (f) => {
+      const all = JSON.parse(await oldChain(f.dialect, "catalog.json")) as SchemaCatalog
+      const needed = resolveFrameworkDomains([domain])
+      expect(await f.migrator([domain]).apply()).toEqual({ applied: true, state: "current", migrations: idsOf(f, needed), remaining: [] })
+      const status = await f.migrator([domain]).status()
+      expect(status).toMatchObject({ state: "current", columns: { ok: true } })
+      expect(status.domains.filter((entry) => entry.applied).map((entry) => entry.name)).toEqual(needed)
+      expect(FRAMEWORK_DOMAIN_DEPENDENCIES[domain].every((name) => needed.includes(name))).toBe(true)
+      expect(await f.catalog()).not.toEqual(all)
+      expect(await f.migrator().apply()).toMatchObject({ applied: true, migrations: f.shipped.filter((id) => !idsOf(f, needed).includes(id)) })
+      expect(await f.catalog()).toEqual(all)
+    })
+  }
 
   scenario("a request names other domains than the configuration; unknown and empty selections are refused", async (f) => {
     expect(await f.migrator(["sequences"]).apply({ domains: ["cache"] })).toMatchObject({ applied: true, migrations: idsOf(f, ["base", "cache"]) })
