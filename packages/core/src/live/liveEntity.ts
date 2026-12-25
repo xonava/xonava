@@ -1,6 +1,6 @@
 import { ConfigurationError, FrameworkCoreError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
-import { defaultEntityNamespace } from "../entity/compileEntity"
+import { defaultEntityNamespace } from "../entity/entityNamespace"
 import { systemClock, type Clock } from "../kernel/clock"
 import { commitOnlyEffect, type CommitOnlyEffect } from "../operation/operationEffect"
 import { waitForBestEffort } from "../resilience/bestEffort"
