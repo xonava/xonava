@@ -128,7 +128,7 @@ export async function assertTraceFromRequestToScheduledChildJob(harness: TraceEn
   const http = only(named("xonava.http.request"))
   expect(http.spanContext().traceId).toBe(INCOMING_TRACE)
   expect(http.parentSpanContext?.spanId).toBe(INCOMING_SPAN)
-  expect(http.attributes).toEqual({ "xonava.http.method": "POST", "xonava.http.route": "test.create", "xonava.http.status_code": 200, "xonava.outcome": "ok" })
+  expect(http.attributes).toEqual({ "xonava.http.method": "POST", "xonava.http.route": "createItem", "xonava.http.status_code": 200, "xonava.outcome": "ok" })
   const operation = only(named("xonava.operation"))
   expect(operation.parentSpanContext?.spanId).toBe(idOf(http))
   const deliver = only(named("xonava.outbox.deliver"))

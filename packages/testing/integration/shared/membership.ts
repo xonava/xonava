@@ -323,7 +323,7 @@ export async function assertMembershipPagesAndIncludes(store: MembershipStore): 
     const expected = rows.filter((row) => row.tenantId === "t-a" && variant.visible(modelOf(row, links), me)).map((row) => row.id)
     const runtime = (moduleKey: string) => ({
       adapterDeps: {
-        assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts,
+        assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts,
         resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => createAbacBundle({
           provider: { resolve: async () => (asked === MODULE ? [...variant.policies] : [open]) }, mode: "tenant", moduleKey: asked,
           catalog: asked === MODULE ? catalog : defineAbacModule({ moduleKey: asked, actions: ["read"], capabilities: [], fields: {} }),
