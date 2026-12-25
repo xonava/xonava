@@ -69,5 +69,7 @@ export function assertEntityGateSetting(subject: string, name: string, mainKey: 
 /** The setting one route of an entity has: its own, the entity's, or none. */
 export function entityGateFor<TSetting extends RouteFlagSetting | RouteQuotaSetting>(setting: EntityGateSetting<TSetting> | undefined, route: EntityRouteName): TSetting | undefined {
   if (setting === undefined) return undefined
-  return "key" in setting || "name" in setting ? setting as TSetting : (setting as { readonly [K in EntityRouteName]?: TSetting })[route]
+  if ("key" in setting || "name" in setting) return setting as TSetting
+  const perRoute: { readonly [K in EntityRouteName]?: TSetting } = setting
+  return perRoute[route]
 }
