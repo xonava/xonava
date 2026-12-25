@@ -33,6 +33,7 @@ export default defineConfig({
     "@xonava/core/workflow": path.resolve(import.meta.dirname, "../core/src/workflow/index.ts"),
     "@xonava/core/admin": path.resolve(import.meta.dirname, "../core/src/admin/index.ts"),
     "@xonava/core/secrets": path.resolve(import.meta.dirname, "../core/src/secrets/index.ts"),
+    "@xonava/core/live": path.resolve(import.meta.dirname, "../core/src/live/index.ts"),
     "@xonava/core/machine-identity": path.resolve(import.meta.dirname, "../core/src/machine-identity/index.ts"),
     "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption/index.ts"),
     "@xonava/core/governance": path.resolve(import.meta.dirname, "../core/src/governance/index.ts"),

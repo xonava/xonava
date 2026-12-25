@@ -129,6 +129,7 @@ const publicIndexes = [
   "packages/core/src/secrets/index.ts",
   "packages/core/src/feature-flags/index.ts",
   "packages/core/src/business-calendar/index.ts",
+  "packages/core/src/live/index.ts",
   "packages/core/src/persistence/index.ts",
   "packages/core/src/query/index.ts",
   "packages/core/src/read-model/index.ts",
