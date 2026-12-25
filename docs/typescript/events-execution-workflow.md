@@ -54,12 +54,12 @@ await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000
 ```
 
 - Rows whose `createdAt` is older than `olderThanMs` by the database clock are deleted, at most `limit` per call (default 1000, at most 10000). Calls are safe to repeat and to overlap.
-- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires; the shipped `outbox` table has `created_at` since `0012`), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
+- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires; the shipped `outbox` table has `created_at`), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
 - Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
 
 ## Guard row retention
 
-A D1 atomic batch that updates or deletes, or that commits an idempotency key, writes a guard row to `idempotency_assertions`: the batch fails and rolls back when the guard does not hold. Nothing reads a guard row afterwards, and no statement used to delete one. The D1 adapter stamps each guard with `created_at_ms` (migration `0012`), and `createDrizzleD1AssertionRetention` deletes the old ones:
+A D1 atomic batch that updates or deletes, or that commits an idempotency key, writes a guard row to `idempotency_assertions`: the batch fails and rolls back when the guard does not hold. Nothing reads a guard row afterwards, and no statement used to delete one. The D1 adapter stamps each guard with `created_at_ms`, and `createDrizzleD1AssertionRetention` deletes the old ones:
 
 ```ts
 import { createDrizzleD1AssertionRetention } from "@xonava/adapters/drizzle-d1"
@@ -71,7 +71,7 @@ const { deleted } = await assertionRetention.prune({ olderThanMs: 24 * 60 * 60 *
 
 - The retention runner calls it through `assertionRetentionPrune(assertionRetention, { olderThanMs })`, named `assertions` by default.
 - `olderThanMs` must be a positive safe integer, and `limit` is at most 10000 (default 1000), validated with the audit prune's rules when you build the prune.
-- Rows written before `0012` are NULL, and the prune treats them as expired like any old row.
+- Rows written before 0.6.1 have no time (NULL), and the prune treats them as expired like any old row.
 - A prune never changes the outcome of a batch in flight: the batch reads its guard only in its own statement group and the ownership fence reads `idempotency_receipts`. Integration tests prune every guard row and overlap prunes with running batches, and every batch still commits or fails as it would have.
 - The table has no primary key, so the prune addresses rows by `rowid`; use a rowid table (the shipped table is one).
 
@@ -159,7 +159,7 @@ const { deleted } = await workflowStore.prune({ olderThanMs: 30 * 24 * 60 * 60 *
 
 ## Child workflows
 
-A step can start child workflows and wait for their result. It is opt-in: give the dispatcher `childWorkflows` (the PostgreSQL, MySQL and D1 workflow stores support it after migrations `0012`, `0014` and `0013`).
+A step can start child workflows and wait for their result. It is opt-in: give the dispatcher `childWorkflows` (the PostgreSQL, MySQL and D1 workflow stores support it).
 
 ```ts
 import { dispatchWorkflows, workflowChildSignalName } from "@xonava/core/workflow"

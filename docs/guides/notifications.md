@@ -5,8 +5,7 @@ you implement. The rules they follow are in [the specification](../spec/notifica
 
 ## Before you start
 
-Apply the notification migration of your database (PostgreSQL `0024_notifications.sql`, MySQL `0026_notifications.sql`, D1
-`0025_notifications.sql`). For channels other than the inbox you also need the transactional outbox and its relay.
+Apply the `notifications` domain (`xonava migrate apply` does it by default). For channels other than the inbox you also need the transactional outbox and its relay.
 
 ## The composition
 

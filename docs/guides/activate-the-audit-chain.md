@@ -5,7 +5,7 @@ use `createDrizzleMySqlAuditChain` or `createDrizzleD1AuditChain` elsewhere).
 
 Records that carry a [reason](../spec/audit-chain.md#reason) (0.11) are sealed with it; apply the reason migration too.
 
-1. **Migrate**: `0015` (PostgreSQL), `0017` (MySQL) or `0016` (D1). See [upgrading](upgrading.md#apply-the-migrations-first).
+1. **Migrate**: apply the `audit` domain (`xonava migrate apply` does it by default). See [persistence setup](persistence-setup.md#choose-the-domains-you-need).
 2. **Create a key** of at least 32 random bytes and keep it outside the database.
 
 ```ts

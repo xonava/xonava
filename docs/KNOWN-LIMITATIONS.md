@@ -316,7 +316,7 @@ None at present.
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
   longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](guides/upgrading.md#upgrading-to-050-idempotency-scopes)).
   A tenant HTTP write scope holds the tenant's scope id twice, so it can be much longer than the old `tenant:` form. On MySQL
-  the scope columns are `VARCHAR(512)` since migration `0013` (see below); a scope longer than 512 characters fails the write
+  the scope columns are `VARCHAR(512)`; a scope longer than 512 characters fails the write
   with a data-too-long error and is never truncated. A scope id is `10 + 4/3 x (31 + bytes of the tenant id)` characters, so a
   UUID tenant is 100 and the HTTP write scope is `2 x 100 + module + action + 2 x (actor kind + 36) + about 30`, about 330
   characters with a UUID actor and subject; that fits. Roughly 512 characters is reached with a 36-character tenant id and
@@ -351,8 +351,8 @@ None at present.
   next. A refused quota is a rate limit error and shares its public code `RATE_LIMIT_EXCEEDED`. A deleted receipt is forgotten: its
   idempotency key counts again, so keep receipts longer than any retry. `quotaRetentionPrune` runs in a retention runner; there is
   no admin action and no `xonava quota` command. Quotas are not part of the certificate sets.
-- **Framework migrations are all or nothing.** `xonava migrate apply` creates the tables of every domain, also of those you do not
-  use. Released files hold several domains each (`0001_framework` alone creates most tables), so they cannot be left out one by one.
+- **Migration domains.** The migrator adds domains and never removes one: taking a name off the list leaves its tables. It takes over a
+  database only at exactly the schema 0.14 left (or the first 0.15 builds). `reference` holds tables that no shipped store uses.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
@@ -552,7 +552,7 @@ None at present.
 
 A signal is identified by its instance and its identifier. Delivering the same identifier to another instance, or in
 another tenant, stores a separate receipt, and delivering it twice to one instance returns `duplicate: true` and
-stores nothing (PostgreSQL `0008`, MySQL `0009`, D1 `0008`). Before 0.4.3 an identifier was unique across all
+stores nothing (the `workflows` domain). Before 0.4.3 an identifier was unique across all
 instances and tenants, so reusing one on another instance silently dropped the signal; reusing identifiers across
 instances therefore starts delivering after the upgrade. Pass `dedupe: "global"` to `deliverSignal` to keep the old
 rule for one delivery: an identifier already stored for any instance is a duplicate. The option is checked per
