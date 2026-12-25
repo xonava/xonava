@@ -118,6 +118,22 @@ describe("admission", () => {
   })
 })
 
+describe("a bus that does not answer", () => {
+  it("is asked again for the next caller, and a late answer is ended", async () => {
+    vi.useFakeTimers()
+    const inner = createInMemoryLiveBus()
+    const late = deferred<() => Promise<void>>(); const stop = vi.fn(async () => undefined)
+    const subscribe = vi.fn<LiveBus["subscribe"]>((listener) => inner.subscribe(listener)).mockReturnValueOnce(late.promise).mockImplementationOnce(() => { throw new Error("broken") })
+    const { hub, connect, events } = world({ bus: { publish: inner.publish.bind(inner), subscribe } })
+    const refused = expect(hub.admit(async () => contextOf())).rejects.toBeInstanceOf(UnavailableError)
+    await vi.advanceTimersByTimeAsync(5_000); await refused
+    expect(events[0]).toMatchObject({ name: "live.bus.subscribe_failed", attributes: { errorCode: "TIMEOUT" } })
+    await expect(hub.admit(async () => contextOf())).rejects.toBeInstanceOf(UnavailableError)
+    await connect(); expect(subscribe).toHaveBeenCalledTimes(3)
+    late.resolve(stop); await settle(); expect(stop).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("subscriptions", () => {
   it("delivers a signal of the topic, its parameters and the scope, and nothing else", async () => {
     const { connect, signal, clock, authorize, metrics, bus } = world()

@@ -25,6 +25,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./drizzle-pg` | `drizzle-orm pg` (TypeScript users also add `@types/pg`) |
 | `./drizzle-mysql` | `drizzle-orm mysql2` |
 | `./drizzle-d1` | `drizzle-orm` (needs a Cloudflare runtime that provides a D1 binding) |
+| `./live-node` | `ws` |
 | `./express` | `express` (TypeScript users also add `@types/express`) |
 | `./fastify` | `fastify` |
 | `./hono` | `hono` (4 or 5) |

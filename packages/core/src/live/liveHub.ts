@@ -623,14 +623,17 @@ class Hub implements LiveHub {
 
   // Signals
 
-  private listen(): Promise<unknown> {
-    this.subscription ??= this.bus.subscribe((scopeId, messages) => this.deliver(scopeId, messages)).catch((error: unknown) => {
-      // The next connection tries again.
+  private listen(): Promise<unknown> { return this.subscription ??= this.startListening() }
+
+  private async startListening(): Promise<() => Promise<void>> {
+    const subscribing = new Promise<() => Promise<void>>((resolve) => { resolve(this.bus.subscribe((scopeId, messages) => this.deliver(scopeId, messages))) })
+    try { return await waitForBestEffort(subscribing) } catch (error) {
+      // The next connection tries again. A bus that answers after it was given up is told to stop.
       this.subscription = undefined
+      void subscribing.then((stop) => stop()).catch(() => undefined)
       this.event("live.bus.subscribe_failed", "error", { errorCode: codeOf(error) })
       throw new UnavailableError("The live bus is not available", error)
-    })
-    return waitForBestEffort(this.subscription)
+    }
   }
 
   private deliver(scopeId: string, messages: readonly LiveMessage[]): void {
