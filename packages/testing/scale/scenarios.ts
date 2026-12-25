@@ -2,6 +2,7 @@ import { APPROVAL_ENTITY, approvalRetentionPrune } from "@xonava/core/approval"
 import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord } from "@xonava/core/events"
 import type { NotificationStore } from "@xonava/core/notifications"
+import type { QuotaPort, QuotaRetentionPort } from "@xonava/core/quota"
 import { checkCommand, supportsSemanticAtomicBatch, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
 import { Predicate } from "@xonava/core/domain"
 import type { SearchPort } from "@xonava/core/query"
@@ -69,6 +70,7 @@ export interface ScaleStores {
   fullText: SearchPort
   webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
   notifications: NotificationStore
+  quota: Required<QuotaPort> & QuotaRetentionPort
   /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
   seedFairness(): Promise<void>
   /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
@@ -136,6 +138,16 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "notification unread count, over its limit", touches: /framework_notifications/i, rowsReadBudget: 300, run: () => stores.notifications.countUnread(recipient, 100) },
     { name: "notification mark all read, one step", touches: /framework_notifications/i, rowsReadBudget: 6000, run: () => stores.notifications.markReadUpTo(recipient, "ntf_999999999", "2030-01-02T00:00:00.000Z", 500) },
     { name: "notification prune", touches: /framework_notifications/i, rowsReadBudget: 4000, run: () => stores.notifications.prune("2021-01-01T00:00:00.000Z", 50) },
+    { name: "quota consume, repeat, refuse, inspect and give back", touches: /quota_(windows|receipts)/i, rowsReadBudget: 200, run: async () => {
+      const usage = { quotaKey: "scale", subject: { scope: { kind: "tenant", tenantId: "t1" } }, limit: 5, windowMs: 1e15 } as const
+      const idempotencyKey = `scale-${Date.now()}-${Math.random()}`
+      await stores.quota.consume({ ...usage, amount: 1, idempotencyKey })
+      await stores.quota.consume({ ...usage, amount: 1, idempotencyKey })
+      await stores.quota.consume({ ...usage, amount: 6 })
+      await stores.quota.inspect(usage)
+      await stores.quota.release({ quotaKey: usage.quotaKey, subject: usage.subject, idempotencyKey })
+    } },
+    { name: "quota prune", touches: /quota_(windows|receipts)/i, rowsReadBudget: 4000, run: () => stores.quota.prune({ olderThanMs: 0, limit: 50 }) },
     { name: "webhook delivery prune", touches: /webhook_deliveries/i, rowsReadBudget: 4000, run: () => stores.webhooks.pruneDeliveries("2021-01-01T00:00:00.000Z", 50) },
     { name: "outbox delivery due discovery", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.outbox.listDue({ limit: 10, now: now() }) },
     { name: "inbox due discovery", touches: /inbox_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.inbox.listDue({ limit: 10, now: now() }) },
