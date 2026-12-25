@@ -16,6 +16,8 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 ## Project documents
 
 - [Known limitations](KNOWN-LIMITATIONS.md): current limits of the framework
+- [Use one domain on its own](guides/use-one-domain.md): rate limit, cache, rules and the others without the rest of the framework
+- [Permissions on their own](guides/permissions-on-their-own.md): `@xonava/core/abac` in any program
 - [Several roles and branches per user](guides/several-roles-and-branches.md): one policy per branch and role
 - [Activate the audit chain](guides/activate-the-audit-chain.md): keys, activation, linking, anchors and retention
 - [Upgrading](guides/upgrading.md): the schema migrations to apply, deployment order, and the breaking-change notes for each version
