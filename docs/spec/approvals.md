@@ -53,7 +53,8 @@ three. Members of the operation environment while applying:
 | `applyGrant`                                                                                        | issued by the service   |
 
 The applier's members are deployment infrastructure, so `persistence` and the sinks MUST NOT be narrowed to the applying
-person's own rights. The idempotency receipt of `apply` is the applier's. Idempotency, audit of the decision and the
+person's own rights. The idempotency receipt of `apply` is the applier's, and MUST commit in the
+transaction or atomic batch of the held change, never with the checks before it. Idempotency, audit of the decision and the
 request's correlation and cancellation stay with the applier. While proposing, the held operation is authorized in the
 caller's environment, enforcer included: the caller is the proposer.
 

@@ -88,8 +88,9 @@ export function allowAllModuleFacts(args: { moduleKey: string }): FrameworkAutho
   })
 }
 
-export async function allowAllAbacBundle(moduleKey: string) {
+export async function allowAllAbacBundle(moduleKey: string, cacheScopeKey?: string) {
   return bindAbacSecurityDigest({
+    ...(cacheScopeKey !== undefined ? { cacheScopeKey } : {}),
     mode: "platform",
     moduleKey,
     policies: [{

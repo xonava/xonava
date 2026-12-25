@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises"
 import { extname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import { portClassFailures, portDeclarations } from "./portClasses.mjs"
 
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url))
 const manifestPath = join(repositoryRoot, "scripts/verification/approvedFrameworkExports.json")
@@ -196,9 +197,13 @@ for (const [packageName, expectedSymbols] of Object.entries(manifest.rootSymbols
   }
 }
 
+// Every port the core can call says what a failure of it may do (docs/governance/port-classes.json).
+const ports = await portDeclarations(join(repositoryRoot, "packages/core/src"))
+failures.push(...portClassFailures(ports, JSON.parse(await readFile(join(repositoryRoot, "docs/governance/port-classes.json"), "utf8"))))
+
 if (failures.length > 0) {
   console.error("framework hardening verification failed:\n" + stable(new Set(failures)).map((failure) => `- ${failure}`).join("\n"))
   process.exitCode = 1
 } else {
-  console.log(`framework hardening verified: ${Object.keys(manifest.packages).length} package export maps and ${sourceFiles.length} source modules`)
+  console.log(`framework hardening verified: ${Object.keys(manifest.packages).length} package export maps and ${sourceFiles.length} source modules, ${ports.length} classified ports`)
 }

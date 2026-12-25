@@ -177,6 +177,48 @@ describe("defineEntity cache normalization", () => {
     expect(define({ cache: { tag: "people", keyPrefix: "ppl" } }).cache).toStrictEqual({ tag: "people", keyPrefix: "ppl" })
   })
 
+  it("keeps the choice of what is cached, frozen and only as declared", () => {
+    const list = { ttlMs: 5_000 }
+    const cache = define({ cache: { tag: "t", keyPrefix: "p", list, detail: false, maxEntryBytes: 1 } }).cache as unknown as Loose
+    expect(cache).toStrictEqual({ tag: "t", keyPrefix: "p", list: { ttlMs: 5_000 }, detail: false, maxEntryBytes: 1 })
+    list.ttlMs = 1
+    expect(cache.list).toStrictEqual({ ttlMs: 5_000 })
+    expect(Object.isFrozen(cache.list)).toBe(true)
+    expect(define({ cache: { tag: "t", keyPrefix: "p", list: false, detail: {} } }).cache).toStrictEqual({ tag: "t", keyPrefix: "p", list: false, detail: {} })
+    expect(define({ cache: { tag: "t", keyPrefix: "p", list: undefined, detail: { ttlMs: undefined }, maxEntryBytes: undefined } }).cache).toStrictEqual({ tag: "t", keyPrefix: "p", detail: { ttlMs: undefined } })
+  })
+
+  it("refuses a cache that keeps nothing", () => {
+    expect(messageOf(() => define({ cache: { list: false, detail: false } }))).toBe(
+      'Entity "person" turns the cache off for both list and detail, so nothing would be cached. Fix: use cache: false.',
+    )
+  })
+
+  it.each(["list", "detail"])("refuses a malformed cache.%s", (route) => {
+    for (const setting of [true, null, [], 5, "off"]) {
+      expect(messageOf(() => define({ cache: { [route]: setting } }))).toBe(
+        `Entity "person" cache.${route} must be false or an object. Fix: use false to always read fresh data, { ttlMs } to set an expiry, or omit it.`,
+      )
+    }
+    expect(messageOf(() => define({ cache: { [route]: { ttl: 5 } } }))).toBe(`Entity "person" cache.${route} has unknown key(s): ttl. Fix: use only ttlMs.`)
+    for (const ttlMs of [0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "5", null]) {
+      expect(messageOf(() => define({ cache: { [route]: { ttlMs } } }))).toBe(
+        `Entity "person" cache.${route}.ttlMs must be a positive safe integer of milliseconds. Fix: set a whole number of at least 1, or omit it.`,
+      )
+    }
+  })
+
+  it("refuses a malformed size limit and an unknown cache key", () => {
+    for (const maxEntryBytes of [0, -1, 1.5, Number.NaN, Infinity, "5", null]) {
+      expect(messageOf(() => define({ cache: { maxEntryBytes } }))).toBe(
+        'Entity "person" cache.maxEntryBytes must be a positive safe integer of bytes. Fix: set a whole number of at least 1, or omit it.',
+      )
+    }
+    expect(messageOf(() => define({ cache: { ttlMs: 5 } }))).toBe(
+      'Entity "person" cache has unknown key(s): ttlMs. Fix: use only tag, keyPrefix, invalidation, list, detail, maxEntryBytes.',
+    )
+  })
+
   it("reserves the tenant cache tag prefix", () => {
     expect(messageOf(() => define({ cache: { tag: "fscope:v1:abc:x", keyPrefix: "p" } }))).toBe(
       'Entity "person" cache tag must not start with the reserved "fscope:v1:" prefix.',

@@ -20,3 +20,31 @@ For HTTP, translate request data to canonical operation input and map canonical 
 - **Job release.** Implement `JobStore.release` so a worker can hand back a job it cannot run without consuming an attempt.
 - **Outbox provenance.** Give outbox tables a `provenance` column; sinks write it as framework-owned data.
 - **Schemas.** Store constructors take the schema (and table names where needed) explicitly; nothing defaults to a test schema.
+
+## Failure tests
+
+`packages/testing/tests/faults` answers one question for every call the framework makes to a port: what if exactly this call breaks? It runs a flow once and records its calls. Then it runs the flow again from a fresh world for each call and each way to break it, and checks five rules. It is part of `npm test` in `packages/testing`; time and random values are faked, so nothing waits and every run is the same.
+
+| Way | What happens |
+|---|---|
+| `fail` | the call throws before it does anything |
+| `lost` | the call does its work, then throws: the answer is lost |
+| `hang` | the call never answers, unless the signal or deadline it was given ends it |
+
+A synchronous call, such as a metric, can only `fail`.
+
+What may follow depends on the class of the method in `docs/governance/port-classes.json`: `extra` (the work is right without it), `safety` (it decides whether the work may happen) or `data` (it is the work). `npm run verify` fails for a port or method that has no class, and for one that no longer exists.
+
+1. A broken `extra` changes neither the answer nor what is saved, and does not block the work.
+2. After a broken `safety` or `data` call, success is reported only for work that is saved, with the right answer, and what commits together is saved together or not at all.
+3. When the fault is gone, a retry with the same idempotency key, or the next delivery, leaves the work done exactly once and gets the right answer.
+4. No response carries the text of the injected error.
+5. No rejection stays unhandled.
+
+To add a flow, add a `Flow` to `crudFlows.ts`, `workerFlows.ts` or `compositeFlows.ts`:
+
+- `world(recorder)` builds a fresh world: `itemWorld` gives an entity with its handlers over the real D1 stores on SQLite, committing in one `batch` or in one `transaction`. Wrap every other port the flow uses with `recorder.wrap(port, { name, ports })`, where `ports` names its interfaces in the table. What `world` itself does is not recorded.
+- `act` does the work once and says what the caller sees. It is called again for the retry.
+- `state` reads what is saved, past the recorder, as groups in the order they commit. A group is one unit.
+
+Run it with `npx vitest run tests/faults -t "<flow>"`. `FAULTS_LOG=<file>` writes the calls of each flow to a file. A finding reads `update (batch) / idempotency.complete#1 / lost: retry: ...`: the flow, the call, how it was broken, the rule and what was seen. Fix it where it comes from. A gap that has to stay goes into `allowedGaps.ts` with its reason; an entry that no longer happens fails the test.

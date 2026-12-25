@@ -64,6 +64,32 @@ types) has no field type: `defineDrizzleEntity` throws a `ConfigurationError` na
 column type, and you declare the field in `entity.fields`. An id stored as `text` but validated as a UUID is declared
 the same way: `entity: { name: "announcement", fields: { id: { type: "uuid" } } }`.
 
+## Choosing what is cached
+
+`cache: {}` caches both read routes. Say more only where an answer needs it:
+
+```ts
+cache: {
+  list: { ttlMs: 30_000 },     // lists expire after 30 seconds
+  detail: false,               // a detail is always read fresh
+  maxEntryBytes: 256 * 1024,   // an answer over 256 KiB is returned, not stored
+}
+```
+
+| The answers of a route are | Use |
+| --- | --- |
+| Always wanted fresh | `list: false` or `detail: false`. The route never touches the cache. |
+| Always, or almost always, huge | `false` as well, not a limit: with a limit every request still pays the cache lookup before it reads the data. |
+| Sometimes huge, usually small | `maxEntryBytes`. The size is that of the answer as JSON, in UTF-8 bytes. |
+| Fine to keep for a shorter or longer time than the default 2 minutes | `ttlMs` on that route. A write still retires them at once. |
+| Not worth caching on either route | `cache: false`. Turning both routes off is refused. |
+
+The settings mean the same with every cache adapter. A write keeps retiring the lists and details of a route you turned
+off, because during a deployment a process of the previous version may still hold them. If the cache cannot be read or
+written, the request is answered from the database and the failure is reported to `telemetry` as `cache.operation.failure`.
+The one exception is the invalidation state: with permission rules, a request fails when that cannot be read, because
+nothing could then tell a current answer from an old one.
+
 ## Keeping audit values readable
 
 The audit sanitizer redacts keys such as `name`, `address` or `email` and ISO dates in any text, which hides what changed in business configuration. Declare the fields that must stay readable:

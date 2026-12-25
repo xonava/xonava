@@ -130,6 +130,17 @@ These differences are intentional. The differential suites accept exactly these 
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
+### Calls that never answer (0.13)
+
+- **An idempotency store, a rate limit that is not fail-open, or a database read or commit step that never answers can hold a
+  request or a dispatcher tick open.** Only best-effort work has a limit of its own (five seconds). Set timeouts on the clients
+  of your drivers.
+- **The hooks and best-effort effects of an application are awaited until they settle,** also after the commit.
+- **A direct call on the cache service (`set`, `delete`, `has`, `clear`, an invalidation) waits for its backend without a limit,**
+  so an invalidation after a commit can hold a response open. Cached lookups do not. Set a timeout on the client of the cache.
+- **Handing work back at shutdown (`release`, `releaseSchedule`) is awaited without a limit** by the dispatcher; the deadline of
+  the shutdown coordinator ends it, and the claim lapses with its lease.
+
 ### Deadlines and in-flight cancellation
 
 Every I/O port accepts an `io` (`signal`, `deadline`) and an expired deadline or aborted signal fails before the
@@ -369,6 +380,15 @@ None at present.
 - **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
+
+### Choosing what is cached (0.13)
+
+- **A size limit still pays the lookup.** `cache.maxEntryBytes` is checked after the data was read, so a route whose answers are always larger costs less with `list: false` or `detail: false`.
+- **Deleting a key that was never filled does not stop a fill already running on another instance.** `CacheService.delete(key)`
+  retires the key's nonce, and a first fill has none yet, so that instance can still store the value it read before the delete,
+  until it expires. Invalidate a tag instead: that is always seen. Generated writes use tags and are not affected.
+- **A key nonce that stays unreadable keeps its key uncached.** Nothing is stored while it cannot be read. Deleting the key, or the nonce's own expiry, ends it.
+- **The invalidation state is still required.** With permission rules, a read fails when the tag generations cannot be read. A rate limit counted in the same backend keeps its own failure rule.
 
 ### Cache writes (0.12)
 
@@ -745,3 +765,14 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Not measured on deployed Workers**, and not tested behind PgBouncer or with `pg-native`, `pg-cursor` or `pg-query-stream` (their
   handlers are observed, proven only with `pg.Query` and fakes).
 
+## Business calendar (0.13)
+
+- The framework ships no holidays and no country rules; the application supplies them ([guide](guides/business-calendar.md)).
+- Time zone rules come from the runtime's `Intl` data. A runtime with old data computes a recently changed zone with the old
+  rules, and two runtimes can disagree about a future date.
+- A range or search covers at most ten years, and a local time has minute precision.
+- A zone is assumed to change its clock at most once in 24 hours, which holds for every zone in the time zone database.
+- A loader runs on every call and its result is not cached. A change to the loaded data between two loads of one long search
+  is seen by the later part only.
+- The schedule exclusion provider reads the calendar in one time zone, set on the provider. Schedules in several zones that
+  need their own local date need one provider each.

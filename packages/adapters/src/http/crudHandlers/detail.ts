@@ -20,6 +20,7 @@ import { frameworkErrorResponse } from "../requestErrorReporter"
 import { resolveRequestMetadata } from "../requestBody"
 import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
+import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
@@ -31,6 +32,7 @@ import {
   getRequestIp,
   assertCrudRouteBinding,
   normalizeCrudRequest,
+  routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
 } from "./shared"
@@ -184,8 +186,9 @@ export function createDetailHandler<
         publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached row cannot prove its freshness or say what served it.
+      const routeCache = routeCacheOf(options, "detail")
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+        routeCache !== undefined && cachePartition.canCache && declaredConsistency === undefined
       // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
       const cacheKey = useCache
         ? buildBoundedKey(
@@ -199,7 +202,9 @@ export function createDetailHandler<
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               cacheKey,
               resolveDetail,
-              shared.buildReadTags(requestContext, id, abacBundle)
+              shared.buildReadTags(requestContext, id, abacBundle),
+              routeCache?.ttlMs,
+              routeCache?.lookup
             )
           : await resolveDetail()
       if (
@@ -208,22 +213,22 @@ export function createDetailHandler<
         options.auditSinkFactory &&
         requestContext.identity.actor.kind !== "anonymous"
       )
-        await options.auditSinkFactory(requestContext).write(
+        await writeReadAudit(shared.deps.telemetry, () => options.auditSinkFactory!(requestContext).write(
           buildAuditRecord({
             id: crypto.randomUUID(),
             occurredAt: new Date(),
             actor: requestContext.identity.actor,
-            action: `${options.audit.resource}.read`,
-            resourceType: options.audit.resource,
+            action: `${options.audit!.resource}.read`,
+            resourceType: options.audit!.resource,
             resourceId: id,
             tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
             metadata: {
               ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
-              userAgent: requestMetadata.userAgent,
+              userAgent: requestMetadata!.userAgent,
               scopeId: requestContext.scopeId,
             },
           })
-        )
+        ))
       // Included rows are never cached with the root: they depend on other entities' policies and data.
       const body = includes
         ? (await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: [result] }))[0]

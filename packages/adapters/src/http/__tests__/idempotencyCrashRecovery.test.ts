@@ -76,6 +76,18 @@ describe("idempotency crash recovery", () => {
     )
   })
 
+  it("recovers without a cache when nothing had to be invalidated, which the stores answer as an empty list", async () => {
+    const port = createPort(async () => ({ outcome: "business-committed", token: "token-2", resource: { entity: "test.module", id: "resource-1" }, invalidations: [] }))
+    const execute = vi.fn(async () => ({ id: "created" }))
+
+    const response = await createHandler(createDeps(port), execute, async () => ({ id: "recovered" }))(createRequest("crash-key"))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ id: "recovered" })
+    expect(execute).not.toHaveBeenCalled()
+    expect(port.complete as Mock).toHaveBeenCalledTimes(1)
+  })
+
   it("recovers after a crash between commit and complete without re-executing", async () => {
     // Simulates: Request 1 acquires, executes, commits in the transaction, but
     // complete() fails after the transaction marks the row business-committed.

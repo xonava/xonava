@@ -1,6 +1,6 @@
 import { createAnonymousPrincipal, defineAbacModule, type AbacPolicy, type ExecutionScope } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
-import { defineEntity, type CompiledEntityDefinition, type EntityCursorPaginationConfig, type EntityPublicReadConfig } from "@xonava/core/entity"
+import { defineEntity, type CompiledEntityDefinition, type EntityCacheConfig, type EntityCursorPaginationConfig, type EntityPublicReadConfig } from "@xonava/core/entity"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 import { hmacSha256 } from "@xonava/core/serialization"
 import { createVerifiedScopeResolution } from "@xonava/core/security"
@@ -94,7 +94,7 @@ export interface FixtureOptions {
   readonly articleOverrides?: Record<string, unknown>
   readonly articlePublic?: Partial<EntityPublicReadConfig> | false
   readonly authorPublic?: EntityPublicReadConfig | false
-  readonly cache?: boolean
+  readonly cache?: boolean | Pick<EntityCacheConfig, "list" | "detail" | "maxEntryBytes">
   readonly articleIncludes?: { list?: string[]; detail?: string[] }
   readonly authorRateLimit?: boolean
 }
@@ -117,7 +117,7 @@ export function entities(options: FixtureOptions = {}) {
   } as never)
   const article: Def = defineEntity({
     moduleKey: "pub.article", routes: { create: false, update: false, delete: false },
-    cache: options.cache === true ? { tag: "pub-article", keyPrefix: "pub-article" } : false, audit: false, validation: { idParams },
+    cache: options.cache ? { tag: "pub-article", keyPrefix: "pub-article", ...(options.cache === true ? {} : options.cache) } : false, audit: false, validation: { idParams },
     entity: {
       name: "pub_article", tenantField: "tenantId", versionField: "version",
       fields: { id: { type: "string" }, tenantId: { type: "string" }, authorId: { type: "string" }, title: { type: "string" }, body: { type: "string" }, status: { type: "string" }, draftNotes: { type: "string" }, internalScore: { type: "number" }, version: { type: "number" }, deletedAt: { type: "datetime", nullable: true } },

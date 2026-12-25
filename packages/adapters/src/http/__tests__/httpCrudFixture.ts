@@ -2,6 +2,8 @@ import { vi } from "vitest"
 import { z } from "zod"
 import { defineEntity, type EntityValidationSchemaInputs } from "@xonava/core/entity"
 import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
+import type { CacheAdapter } from "@xonava/core/cache"
+import type { EntityCacheConfig } from "@xonava/core/entity"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { FrameworkRequestNormalization } from "../../server"
 import { CRUD } from "../crud"
@@ -10,7 +12,7 @@ import { KEY_HEADER, grantingIdempotencyPort } from "./testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
 
-export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; protectedFields?: readonly string[]; requestNormalization?: FrameworkRequestNormalization; validation?: EntityValidationSchemaInputs<unknown, { name: string }, { name: string }> } = {}) {
+export function httpCrudFixture(options: { cache?: { adapter: CacheAdapter; choice: Partial<EntityCacheConfig> }; deny?: boolean; disabled?: boolean; protectedFields?: readonly string[]; requestNormalization?: FrameworkRequestNormalization; validation?: EntityValidationSchemaInputs<unknown, { name: string }, { name: string }> } = {}) {
   const rows = new Map<string, Row>()
   const select = (filter?: PredicateNode) => [...rows.values()].filter(row => !filter || evaluatePredicate(row, filter))
   const repository = {
@@ -44,16 +46,17 @@ export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; p
     moduleKey: 'http.people',
     entity: { name: 'person', primaryKey: 'id', tenantField: 'tenantId', versionField: 'version', fields: { id: { type: 'string' }, tenantId: { type: 'string' }, name: { type: 'string' }, version: { type: 'number' } } },
     entityScope: { kind: 'tenant' }, policy: { skipCapabilityCheck: true },
-    cache: false, audit: false,
+    cache: options.cache?.choice ?? false, audit: false,
     validation: options.validation ?? { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
     ...(options.disabled ? { routes: { list: false, detail: false, create: false, update: false, delete: false } } : {}),
   })
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => options.deny ? null : allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => options.deny ? null : allowAllAbacBundle(moduleKey, options.cache ? "all" : undefined) },
     requestNormalization: options.requestNormalization ?? canonicalRequestNormalization(trustedSession({ kind: 'tenant', tenantId: 'tenant-1' }), 'http.people'),
     scope: { scope: 'tenant' },
     createPersistence: () => persistence,
-    getCacheAdapter: vi.fn(),
+    getCacheAdapter: options.cache ? async () => options.cache!.adapter : vi.fn(),
+    ...(options.cache ? { runtimeCapabilities: { deferredExecution: false, cache: true } } : {}),
     ...(options.protectedFields ? { update: { protectedFields: options.protectedFields } } : {}),
   })
   return { handlers, repository, rows }
