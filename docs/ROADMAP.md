@@ -282,6 +282,9 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
     connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
   - **Notifications, live queries and a libSQL adapter.**
 
+- **0.15, one structure, three ways in** ([plan](plans/0.15-one-structure-three-ways-in.md)), planned. The whole framework in one
+  call, a read and a mutation wrapper for single endpoints, or one domain alone, all over the same core rules.
+
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
 hierarchy, tenant setup, future-dated changes, and a store for `rules`. The documentation site waits until `1.0` is near.
 
