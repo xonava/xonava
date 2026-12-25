@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sql, type SQL } from "drizzle-orm"
 import { pgHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core"
@@ -31,5 +32,5 @@ export function createDrizzlePgWebhookStore(database: PgDatabaseLike, tables: We
     },
     atomically: (statements) => db.transaction(async (tx: unknown) => { for (const statement of statements(tx)) await statement }),
   })
-  return { ...store, bind: (persistence) => createDrizzlePgWebhookStore(pgRawDatabases.resolve(persistence).db, tables) }
+  return explainMissingDomain({ ...store, bind: (persistence) => createDrizzlePgWebhookStore(pgRawDatabases.resolve(persistence).db, tables) }, "postgres")
 }

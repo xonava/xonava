@@ -27,7 +27,7 @@ const inTurn = (...answers: unknown[]) => () => { const next = answers.shift(); 
 
 function d1Store() {
   const binding = createFakeD1()
-  for (const name of ["0006_schema_version", "0022_data_governance"]) for (const line of migration(`d1/${name}`).split("\n")) if (/^CREATE TABLE.*(schema_version|governance_holds)/.test(line)) binding.sqlite.exec(line)
+  for (const name of ["base", "legal-holds"]) for (const line of migration(`d1/${name}/0001_baseline`).split("\n")) if (line !== "" && !line.startsWith("--")) binding.sqlite.exec(line)
   binding.sqlite.exec(D1_QUOTA_SCHEMA_SQL)
   return { binding, store: new DrizzleD1QuotaStore(binding as never) }
 }
@@ -37,9 +37,9 @@ runQuotaStoreContractTests({ name: "sqlite", create: () => shared.store })
 
 describe("quota tables", () => {
   it("are the same from a store's own DDL and from the reference migration", () => {
-    expect(flat(migration("postgres/0025_quotas"))).toContain(flat(postgresQuotaSchemaSql("framework_test")))
-    expect(flat(migration("d1/0026_quotas"))).toContain(flat(D1_QUOTA_SCHEMA_SQL))
-    const mysql = flat(migration("mysql/0027_quotas"))
+    expect(flat(migration("postgres/quotas/0001_baseline"))).toContain(flat(postgresQuotaSchemaSql("framework_test")))
+    expect(flat(migration("d1/quotas/0001_baseline"))).toContain(flat(D1_QUOTA_SCHEMA_SQL))
+    const mysql = flat(migration("mysql/quotas/0001_baseline"))
     for (const statement of mysqlQuotaSchemaSql()) expect(mysql).toContain(flat(statement).replace(" ENGINE=InnoDB", ""))
     expect(mysqlQuotaSchemaSql({ database: "app", tables: { quotaWindows: "w" } })[0]).toContain("`app`.`w`")
     expect(postgresQuotaSchemaSql()).toContain("public.quota_windows")

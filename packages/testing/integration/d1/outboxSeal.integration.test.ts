@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
-import { D1AtomicRecordBackend, DrizzleEntityRegistry, createDrizzleD1GovernanceScrubber, createDrizzleD1OutboxSealing, createDrizzleD1OutboxStore, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, outboxRowSeal } from "@xonava/adapters/drizzle-d1"
+import { D1AtomicRecordBackend, DrizzleEntityRegistry, createDrizzleD1GovernanceScrubber, d1GovernanceScrubTables, createDrizzleD1OutboxSealing, createDrizzleD1OutboxStore, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, outboxRowSeal } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { createOutboxSealer, type DurableOutboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
 import { outboxCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
@@ -41,7 +41,7 @@ describe("D1 sealed outbox", () => {
       const row = (await db.select().from(outbox)).find((candidate) => candidate.id === id)!
       return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance: row.provenance as never, occurredAt: row.occurredAt as unknown as Date, ...outboxRowSeal(row) } as DurableOutboxRecord
     },
-    scrubber: () => createDrizzleD1GovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
+    scrubber: () => createDrizzleD1GovernanceScrubber(db, d1GovernanceScrubTables(createD1FrameworkSchema()), { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await fixture.db.prepare(text(statement)).bind(...params).run() },
     query: async (statement, params = []) => ((await fixture.db.prepare(text(statement)).bind(...params).all()).results ?? []) as Record<string, unknown>[],
     editDelivery: async (messageId, edit) => {

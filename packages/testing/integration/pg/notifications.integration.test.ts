@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import { WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { getTableColumns } from "drizzle-orm"
-import { createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, createDrizzlePgNotificationStore, createDrizzlePgOutboxStore, DrizzleEntityRegistry, PgAtomicRecordBackend, registerNotificationEntities } from "@xonava/adapters/drizzle-pg"
+import { createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, pgGovernanceScrubTables, createDrizzlePgNotificationStore, createDrizzlePgOutboxStore, DrizzleEntityRegistry, PgAtomicRecordBackend, registerNotificationEntities } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
@@ -28,7 +28,7 @@ describe("PostgreSQL notifications", () => {
     transaction: () => ({ persistence, outboxSinkFactory: createDrizzleOutboxSinkFactory(schema.outboxEvents, mapNotificationOutboxRecord) }),
     batch: () => persistence,
     delivery: () => delivery,
-    scrubber: () => createDrizzlePgGovernanceScrubber(db, { notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }),
+    scrubber: () => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(schema)),
     outboxRows: async (id) => (await pool.query(`SELECT id, payload FROM ${SCHEMA}.outbox_events WHERE aggregate_id = $1`, [id])).rows,
   })
 })

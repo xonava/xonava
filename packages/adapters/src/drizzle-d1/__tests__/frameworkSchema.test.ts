@@ -5,6 +5,7 @@ import * as schemaEntry from "../schema"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS, D1_FRAMEWORK_TABLES } from "../schema"
 import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type D1SchemaVersionDatabase } from "../frameworkSchemaVersion"
 import { describeSQLiteTable } from "../../__tests__/support/describeDrizzleTable"
+import { FRAMEWORK_DOMAINS } from "../../drizzle-shared/frameworkDomains"
 
 const rejection = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
@@ -49,7 +50,7 @@ describe("D1 framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(D1_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage", "0025_notifications", "0026_quotas"])
+    expect(D1_FRAMEWORK_MIGRATIONS).toEqual(FRAMEWORK_DOMAINS.map((domain) => `${domain}/0001_baseline`))
     expect(Object.isFrozen(D1_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(D1_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -70,9 +71,12 @@ describe("D1 framework schema", () => {
   })
 })
 
+const DOMAINS = FRAMEWORK_DOMAINS.join(", ")
+const COMMAND = "Fix: run `xonava migrate apply --yes`, or name in `domains` only the domains this application uses."
+const noSchema = (table: string) => `D1 framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${DOMAINS}). ${COMMAND}`
+
 describe("assertD1FrameworkSchemaVersion", () => {
   const all = D1_FRAMEWORK_MIGRATIONS.map((migration_id) => ({ migration_id }))
-  const allMissing = D1_FRAMEWORK_MIGRATIONS.join(", ")
 
   it("passes when every reference migration is recorded, reading the default table", async () => {
     const database = scripted(true, [...all, { migration_id: "0099_later" }])
@@ -88,29 +92,30 @@ describe("assertD1FrameworkSchemaVersion", () => {
 
   it("names the missing table and every required migration without reading it", async () => {
     const database = scripted(false)
-    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
+    await rejection(assertD1FrameworkSchemaVersion(database), noSchema("xonava_schema_version"))
     expect(database.calls).toHaveLength(1)
   })
 
-  it("names the migrations that are not recorded", async () => {
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_assertion_retention, 0013_workflow_children, 0014_indexes_and_retention, 0015_dispatch_indexes, 0016_audit_chain, 0017_tenant_fairness, 0018_audit_reason, 0019_approvals, 0020_machine_identity, 0021_webhooks, 0022_data_governance, 0023_trace_context, 0024_audit_coverage, 0025_notifications, 0026_quotas (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all, () => ({}))), `D1 framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
+  it("names the domains that are not recorded, with their migrations", async () => {
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.filter((row) => !/^(cache|quotas)\//.test(row.migration_id)))), `D1 framework schema is missing the domains cache, quotas (not recorded in xonava_schema_version: cache/0001_baseline, quotas/0001_baseline). ${COMMAND}`)
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, [])), `D1 framework schema is missing the domains ${DOMAINS} (not recorded in xonava_schema_version: ${D1_FRAMEWORK_MIGRATIONS.join(", ")}). ${COMMAND}`)
   })
 
   it("treats a binding that returns no results envelope for the probe as a missing table", async () => {
     const database: D1SchemaVersionDatabase = { prepare: () => ({ bind: () => ({ all: async () => ({}) }) }) }
-    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
+    await rejection(assertD1FrameworkSchemaVersion(database), noSchema("xonava_schema_version"))
   })
 
-  it("checks an explicit list of required migrations", async () => {
-    await expect(assertD1FrameworkSchemaVersion(scripted(true, [{ migration_id: "0001_framework" }]), { requiredMigrations: ["0001_framework"] })).resolves.toBeUndefined()
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all), { requiredMigrations: ["0007_next", "0001_framework"] }), "D1 framework schema is missing reference migrations: 0007_next (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+  it("checks only the selected domains and the ones they need", async () => {
+    const held = ["base", "legal-holds", "jobs"].map((name) => ({ migration_id: `${name}/0001_baseline` }))
+    await expect(assertD1FrameworkSchemaVersion(scripted(true, held), { domains: ["jobs"] })).resolves.toBeUndefined()
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, held), { domains: ["schedules"] }), "D1 framework schema is missing the domains schedules (not recorded in xonava_schema_version: schedules/0001_baseline). Fix: run `xonava migrate apply --domains schedules --yes`, or name in `domains` only the domains this application uses.")
   })
 
   it("rejects unsafe names and malformed required lists before querying", async () => {
     const database = scripted(true, all)
     await rejection(assertD1FrameworkSchemaVersion(database, { table: "x\";--" }), "Unsafe D1 table name")
-    await rejection(assertD1FrameworkSchemaVersion(database, { requiredMigrations: "0001_framework" as never }), "D1 required framework migrations must be a non-empty list of distinct migration ids")
+    await rejection(assertD1FrameworkSchemaVersion(database, { domains: "jobs" as never }), "Framework domains must be a non-empty list")
     expect(database.calls).toEqual([])
   })
 
@@ -121,6 +126,6 @@ describe("assertD1FrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_versions"])
-    await rejection(createD1FrameworkSchemaCheck(scripted(false)).check(), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
+    await rejection(createD1FrameworkSchemaCheck(scripted(false)).check(), noSchema("xonava_schema_version"))
   })
 })

@@ -33,5 +33,5 @@ const MYSQL_OUTBOX_RETENTION_DIALECT={
   affectedRows:getMySqlAffectedRows,
 }
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleMySqlOutboxSink} writes; see OutboxTableRetention. */
-export const createDrizzleMySqlOutboxTableRetention=(db:MySqlDatabaseLike,table:AnyMySqlTable,options:OutboxTableRetentionOptions):OutboxTableRetentionPort=>new OutboxTableRetention(db as never,table,MYSQL_OUTBOX_RETENTION_DIALECT,options)
+export const createDrizzleMySqlOutboxTableRetention=(db:MySqlDatabaseLike,table:AnyMySqlTable,options:OutboxTableRetentionOptions):OutboxTableRetentionPort=>explainMissingDomain(new OutboxTableRetention(db as never,table,MYSQL_OUTBOX_RETENTION_DIALECT,options),"mysql")
 export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"

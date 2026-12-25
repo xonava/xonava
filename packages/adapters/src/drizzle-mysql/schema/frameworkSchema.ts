@@ -208,7 +208,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     mac: id("mac", 64).notNull(),
   }, (t) => [primaryKey({ columns: [t.scope, t.throughSeq] })])
 
-  // One row per chain, taken by writers that link in their transaction and by the chainer (0025, opt-in).
+  // One row per chain, taken by writers that link in their transaction and by the chainer (opt-in).
   const auditChainHeads = table(names.auditChainHeads, {
     scope: id("scope", 110).primaryKey(),
     seq: bigintNumber("seq").notNull(),
@@ -226,7 +226,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     aggregateType: id("aggregate_type", 100).notNull(),
     aggregateId: id("aggregate_id", 100).notNull(),
     payload: json("payload").notNull(),
-    // Sealed outbox rows (0025, opt-in): null on a row written without a sealer. A sealed row keeps the provenance its seal covers.
+    // Sealed outbox rows (opt-in): null on a row written without a sealer. A sealed row keeps the provenance its seal covers.
     seal: id("seal", 70),
     sealKid: id("seal_kid", 64),
     sealedProvenance: json("sealed_provenance"),

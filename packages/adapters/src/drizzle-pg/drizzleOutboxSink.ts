@@ -137,7 +137,7 @@ export function createDrizzleOutboxSinkFactory(
 
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleOutboxSink} writes; see OutboxTableRetention. */
 export function createDrizzlePgOutboxTableRetention(db: DrizzleSessionLike, table: AnyPgTable, options: OutboxTableRetentionOptions): OutboxTableRetentionPort {
-  return new OutboxTableRetention(db as never, table, PG_OUTBOX_RETENTION_DIALECT, options)
+  return explainMissingDomain(new OutboxTableRetention(db as never, table, PG_OUTBOX_RETENTION_DIALECT, options), "postgres")
 }
 
 const PG_OUTBOX_RETENTION_DIALECT = {

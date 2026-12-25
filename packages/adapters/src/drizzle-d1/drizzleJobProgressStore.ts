@@ -18,7 +18,7 @@ export interface D1JobProgressFenceColumns {
   leaseExpiresAt: string
 }
 
-/** The shipped jobs table's columns (`migrations/d1/0010_remaining_framework_tables.sql`). */
+/** The shipped jobs table's columns (`migrations/d1/jobs`). */
 const DEFAULT_FENCE_COLUMNS: D1JobProgressFenceColumns = { id: "id", status: "status", workerId: "lease_owner", claimToken: "claim_token", attempt: "attempts", leaseExpiresAt: "lease_expires_at" }
 
 export interface DrizzleD1JobProgressStoreOptions {

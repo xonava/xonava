@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe } from "vitest"
 import {
-  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, registerMySqlApprovalEntities, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
+  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, mysqlGovernanceScrubTables, registerMySqlApprovalEntities, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
   DrizzleMySqlJobProgressStore, DrizzleMySqlQuotaStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
@@ -43,8 +43,8 @@ describe("MySQL legal holds", () => {
     const persistence = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never })
     const holdStore = createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds)
     harness = {
-      scrubber: createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
-      sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }, { fieldEncryption }),
+      scrubber: createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables)),
+      sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables), { fieldEncryption }),
       dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
       reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "quota_windows", "quota_receipts", "atomic_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
       webhooks: createDrizzleMySqlWebhookStore(db as never, tables), persistence: persistence as never,

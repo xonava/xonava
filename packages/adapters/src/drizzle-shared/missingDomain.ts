@@ -44,7 +44,9 @@ const explaining = (method: Method, database: FrameworkDatabase): Method => func
 export function explainMissingDomain<T extends object>(store: T, database: FrameworkDatabase): T {
   const frozen = Object.isFrozen(store)
   const target = frozen ? { ...store } : store
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(target))) {
+  const parent = Object.getPrototypeOf(target) as object
+  const members = { ...(parent === Object.prototype ? {} : Object.getOwnPropertyDescriptors(parent)), ...Object.getOwnPropertyDescriptors(target) }
+  for (const [key, descriptor] of Object.entries(members)) {
     if (key !== "constructor" && typeof descriptor.value === "function") Object.defineProperty(target, key, { ...descriptor, value: explaining(descriptor.value as Method, database) })
   }
   return frozen ? Object.freeze(target) : target

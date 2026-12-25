@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
-import { createDrizzleD1Adapter, createDrizzleD1GovernanceScrubber, createDrizzleD1NotificationStore, createDrizzleD1OutboxStore, createDrizzlePersistenceProvider, D1AtomicRecordBackend, DrizzleEntityRegistry, registerNotificationEntities, registerWebhookEntities } from "@xonava/adapters/drizzle-d1"
+import { createDrizzleD1Adapter, createDrizzleD1GovernanceScrubber, d1GovernanceScrubTables, createDrizzleD1NotificationStore, createDrizzleD1OutboxStore, createDrizzlePersistenceProvider, D1AtomicRecordBackend, DrizzleEntityRegistry, registerNotificationEntities, registerWebhookEntities } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 import { defineNotificationScenarios, mapNotificationOutboxRecord } from "../shared/notifications.js"
@@ -28,7 +28,7 @@ describe("D1 notifications", () => {
     store: () => createDrizzleD1NotificationStore(drizzle(fixture.db as never)),
     batch: () => persistence,
     delivery: () => createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: fixture.db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` })),
-    scrubber: () => createDrizzleD1GovernanceScrubber(drizzle(fixture.db as never) as never, { notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }),
+    scrubber: () => createDrizzleD1GovernanceScrubber(drizzle(fixture.db as never) as never, d1GovernanceScrubTables(schema)),
     outboxRows: async (id) => ((await fixture.db.prepare("SELECT id, payload FROM outbox_events WHERE aggregate_id = ?").bind(id).all()).results as { id: string; payload: string }[]).map((row) => ({ id: row.id, payload: JSON.parse(row.payload) })),
   })
 })

@@ -1,7 +1,7 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/node-postgres"
-import { PgAtomicRecordBackend, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, createDrizzlePgOutboxSealing, createDrizzlePgOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-pg"
+import { PgAtomicRecordBackend, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, pgGovernanceScrubTables, createDrizzlePgOutboxSealing, createDrizzlePgOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { createOutboxSealer, type DurableOutboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRecord } from "@xonava/core/events"
 import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
@@ -45,7 +45,7 @@ describe("PostgreSQL sealed outbox", () => {
       const [row] = (await db.select().from(outbox)).filter((candidate) => candidate.id === id)
       return { ...sealRecord(id), id: row!.id, type: row!.eventType, version: row!.eventVersion, payload: row!.payload, provenance: row!.provenance as never, occurredAt: row!.occurredAt, seal: undefined, ...outboxRowSeal(row!) } as DurableOutboxRecord
     },
-    scrubber: () => createDrizzlePgGovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
+    scrubber: () => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(createPgFrameworkSchema({ schema: SCHEMA })), { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await pool.query(text(statement), params) },
     query: async (statement, params = []) => (await pool.query(text(statement), params)).rows,
     editDelivery: async (messageId, edit) => {

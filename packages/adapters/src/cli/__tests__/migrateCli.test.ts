@@ -4,8 +4,9 @@ import { harness, type Harness } from "../../../../core/src/admin/__tests__/admi
 import { EXIT, parseCommandLine, renderResult, runCli, UsageError, usage } from ".."
 
 const ids = ["0001_a", "0002_b", "0003_c"]
+const domains = [{ name: "base", selected: true, applied: true }, { name: "jobs", selected: true, applied: false }, { name: "cache", selected: false, applied: false }]
 const view = (overrides: Partial<SchemaStatusView> = {}): SchemaStatusView => ({
-  dialect: "postgres", state: "pending", migrations: ids.map((id, index) => ({ id, applied: index === 0 })), pending: ["0002_b", "0003_c"], unknown: [], canApply: true, ...overrides,
+  dialect: "postgres", state: "pending", migrations: ids.map((id, index) => ({ id, applied: index === 0 })), domains, pending: ["0002_b", "0003_c"], unknown: [], canApply: true, ...overrides,
 })
 const current = view({ state: "current", migrations: ids.map((id) => ({ id, applied: true })), pending: [], columns: { ok: true } })
 const done: SchemaApplyResult = { applied: true, state: "current", migrations: ["0002_b", "0003_c"], remaining: [] }
@@ -47,7 +48,7 @@ describe("parseCommandLine: migrate and doctor", () => {
   it("lists the commands and the flag in the usage text", () => {
     const text = usage()
     expect(text).toContain("migrate status")
-    expect(text).toContain("migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]")
+    expect(text).toContain("migrate apply                Create the framework tables that are missing [confirm unless --dry-run]")
     expect(text).toContain("doctor")
     expect(text).toContain("--dry-run")
   })
@@ -58,7 +59,7 @@ describe("migrate status", () => {
     const { config, ports } = setup()
     const r = await run(config, ["--config", "c", "migrate", "status"])
     expect(r.code).toBe(EXIT.notApplied)
-    expect(r.out).toBe(["dialect: postgres", "state: pending", "migrations:", "  0001_a  applied", "  0002_b  pending", "  0003_c  pending", "run `xonava migrate apply --yes` to apply the pending migrations", ""].join("\n"))
+    expect(r.out).toBe(["dialect: postgres", "state: pending", "domains: base (applied), jobs (missing), cache (not selected)", "migrations:", "  0001_a  applied", "  0002_b  pending", "  0003_c  pending", "run `xonava migrate apply --yes` to apply the pending migrations", ""].join("\n"))
     expect(r.err).toBe("")
     expect(ports.apply).not.toHaveBeenCalled()
   })
@@ -134,9 +135,22 @@ describe("migrate apply", () => {
     expect(refused.code).toBe(EXIT.notApplied)
     expect(refused.out).toContain("apply would be refused: newer framework schema")
   })
-  it("--dry-run shows a note for an apply that will run in a special way", async () => {
-    const r = await run(setup({ status: view({ state: "unversioned", canApply: true, reason: "idempotent" }) }).config, ["--config", "c", "migrate", "apply", "--dry-run"])
-    expect(r.out).toContain("note: idempotent")
+  it("--dry-run says that a 0.14 database is adopted", async () => {
+    const r = await run(setup({ status: view({ state: "adoptable", canApply: true, reason: "the schema of 0.14" }) }).config, ["--config", "c", "migrate", "apply", "--dry-run"])
+    expect(r.out).toContain("apply would record the tables of 0.14 and run 0002_b, 0003_c\nnote: the schema of 0.14")
+  })
+  it("passes the selected domains on, for status, apply and the dry run", async () => {
+    const { config, ports } = setup()
+    await run(config, ["--config", "c", "migrate", "status", "--domains", "jobs"])
+    await run(config, ["--config", "c", "migrate", "apply", "--domains", "jobs, cache", "--yes"])
+    await run(config, ["--config", "c", "migrate", "apply", "--domains", "cache", "--dry-run"])
+    expect(ports.status.mock.calls.map(([request]: unknown[]) => request)).toEqual([{ domains: ["jobs"] }, { domains: ["cache"] }])
+    expect(ports.apply.mock.calls.map(([request]: unknown[]) => request)).toEqual([{ domains: ["jobs", "cache"] }])
+  })
+  it("says which domains an adoption recorded", async () => {
+    const adopted: SchemaApplyResult = { applied: true, state: "current", migrations: [], remaining: [], adopted: ["base", "jobs"] }
+    expect((await run(setup({ apply: adopted }).config, ["--config", "c", "migrate", "apply", "--yes"])).out).toBe("recorded the domains this database already held: base, jobs\n")
+    expect((await run(setup({ apply: { ...adopted, migrations: ["quotas/0001_baseline"] } }).config, ["--config", "c", "migrate", "apply", "--yes"])).out).toBe("recorded the domains this database already held: base, jobs\napplied 1 migration(s): quotas/0001_baseline\n")
   })
   it("reports the failed migration and what was and was not applied, exit 1", async () => {
     const failed: SchemaApplyResult = { applied: false, reason: "MIGRATION_FAILED", state: "pending", migrations: ["0002_b"], remaining: ["0003_c", "0004_d"], failed: { id: "0003_c", message: "syntax error" } }
@@ -145,9 +159,9 @@ describe("migrate apply", () => {
     expect(r.err).toBe(["migration 0003_c failed: syntax error", "the run stopped there; later migrations were not tried", "applied before the stop: 0002_b", "not applied: 0003_c, 0004_d", ""].join("\n"))
   })
   it.each([
-    ["SCHEMA_LOCKED", "another apply is running"], ["SCHEMA_AHEAD", "newer framework schema"], ["SCHEMA_UNVERSIONED", "without a schema version record"], ["SCHEMA_INCONSISTENT", "out of order"],
-  ])("exits 5 and explains a refusal (%s)", async (reason, text) => {
-    const r = await run(setup({ apply: { applied: false, reason, migrations: [], remaining: ["0002_b"] } }).config, ["--config", "c", "migrate", "apply", "--yes"])
+    ["SCHEMA_LOCKED", undefined, "another apply is running"], ["SCHEMA_OUTDATED", "run 0.14 first", "not applied (SCHEMA_OUTDATED): run 0.14 first"],
+  ])("exits 5 and explains a refusal (%s)", async (reason, explanation, text) => {
+    const r = await run(setup({ apply: { applied: false, reason, ...(explanation === undefined ? {} : { explanation }), migrations: [], remaining: ["0002_b"] } }).config, ["--config", "c", "migrate", "apply", "--yes"])
     expect(r.code).toBe(EXIT.notApplied)
     expect(r.err).toContain(text)
     expect(r.err).toContain("not applied: 0002_b")

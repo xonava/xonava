@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { getTableColumns, sql, type AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -22,7 +23,7 @@ export function createDrizzleD1AssertionRetention(db: DrizzleSessionLike, table:
   if (!createdAtMs) throw new ConfigurationError("D1 assertion retention requires a createdAtMs column")
   // Fail closed: the guard writes epoch milliseconds, so any other column type would compare against the wrong representation.
   if (createdAtMs.columnType !== "SQLiteInteger") throw new ConfigurationError(UNSUPPORTED_CREATED_AT_MS)
-  return {
+  return explainMissingDomain({
     /** Deletes up to `limit` guard rows older than `olderThanMs` (or never stamped) by the database clock. */
     async prune(request: AuditPruneRequest): Promise<AuditPruneResult> {
       const { olderThanMs, limit } = validateAuditPrune(request)
@@ -31,5 +32,5 @@ export function createDrizzleD1AssertionRetention(db: DrizzleSessionLike, table:
       const result = await db.delete(table).where(sql`rowid IN (SELECT rowid FROM ${table} WHERE ${expired} LIMIT ${limit})`)
       return { deleted: getAffectedRows(result) }
     },
-  }
+  }, "d1")
 }
