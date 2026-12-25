@@ -182,6 +182,8 @@ export interface CrudOptions<
   includes?: import("./includes").CrudIncludeConfig
   /** Declared by the entity: the anonymous reads a route bound public may serve. Never taken from a request. */
   publicRead?: import("@xonava/core/entity").EntityPublicReadConfig
+  /** Where committed writes signal the entity's live topics; absent: they do not. */
+  live?: { readonly bus: import("@xonava/core/live").LiveBus }
 }
 
 /** Upper bound on the offset page number accepted from callers. */
@@ -233,6 +235,8 @@ export type CrudShared<
   ) => string[] | Promise<string[]>
   /** The tags a cached read depends on; a detail read passes the row id. */
   buildReadTags: (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => string[]
+  /** The live signal of this entity's write handlers; present when the entity opted in. */
+  writeLive?: import("../createFrameworkWriteHandler").WriteHandlerLive<unknown>
   resolveDefaultSort: () =>
     import("@xonava/core/query").SortSpec[] | undefined
   enforceReadRateLimit: (
@@ -243,7 +247,7 @@ export type CrudShared<
     context: RequestContext
   ) => Promise<void>
   enforceReadAccess: (
-    request: Request,
+    request: Request | undefined,
     context: RequestContext,
     /** Present for a public route: the read runs as the anonymous principal under the declared public policies. */
     publicAccess?: import("./publicRead").PublicReadAccess,

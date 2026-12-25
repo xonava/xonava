@@ -97,6 +97,26 @@ describe("import job", () => {
     expect(batches).toBe(3)
   })
 
+  it("ends every batch it wrote in, whatever stops it, and an error there changes nothing", async () => {
+    const ended = async (options: Partial<BulkImportOptions>, given = fakeTarget(), endBatch?: () => Promise<void>) => {
+      const setup = importRun(csv, options, given)
+      const written: number[] = []
+      given.target.endBatch = async (session) => { expect(session).toBe("session"); written.push(given.log.length); await endBatch?.() }
+      const outcome = await setup.run().catch((error: unknown) => (error as Error).message)
+      return { written, outcome }
+    }
+    expect((await ended({})).written).toEqual([2, 4, 5])
+    expect((await ended({ onError: "stop" })).written).toEqual([2])
+    let writes = 0
+    expect(await ended({}, fakeTarget({ crash: () => { writes += 1; if (writes === 3) throw new Error("crash") } }))).toEqual({ written: [2, 4], outcome: "crash" })
+    let batches = 0
+    expect((await ended({}, fakeTarget({ allowed: () => (batches += 1) <= 1 }))).written).toEqual([2])
+    expect((await ended({}, fakeTarget({ allowed: () => false }))).written).toEqual([])
+    const failing = await ended({}, fakeTarget(), async () => { throw new Error("bus") })
+    expect(failing).toMatchObject({ written: [2, 4, 5], outcome: { success: true } })
+    expect((await ended({}, fakeTarget(), () => { throw new Error("bus") })).outcome).toMatchObject({ success: true })
+  })
+
   it("stops at a batch boundary when the job is no longer running, was retaken, or was claimed again", async () => {
     for (const change of [{ status: "cancelled" }, { currentAttempt: 2 }, { claimToken: "claim-2" }]) {
       const setup = importRun()

@@ -1,5 +1,8 @@
 import { observeHttpRequest, operationTracing } from "./httpTelemetry"
-import type { ApprovalService } from "@xonava/core/approval"
+import type { ApprovalService, ApprovalView } from "@xonava/core/approval"
+import type { CacheAdapter } from "@xonava/core/cache"
+import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import type { LiveBus } from "@xonava/core/live"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
 import { ConfigurationError, UnauthorizedError } from "@xonava/core/domain"
@@ -9,7 +12,8 @@ import { createTenantScopedPersistenceProvider, type PersistenceProvider } from 
 import type { RateLimitConfig, RateLimitStore } from "@xonava/core/rate-limit"
 import { z } from "zod"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { createFrameworkWriteHandler, type CrudScopeConfig } from "./createFrameworkWriteHandler"
+import { createFrameworkWriteHandler, type CrudScopeConfig, type WriteHandlerLive } from "./createFrameworkWriteHandler"
+import { invalidateEntityCache } from "./entityLive"
 import { admitModuleAction, resolveEndpointRequestContext } from "./customEndpoint"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { resolveRequestMetadata, parseUniqueQueryParameters } from "./requestBody"
@@ -45,6 +49,15 @@ export interface ApprovalHandlerOptions {
   /** Applied to the five writes. */
   readonly rateLimit?: { config: RateLimitConfig }
   readonly getRateLimitStore?: () => Promise<RateLimitStore>
+  /**
+   * Opt-in: an applied proposal signals the live topics of its target's entity, after that entity's cache in the scope is retired.
+   * `entities` names them by the `resourceType` that the approval's `capture` answers, and its `resourceId` must be the record's id.
+   */
+  readonly live?: {
+    readonly bus: LiveBus
+    readonly entities: Readonly<Record<string, CompiledEntityDefinition<any, any, any, any, any, any, any>>>
+    readonly getCacheAdapter: () => Promise<CacheAdapter>
+  }
 }
 
 const id = z.string().min(1).max(100)
@@ -77,6 +90,16 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
     return view
   }
 
+  const live: WriteHandlerLive<ApprovalView> | undefined = options.live && {
+    bus: options.live.bus,
+    changed: ({ result, context }) => {
+      const { entities, getCacheAdapter } = options.live!
+      const { resourceType, resourceId } = result?.target ?? {}
+      const definition = resourceType !== undefined && Object.hasOwn(entities, resourceType) ? entities[resourceType] : undefined
+      return definition && { entity: definition, ids: [resourceId!], invalidate: () => invalidateEntityCache({ definition, context, getCacheAdapter }) }
+    },
+  }
+
   function write(name: "propose" | "approve" | "reject" | "withdraw" | "apply", body: z.ZodType | undefined, run: (environment: OperationEnvironment, input: never) => Promise<unknown>): Handler {
     const args = {
       adapterDeps: options.adapterDeps, requestNormalization: options.requestNormalization, scope: options.scope, moduleKey, action: name, routeKey: `${moduleKey}.${name}`,
@@ -95,6 +118,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
       // The receipt names the proposal, or for a new one the operation proposed.
       resolveResourceIdentity: ({ input }: { input: { approvalId?: string; operationKey?: string } }) => ({ entity: "approval", id: input.approvalId ?? input.operationKey! }),
       recoverCommittedResponse: async ({ resource, context }: { resource: { id: string }; context: RequestContext }) => (name === "propose" ? null : await rebuilt(context, resource.id)) as never,
+      ...(name === "apply" && live !== undefined ? { live } : {}),
       ...(name === "propose" ? { toResponse: (view: unknown) => frameworkJson(view, { status: 201 }) } : {}),
     }
     writeRunners.set(args, (context, input) => run(context, input as never))

@@ -1,5 +1,6 @@
 import { unrelatedKeySession } from "./restrictedKey"
 import { createApprovalService } from "@xonava/core/approval"
+import { defineEntity } from "@xonava/core/entity"
 import type { IdempotencyPort } from "@xonava/core/events"
 import { createOperation } from "@xonava/core/operation"
 import { type VersionedEntityDescriptor } from "@xonava/core/persistence"
@@ -146,6 +147,25 @@ describe("approval HTTP handlers", () => {
     expect(listed.body.rows).toHaveLength(1)
     expect((await t.call("list", { as: "bob", query: "?pageSize=101" })).status).toBe(400)
     expect((await t.call("list", { as: "bob", query: "?extra=1" })).status).toBe(400)
+  })
+
+  it("an applied change retires its entity's cache and then tells live clients; no other step does", async () => {
+    const steps: unknown[] = []
+    const order = defineEntity({ moduleKey: "sales", entity: { ...ORDER, fields: { ...ORDER.fields, version: { type: "number" } } } as never, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, audit: false, cache: { tag: "orders-tag" }, routes: { create: false, update: false, delete: false } })
+    const cache = { capabilities: { tagGenerationConsistency: "linearizable", coherenceScope: "shared" }, getTagGeneration: async () => "0", advanceTagGeneration: async (tag: string) => { steps.push(tag); return "1" } }
+    const run = async (entities: Record<string, typeof order>) => {
+      steps.length = 0
+      const t = setup({ live: { bus: { publish: async (scopeId, messages) => { steps.push([scopeId, messages.map(({ topic }) => topic)]) }, subscribe: async () => async () => undefined }, entities, getCacheAdapter: async () => cache as never } })
+      await t.seed()
+      const { id, inputDigest } = (await t.call("propose", { body: { operationKey: "orders.amount", input: { amount: 7 } } })).body as { id: string; inputDigest: string }
+      await t.call("approve", { as: "bob", id, body: { inputDigest } }); expect(steps).toEqual([])
+      expect((await t.call("apply", { as: "carol", id, body: { inputDigest } })).status).toBe(200)
+    }
+    await run({ order })
+    expect(steps.at(-1)).toEqual([encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" }), ["entity.list?entity=sales%3Aorders", "entity.record?entity=sales%3Aorders&id=o-1"]])
+    expect(steps.slice(0, -1).length).toBeGreaterThan(0); expect(JSON.stringify(steps.slice(0, -1))).toContain("orders-tag")
+    // A target that is not named.
+    await run({ invoice: order }); expect(steps).toEqual([])
   })
 
   it("applies under the proposer's policies, not the applying caller's", async () => {

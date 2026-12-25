@@ -2,6 +2,8 @@ import { uuidv7 } from "uuidv7"
 import { BulkJobError, type BulkDefinition, type BulkImportDefinition, type BulkPageSource, type BulkRowInput, type BulkRowPlan, type BulkRowResult, type BulkRowTarget } from "@xonava/core/bulk"
 import { ConfigurationError, ForbiddenError, FrameworkCoreError, Predicate, createAbacAuthorizer, principalRestriction, type PredicateNode, type RequestContext } from "@xonava/core/domain"
 import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import { MAX_LIVE_BATCH_MESSAGES, publishLiveSignals, type LiveBus, type LiveMessage } from "@xonava/core/live"
+import type { TelemetryPort } from "@xonava/core/telemetry"
 import type { DurableExecutionAuthorityV1 } from "@xonava/core/security"
 import { canonicalJsonString } from "@xonava/core/serialization"
 import type { FrameworkRequestNormalization } from "../server"
@@ -56,8 +58,11 @@ export function createBulkPorts(args: {
   const { compiled, definition, runtime, sessions } = args
   const moduleKey = definition.moduleKey
   const injected = new WeakMap<Request, TrustedSession>()
+  // One signal for a batch of rows instead of one for each: the handlers hand theirs to this buffer, and `endBatch` sends them.
+  const signals = runtime.live === undefined ? undefined : createSignalBuffer(runtime.live.bus, runtime.adapterDeps.telemetry)
   const internalRuntime: CrudRuntime = {
     ...runtime,
+    ...(signals ? { live: { bus: signals.bus } } : {}),
     // A job has no browser, so there is no cross-site request to defend against; the session comes from the stored authority.
     scope: { ...runtime.scope, csrfRequired: false },
     requestNormalization: {
@@ -220,6 +225,8 @@ export function createBulkPorts(args: {
         : await writes.update(request(session, `/${encodeURIComponent(plan.id)}`, init), { params: Promise.resolve({ id: plan.id }) })
       return outcome(response, rules)
     },
+
+    ...(signals ? { endBatch: ({ context }: BulkSession) => signals.flush(context.scopeId) } : {}),
   }
 
   const source: BulkPageSource<BulkSession> = {
@@ -241,6 +248,31 @@ export function createBulkPorts(args: {
   }
 
   return { target, source, options, assertModuleAction }
+}
+
+/** Collects the signals of committed rows by scope, each topic once. A full buffer is sent at once, so no signal is dropped. */
+function createSignalBuffer(bus: LiveBus, telemetry: TelemetryPort | undefined) {
+  const buffered = new Map<string, Map<string, LiveMessage>>()
+  const flush = async (scopeId: string): Promise<void> => {
+    const messages = buffered.get(scopeId)
+    if (!messages) return
+    buffered.delete(scopeId)
+    await publishLiveSignals(bus, scopeId, [...messages.values()], telemetry ? { telemetry } : {})
+  }
+  return {
+    flush,
+    bus: {
+      async publish(scopeId: string, messages: readonly LiveMessage[]): Promise<void> {
+        for (const message of messages) {
+          let scope = buffered.get(scopeId)
+          if (!scope) buffered.set(scopeId, scope = new Map())
+          scope.set(message.topic, message)
+          if (scope.size >= MAX_LIVE_BATCH_MESSAGES) await flush(scopeId)
+        }
+      },
+      subscribe: (listener) => bus.subscribe(listener),
+    } satisfies LiveBus,
+  }
 }
 
 /** The importable column an issue list points at; nothing else of the issue is kept. */

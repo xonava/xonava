@@ -197,6 +197,10 @@
       "types": "./dist/live/index.d.ts",
       "default": "./dist/live/index.js"
     },
+    "./live-client": {
+      "types": "./dist/live-client/index.d.ts",
+      "default": "./dist/live-client/index.js"
+    },
     "./machine-identity": {
       "types": "./dist/machine-identity/index.d.ts",
       "default": "./dist/machine-identity/index.js"

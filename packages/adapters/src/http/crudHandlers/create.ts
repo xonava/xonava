@@ -271,6 +271,7 @@ export function createCreateHandler<
       return { body, originalBody: body, id: uuidv7() }
     },
     ...(shared.invalidateTags ? { invalidateTags: shared.invalidateTags } : {}),
+    ...(shared.writeLive ? { live: shared.writeLive } : {}),
      toResponse: (result) => frameworkJson("record" in result ? result.record : result, { status: 201 }),
   })
 }

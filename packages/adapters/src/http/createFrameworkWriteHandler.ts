@@ -1,3 +1,4 @@
+import { publishLiveChange, type LiveBus, type LiveEntityChange, type PublishLiveChangeOptions } from "@xonava/core/live"
 import type { SpanHandle } from "@xonava/core/telemetry"
 import { observeHttpRequest, operationTracing } from "./httpTelemetry"
 import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
@@ -189,6 +190,20 @@ function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: 
   return key
 }
 
+/**
+ * The live signal of a write. It is sent after the commit and after the cache invalidation, so a client that reads at once does not
+ * get the old answer, and again when a retry finds the write committed but not completed. It cannot fail the write.
+ */
+export interface WriteHandlerLive<TResult> {
+  readonly bus: LiveBus
+  /**
+   * What the write changed. `result` is `null` when a retry could not read it again; `resource` is the one of the commit receipt.
+   * `invalidate` runs before the signal, for cached answers the handler's own `invalidateTags` does not cover.
+   */
+  readonly changed: (args: { readonly result: TResult | null; readonly resource?: IdempotencyResourceIdentity; readonly context: RequestContext }) =>
+    (LiveEntityChange & Pick<PublishLiveChangeOptions, "invalidate">) | undefined
+}
+
 export function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
   return scope.csrfRequired ?? scope.scope !== "public"
 }
@@ -242,6 +257,8 @@ export function createFrameworkWriteHandler<
     context: RequestContext
   }) => Promise<TResult | null>
   toResponse?: (result: TResult) => Response
+  /** Opt-in: tell live clients what a committed write changed. See {@link WriteHandlerLive}. */
+  live?: WriteHandlerLive<TResult>
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
@@ -481,6 +498,19 @@ export function createFrameworkWriteHandler<
           await applicationCacheService(cacheAdapter, true).invalidateTags(invalidationTags)
         }
 
+        /** Resolves when the bus has the signal or is given up on; never rejects. */
+        const signalChange = async (result: TResult | null, resource: IdempotencyResourceIdentity | undefined): Promise<void> => {
+          const { live } = args
+          if (!live) return
+          try {
+            const change = live.changed({ result, ...(resource ? { resource } : {}), context: requestContext })
+            if (change) await publishLiveChange(live.bus, requestContext.scopeId, change, { ...(change.invalidate ? { invalidate: change.invalidate } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) })
+          } catch (error) {
+            // The write is committed: an application callback that throws must not turn it into an error.
+            if (deps.telemetry) emitTelemetry(deps.telemetry, { name: "live.publish.failed", severity: "warn", timestamp: new Date(), attributes: explicitlySafeTelemetryAttributes({ errorType: error instanceof Error ? error.name : "unknown" }) })
+          }
+        }
+
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
         // Set with the reservation: with field encryption, what the idempotency table holds is sealed under the tenant's key.
         let sealing: IdempotencySealing = PLAIN_IDEMPOTENCY
@@ -557,6 +587,7 @@ export function createFrameworkWriteHandler<
             if (resource && args.recoverCommittedResponse) {
               const recovered = await args.recoverCommittedResponse({ resource, context: requestContext })
               if (recovered !== null) {
+                const signalled = signalChange(recovered, resource)
                 const serialized = await serializeBusinessResult(recovered)
                 // Complete the row to establish stable replay for future retries
                 await port.complete({
@@ -566,8 +597,10 @@ export function createFrameworkWriteHandler<
                   ...(resource ? { resource } : {}),
                   ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
                 })
+                await signalled
                 return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
               }
+              const signalled = signalChange(null, resource)
               // A null result is a terminal, authorized recovery outcome (for
               // example, the committed resource was deleted). Persist a stable
               // response so this receipt is replayable on every later retry.
@@ -583,6 +616,7 @@ export function createFrameworkWriteHandler<
                 ...(resource ? { resource } : {}),
                 ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
               })
+              await signalled
               return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
             }
             throw new ConflictError(IDEMPOTENCY_UNREPLAYABLE_MESSAGE)
@@ -686,6 +720,7 @@ export function createFrameworkWriteHandler<
 
           let serializedResponse: SerializedResponse | undefined
           let businessResponse: Response | undefined
+          let committedResult: TResult | undefined
           let result: TResult
           const heartbeat = idempotency
             ? setInterval(() => {
@@ -704,12 +739,17 @@ export function createFrameworkWriteHandler<
               definition,
               input: resolvedInput,
               onBusinessResult: (businessResult) => {
+                committedResult = businessResult
                 businessResponse = args.toResponse ? args.toResponse(businessResult) : frameworkJson(businessResult)
                 return Promise.resolve()
               },
             })
           } catch (error) {
-            if (!idempotency && error && typeof error === "object" && "committed" in error && (error as { committed?: unknown }).committed === true && businessResponse) return businessResponse
+            if (!idempotency && error && typeof error === "object" && "committed" in error && (error as { committed?: unknown }).committed === true) {
+              // Without a receipt no retry will signal this write.
+              await signalChange(committedResult ?? null, resourceIdentity)
+              if (businessResponse) return businessResponse
+            }
             await abandonIdempotency()
             throw error
           } finally {
@@ -728,6 +768,9 @@ export function createFrameworkWriteHandler<
               const serialized = await serializeBusinessResult(result)
               serializedResponse = serialized
               await invalidateAfterCommit()
+              // Started before the receipt is completed, so a crash in between is repaired by the retry, and awaited after it, so a
+              // bus that hangs does not hold the receipt open.
+              const signalled = signalChange(result, resourceIdentity)
               await idempotency.port.complete({
                 ...idempotency.request,
                 token: idempotency.token,
@@ -735,6 +778,7 @@ export function createFrameworkWriteHandler<
                 ...(resourceIdentity ? { resource: resourceIdentity } : {}),
                 ...(!atomicCacheGeneration && invalidationTags ? { invalidations: invalidationTags } : {}),
               })
+              await signalled
              } catch (error) {
                // The durable business-committed marker is already present; do
                // not mutate it when response finalization fails.
@@ -742,6 +786,7 @@ export function createFrameworkWriteHandler<
              }
           } else {
             await invalidateAfterCommit()
+            await signalChange(result, resourceIdentity)
           }
 
           const response = serializedResponse ? deserializeResponse(serializedResponse) : businessResponse ?? (args.toResponse ? args.toResponse(result) : frameworkJson(result))

@@ -105,7 +105,7 @@ describe("delete handler wiring", () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ message: "Deleted" })
     expect(await capture.recoverCommittedResponse({} as never)).toEqual({ success: true })
-    expect(capture.resolveResourceIdentity({ input: { id: "w9" } } as never)).toEqual({ entity: MODULE_KEY, id: "w9" })
+    expect(capture.resolveResourceIdentity({ input: { id: "W9", existing: { id: "w9" } } } as never)).toEqual({ entity: MODULE_KEY, id: "w9" })
   })
 })
 
