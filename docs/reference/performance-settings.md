@@ -49,6 +49,27 @@ is never refused by the repository.
 
 Backend writes need no setting. The counts per operation and adapter are in the [cache specification](../spec/cache.md#backend-writes). A key nonce lives ten value lifetimes; this is fixed.
 
+## Live updates
+
+Set on `createLiveHub({ limits, timings })` or `createDurableLiveScope({ limits, timings })`. Ranges and what happens at each limit are
+in the [guide](../guides/live-updates.md#limits).
+
+| Setting | Default | Set on | What it bounds |
+| --- | --- | --- | --- |
+| `connections`, `connectionsPerPrincipal`, `subscriptionsPerConnection` | 10 000, 20, 100 | `limits` | Connections of one process, of one caller in it, and subscriptions of one connection. |
+| `inboundBytes`, `inboundMessagesPer10s` | 4 096, 200 | `limits` | The size and rate of client messages. |
+| `idleMs`, `outboundBytes` | 90 000, 262 144 | `limits` | How long a silent connection stays, and the bytes that may wait for a slow one. |
+| `recheckMs`, `checkTimeoutMs`, `checkConcurrency` | 60 000, 10 000, 16 | `timings` | How often access is checked again, the time limit of a check, and checks at once. |
+| `coalesceMs` | 50 (0 = send each) | `timings` | The window in which equal signals are sent once. |
+| `heartbeatMs` | 30 000 (range 1 000 to 3 600 000) | `createPostgresLiveBus` | How often the listening connection is tested. |
+| `closeTimeoutMs` | 5 000 (range 1 to 600 000) | `createNodeLiveEndpoint` | How long a client may take to answer a close. |
+| `minIntervalMs` | 0 (= report each) | `createLiveClient`, `subscribe` | The least time between two reports to one subscription. |
+| `baseDelayMs`, `maxDelayMs` | 1 000, 30 000 | `createLiveClient` | The first and the longest limit of the random wait before connecting again. |
+| `connectTimeoutMs`, `gapSpreadMs` | 15 000, 1 000 | `createLiveClient` | How long a connection may take to be ready, and the random time over which a gap is reported. |
+
+Fixed guards: 100 records signalled by one change (then the list only), 256 signals held for one connection (then one `gap`), 1 000 messages per publish, 100 WebSocket control frames per 10
+seconds and connection, 10 seconds for the PostgreSQL bus to connect.
+
 ## Jobs, schedules and workflows
 
 | Setting | Default | Set on | What it bounds |

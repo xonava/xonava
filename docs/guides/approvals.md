@@ -157,3 +157,10 @@ is never applied.
 In `resolveIdentity`, a stored identity whose `actor.kind` is `"service"` is a service account (`actor.id`). Build the
 request context from that identity as it is given: an answer without its restriction is refused. Resolve `enforceAbac`
 from the account's attributes, and answer `null` when you no longer allow the account.
+
+## Live clients
+
+Pass `live`, `getCacheAdapter` and `liveEntities` to `createApprovalHandlers`, and an applied proposal retires the cached answers of
+its target's entity and signals [live clients](live-updates.md#7-entities). `liveEntities` maps the `resourceType` that `capture`
+answers to the entity definition. Without it, an applied proposal leaves cached lists and records of that entity as they are until
+they expire, unless your operation retires them itself (`invalidateEntityCache`).

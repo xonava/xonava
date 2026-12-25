@@ -46,6 +46,10 @@ export const METRIC_NAMES = Object.freeze({
   cacheLookups: define("xonava.cache.lookups", "counter", "{lookup}", L.cacheResult),
   queueDepth: define("xonava.queue.depth", "gauge", "{item}", L.queue),
   queueOldestAge: define("xonava.queue.oldest_age", "gauge", "s", L.queue),
+  liveConnections: define("xonava.live.connections", "gauge", "{connection}"),
+  /** The outcome is why it closed: a name of `LIVE_CLOSE_CODES`, or `client`. */
+  liveConnectionsClosed: define("xonava.live.connections.closed", "counter", "{connection}", L.outcome),
+  liveSignals: define("xonava.live.signals", "counter", "{signal}"),
   /** Reserved for database time; nothing records it yet. */
   databaseDuration: define("xonava.db.duration", "histogram", "s"),
 })

@@ -21,6 +21,7 @@ export interface SeedNames {
   readonly inboxRecords: string | null
   readonly approvals: string
   readonly webhookDeliveries: string
+  readonly notifications: string
 }
 
 /**
@@ -81,6 +82,12 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
     id: d.cat("'whd_'", d.pad(i, 9)), tenant_id: bucket(i, 100, [[10, "'t1'"]], "'t2'"), endpoint_id: d.cat("'whe_'", d.pad(`(${i} % 20)`, 2)), event_id: d.pad(i, 9),
     event_type: "'order.created'", body: "'{}'", status: "'succeeded'", attempts: "1", generation: "1", history: "'[]'",
     created_at: "'2030-01-01T00:00:00.000Z'", updated_at: bucket(i, 200, [[3, "'2020-01-01T00:00:00.000Z'"]], "'2030-01-01T00:00:00.000Z'"),
+  })
+  // notifications: one recipient holds a tenth, all of them unread, so the bounded count has far more to count than its limit; 1.5% expired.
+  await seedTable(d, names.notifications, sizes.records, {
+    id: d.cat("'ntf_'", d.pad(i, 9)), scope_id: "'fscope:v1:tenant:t1'", tenant_id: "'t1'", recipient_id: bucket(i, 10, [[1, "'u1'"]], d.cat("'u-'", `(${i} % 1000)`)), type: "'order.shipped'", payload_version: "1", payload: "'{}'",
+    dedupe_key: d.pad(i, 9), folder: "'inbox'", unread: bucket(i, 10, [[1, "1"]], "0"), created_at: "'2030-01-01T00:00:00.000Z'",
+    expires_at: bucket(i, 200, [[3, "'2020-01-01T00:00:00.000Z'"]], "'2999-01-01T00:00:00.000Z'"),
   })
   await seedTable(d, names.audit, sizes.audit, {
     id: d.cat("'aud-'", d.pad(i, 9)), action: "'update'", resource_type: "'item'", resource_id: d.cat("'r'", i), actor_id: "'a'", actor_type: "'user'",

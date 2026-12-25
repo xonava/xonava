@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, IdempotencyPort, OutboxRecord, OutboxSink } from "@xonava/core/events"
 import type { JobStore, ScheduleStore } from "@xonava/core/execution"
+import { createInMemoryLiveBus, type LiveBus } from "@xonava/core/live"
 import type { AtomicBatchProvider, PersistenceProvider, SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import type { SecretProvider } from "@xonava/core/secrets"
 import type { WorkflowStore } from "@xonava/core/workflow"
@@ -25,6 +26,7 @@ import {
   runOutboxReplayContractTests,
   runPersistenceProviderContractTests,
   runScheduleConcurrencyContractTests,
+  runLiveBusContractTests,
   runSecretProviderConformanceTests,
   runSemanticAtomicBatchContractTests,
   runSemanticAtomicBatchTypedTests,
@@ -144,6 +146,25 @@ describe("shipped contracts fail a broken implementation", () => {
     const provider = { resolve: async () => ({ value: "wf-1" }) } as unknown as SecretProvider
     const { failed } = await failingCases(() => runSecretProviderConformanceTests("broken", () => ({ provider, text: { key: "k", value: "wf-1" }, missingKey: "absent" })))
     expect(failed).toEqual(expect.arrayContaining(["does not show the value when the result is serialized or inspected", "reports a missing secret as not found", "starts no work for a cancelled or expired request"]))
+  })
+
+  it("live bus: one that checks nothing, and one that keeps a stopped listener", async () => {
+    type Listener = Parameters<LiveBus["subscribe"]>[0]
+    const unchecked = () => {
+      const listeners = new Set<Listener>()
+      const bus: LiveBus = { publish: async (scopeId, messages) => { for (const listener of listeners) listener(scopeId, messages) }, subscribe: async (listener) => { listeners.add(listener); return async () => { listeners.delete(listener) } } }
+      return { first: bus, second: bus }
+    }
+    expect((await failingCases(() => runLiveBusContractTests("broken", unchecked))).failed).toEqual(expect.arrayContaining([
+      "refuses a message that is malformed, carries data or uses a reserved kind, and sends none of its batch", "carries a revocation of the framework to every process, and never a copy of one",
+      "keeps a listener that throws from the publisher and from the other listeners", "does not send for a caller that has given up",
+    ]))
+    const leaking = () => {
+      const inner = createInMemoryLiveBus()
+      const bus: LiveBus = { publish: inner.publish.bind(inner), subscribe: async (listener) => { await inner.subscribe(listener); return async () => undefined } }
+      return { first: bus, second: bus }
+    }
+    expect((await failingCases(() => runLiveBusContractTests("broken", leaking))).failed).toEqual(["delivers nothing to a listener that has stopped, and stopping twice is harmless"])
   })
 
   it("I/O deadline: stores whose answers differ from an empty database", async () => {

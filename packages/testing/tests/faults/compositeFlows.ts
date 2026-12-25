@@ -1,4 +1,5 @@
 import { getTableColumns } from "drizzle-orm"
+import { createInMemoryLiveBus } from "@xonava/core/live"
 import { createApprovalHandlers } from "@xonava/adapters/http"
 import { createDrizzleD1IdempotencyStore, createDrizzleD1WebhookStore, DrizzleD1JobProgressStore, registerD1ApprovalEntities, registerWebhookEntities } from "@xonava/adapters/drizzle-d1"
 import { createApprovalService } from "@xonava/core/approval"
@@ -26,7 +27,7 @@ const COMMITS: readonly Commit[] = ["batch", "transaction"]
 const ATOMIC_AUDIT = { auditGuarantee: "atomic", required: true, includeValues: true }
 
 /** The request context of `actorId` for one operation. */
-function requestOf(actorId: string, operationKey: string): RequestContext {
+export function requestOf(actorId: string, operationKey: string): RequestContext {
   const scopeId = encodeExecutionScopeId(SCOPE)
   const issuedAt = new Date(START).toISOString()
   const actor = { id: actorId, kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: issuedAt } } as const
@@ -38,7 +39,7 @@ function requestOf(actorId: string, operationKey: string): RequestContext {
   })
 }
 
-const unrestricted = (request: RequestContext, ...fields: string[]) => createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(fields) })
+export const unrestricted = (request: RequestContext, ...fields: string[]) => createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(fields) })
 const environmentOf = (world: ItemWorld, request?: RequestContext) => createOperationContext({
   persistence: world.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, auditSinkFactory: { create: () => world.auditSink() } as never,
   telemetry: world.telemetry, tracing: world.tracing, ...(request === undefined ? {} : { request }),
@@ -121,7 +122,7 @@ const webhookReceipt = (commit: Commit): Flow => ({
 const approval = (commit: Commit): Flow => ({
   name: `approval applied (${commit})`,
   world: async (recorder) => {
-    const world = await itemWorld(recorder, { commit, audit: ATOMIC_AUDIT, register: (registry) => { registerD1ApprovalEntities(registry, tables) } })
+    const world = await itemWorld(recorder, { commit, audit: ATOMIC_AUDIT, live: () => createInMemoryLiveBus(), register: (registry) => { registerD1ApprovalEntities(registry, tables) } })
     await world.insertItem()
     const { service, handlers } = approvals(world)
     const as = (actorId: string) => environmentOf(world, requestOf(actorId, "approvals"))
@@ -173,6 +174,7 @@ function approvals(world: ItemWorld) {
       },
     },
     requestNormalization: { ...base, routeBindings: Object.freeze(bindings) } as never,
+    liveEntities: { item: world.entity as never },
     auditSinkFactory: () => world.auditSink(),
   })
   return { service, handlers }
@@ -183,7 +185,7 @@ const bulkImport: Flow = {
   name: "bulk import chunk",
   retries: 3,
   world: async (recorder) => {
-    const world = await itemWorld(recorder, { audit: ATOMIC_AUDIT, register: (registry) => { registry.register(bulkItemDescriptor, bulkItems, getTableColumns(bulkItems) as never) } })
+    const world = await itemWorld(recorder, { audit: ATOMIC_AUDIT, live: () => createInMemoryLiveBus(), register: (registry) => { registry.register(bulkItemDescriptor, bulkItems, getTableColumns(bulkItems) as never) } })
     const rawJobs = itemJobs(world)
     const jobs = recorder.wrap(rawJobs, { name: "jobs", ports: ["JobStore"] })
     const progress = recorder.wrap(new DrizzleD1JobProgressStore(world.database.binding as never, { jobColumns: getTableColumns(tables.jobs) as never }), { name: "progress", ports: ["JobProgressPort"] })

@@ -4,6 +4,7 @@
  */
 import { APPROVAL_NAMESPACE } from "@xonava/core/approval"
 import { API_KEY_ENTITY, SERVICE_ACCOUNT_ENTITY } from "@xonava/core/machine-identity"
+import { NOTIFICATION_ENTITY } from "@xonava/core/notifications"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
@@ -109,7 +110,7 @@ export function governedDelete(args: {
   }
   if (entity.governance === undefined) {
     // Framework rows: any hold of their tenant keeps them.
-    const tenantField = entity.namespace === APPROVAL_NAMESPACE ? entity.tenantField : WEBHOOK_ENTITIES.has(name) || name === "xonava.admin:jobs" ? "tenantId" : undefined
+    const tenantField = entity.namespace === APPROVAL_NAMESPACE ? entity.tenantField : TENANT_ENTITIES.has(name) || name === "xonava.admin:jobs" ? "tenantId" : undefined
     if (tenantField !== undefined) {
       const tenant = column(tenantField)
       return Object.freeze({ allowed: tenantNotHeld(tables, tenant), held: sql`NOT ${tenantNotHeld(tables, tenant, false)}`, refusal: () => new LegalHoldError(name) })
@@ -131,7 +132,7 @@ export function governedDelete(args: {
   return Object.freeze({ allowed: sql`(${gate}NOT ${exists})`, held: sql`${exists}`, refusal: () => new LegalHoldError(name) })
 }
 
-const WEBHOOK_ENTITIES: ReadonlySet<string> = new Set([WEBHOOK_ENDPOINT_ENTITY.name, WEBHOOK_DELIVERY_ENTITY.name])
+const TENANT_ENTITIES: ReadonlySet<string> = new Set([WEBHOOK_ENDPOINT_ENTITY.name, WEBHOOK_DELIVERY_ENTITY.name, NOTIFICATION_ENTITY.name])
 /** Machine identity rows name their tenant in an execution scope id. */
 const SCOPED_ENTITIES: ReadonlySet<string> = new Set([SERVICE_ACCOUNT_ENTITY.name, API_KEY_ENTITY.name])
 

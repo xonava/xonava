@@ -1,3 +1,4 @@
+import { withoutNul } from "../drizzle-shared/withoutNul"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
@@ -594,8 +595,8 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       const now = new Date()
        const token = uuidv7()
        const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), lt(this.jobs.attempts!, this.jobs.maxAttempts!), inArray(this.jobs.status!, ["running"]), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: args.error, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: "retrying", attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
-       const result = await this.db.update(this.jobsTable).set({ status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: args.error, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
+       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: withoutNul(args.error), leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: "retrying", attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
+       const result = await this.db.update(this.jobsTable).set({ status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: withoutNul(args.error), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     const affected = getAffectedRows(result) > 0
      if (!affected) return { applied: false, reason: FENCED_OUT }
       const history = await this.recordExecution(args.jobId, "retrying", args.attempt, fence.owner, args.error, now)
@@ -607,7 +608,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const fence = coveringFence(args.fence, "job", args.jobId)
     if (!fence) return { applied: false, reason: FENCED_OUT }
     const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-    const result = await this.db.update(this.jobsTable).set({ status: "retrying", attempts: sql`CASE WHEN ${this.jobs.startedAt!} IS NOT NULL AND ${this.jobs.attempts!} > 0 THEN ${this.jobs.attempts!} - 1 ELSE ${this.jobs.attempts!} END`, nextAttemptAt: args.nextAttemptAt, lastError: args.reason.slice(0, 512), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
+    const result = await this.db.update(this.jobsTable).set({ status: "retrying", attempts: sql`CASE WHEN ${this.jobs.startedAt!} IS NOT NULL AND ${this.jobs.attempts!} > 0 THEN ${this.jobs.attempts!} - 1 ELSE ${this.jobs.attempts!} END`, nextAttemptAt: args.nextAttemptAt, lastError: withoutNul(args.reason.slice(0, 512)), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: FENCED_OUT }
   }
 
@@ -617,8 +618,8 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       const now = new Date()
        const token = uuidv7()
         const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: args.status, lastError: args.error, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: args.status, attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
-       const result = await this.db.update(this.jobsTable).set({ status: args.status, lastError: args.error, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
+       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: args.status, lastError: withoutNul(args.error), completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: args.status, attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
+       const result = await this.db.update(this.jobsTable).set({ status: args.status, lastError: withoutNul(args.error), completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     const affected = getAffectedRows(result) > 0
      if (!affected) return { applied: false, reason: FENCED_OUT }
       const history = await this.recordExecution(args.jobId, args.status, args.attempt, fence.owner, args.error, now)
@@ -632,10 +633,10 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
        if (this.executionHistory === "required") {
          const token = uuidv7()
          try {
-            const historyValues = this.historyValues({ id: token, jobId: args.jobId, attempt: sql`${this.jobs.attempts}`, workerId: "cancellation", status: "cancelled", errorMessage: args.reason ?? null, startedAt: now, finishedAt: now })
+            const historyValues = this.historyValues({ id: token, jobId: args.jobId, attempt: sql`${this.jobs.attempts}`, workerId: "cancellation", status: "cancelled", errorMessage: args.reason === undefined ? null : withoutNul(args.reason), startedAt: now, finishedAt: now })
             const result = await this.db.atomicJobTransition!({
               updateTable: this.jobsTable,
-              updateSet: { status: "cancelled", completedAt: now, lastError: args.reason ?? null, leaseOwner: null, claimToken: token, leaseExpiresAt: null },
+              updateSet: { status: "cancelled", completedAt: now, lastError: args.reason === undefined ? null : withoutNul(args.reason), leaseOwner: null, claimToken: token, leaseExpiresAt: null },
               updateWhere: and(...conditions),
               historyTable: this.executionsTable,
               historyValues,
@@ -648,7 +649,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
        }
        // Best effort: the fenced UPDATE decides first, so a lost race never leaves a history row for a state that did not
       // change. The cancelled row is terminal and immutable, so the attempt read after it is exact.
-      const result = await this.db.update(this.jobsTable).set({ status: "cancelled", completedAt: now, lastError: args.reason ?? null, leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(and(...conditions))
+      const result = await this.db.update(this.jobsTable).set({ status: "cancelled", completedAt: now, lastError: args.reason === undefined ? null : withoutNul(args.reason), leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(and(...conditions))
       if (getAffectedRows(result) === 0) return { applied: false, reason: "INVALID_STATE" }
       const rows = await this.db.select().from(this.jobsTable).where(eq(this.jobs.id!, args.jobId)).limit(1)
       const attempt = ((rows[0] as Record<string, unknown> | undefined)?.attempts as number | undefined) ?? 0
@@ -726,7 +727,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   private async recordExecution(jobId: string, status: string, attempt: number, workerId: string, error: string | undefined, now: Date): Promise<{ token: string; error?: string }> {
     const token = uuidv7()
     try {
-      await this.db.insert(this.executionsTable).values(this.historyValues({ id: token, jobId, attempt, workerId, status, errorMessage: error ?? null, startedAt: now, finishedAt: now }))
+      await this.db.insert(this.executionsTable).values(this.historyValues({ id: token, jobId, attempt, workerId, status, errorMessage: error == null ? null : withoutNul(error), startedAt: now, finishedAt: now }))
       return { token }
     } catch (historyError) {
       if (this.executionHistory === "required") return { token, error: historyFailure(historyError) }
@@ -736,7 +737,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   private async atomicTransition(args: { where: ReturnType<typeof and>; token: string; set: Record<string, unknown>; status: string; attempt: number; workerId: string; error?: string | undefined; jobId: string; now: Date }): Promise<JobTransitionResult> {
     try {
-      const historyValues = this.historyValues({ id: args.token, jobId: args.jobId, attempt: args.attempt, workerId: args.workerId, status: args.status, errorMessage: args.error ?? null, startedAt: args.now, finishedAt: args.now })
+      const historyValues = this.historyValues({ id: args.token, jobId: args.jobId, attempt: args.attempt, workerId: args.workerId, status: args.status, errorMessage: args.error == null ? null : withoutNul(args.error), startedAt: args.now, finishedAt: args.now })
       const result = await this.db.atomicJobTransition!({ updateTable: this.jobsTable, updateSet: args.set, updateWhere: args.where, historyTable: this.executionsTable, historyValues, historyWhere: eq(this.jobs.claimToken!, args.token) })
       return result.applied ? { applied: true, transitionToken: args.token } : { applied: false, reason: FENCED_OUT }
     } catch (error) { return { applied: false, reason: "HISTORY_FAILED", historyError: historyFailure(error) } }

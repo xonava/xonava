@@ -58,6 +58,8 @@ function encodeParameter(value: unknown): Json {
   if (typeof value === "bigint") return { $bigint: value.toString() }
   if (value instanceof ArrayBuffer) return { $bytes: Array.from(new Uint8Array(value)) }
   if (ArrayBuffer.isView(value)) return { $bytes: Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) }
+  // JSON would turn a Date into text, which hides that D1 refuses to bind it.
+  if (value !== null && typeof value === "object") throw new Error(`D1_TYPE_ERROR: Type 'object' not supported for value '${String(value)}'`)
   return value as Json
 }
 
@@ -78,6 +80,8 @@ interface Statement {
 
 /** Returns the Miniflare D1 binding `binding` as an object with the `D1Database` surface the fixtures and adapters use. */
 export function asyncD1Binding(mf: Miniflare, binding = "DB"): Awaited<ReturnType<Miniflare["getD1Database"]>> {
+  // On libSQL (fixtures/libsql/engine.mjs) the database is in this process: there is no transport to work around.
+  if ("directBinding" in mf) return (mf.directBinding as (name: string) => never)(binding)
   const send = async (body: Record<string, unknown>): Promise<unknown> => {
     const response = await mf.dispatchFetch("http://d1-fixture.invalid/", { method: "POST", body: JSON.stringify({ binding, ...body }) })
     const reply = (await response.json()) as { result?: unknown; error?: { message: string; cause?: string } }

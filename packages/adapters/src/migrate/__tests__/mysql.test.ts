@@ -47,7 +47,7 @@ describe("MySQL schema migrator over a scripted connection", () => {
   it("takes the named lock before the first statement, applies statement by statement and releases the lock before the connection", async () => {
     const s = script({ recorded: MYSQL_FRAMEWORK_MIGRATIONS.slice(0, 19) as string[], probe: true })
     const result = await createMySqlSchemaMigrator({ pool: pool(s) }).apply()
-    expect(result).toMatchObject({ applied: true, migrations: ["0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage"] })
+    expect(result).toMatchObject({ applied: true, migrations: ["0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage", "0026_notifications"] })
     expect(s.log[0]).toContain("GET_LOCK")
     expect(s.log[0]).toContain(MYSQL_LOCK_NAME_SQL)
     expect(s.log.some((sql) => sql.startsWith("CREATE TABLE IF NOT EXISTS approval_proposals "))).toBe(true)

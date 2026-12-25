@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage", "0026_notifications"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -37,6 +37,8 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   schedules: "schedules",
   webhookEndpoints: "webhook_endpoints",
   webhookDeliveries: "webhook_deliveries",
+  notifications: "framework_notifications",
+  notificationPreferences: "framework_notification_preferences",
   approvals: "approval_proposals",
   approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
@@ -502,6 +504,39 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
   ])
 
+  const notifications = table(names.notifications, {
+    id: id("id", 64).primaryKey(),
+    scopeId: ascii("scope_id", 512).notNull(),
+    tenantId: id("tenant_id", 255),
+    recipientId: id("recipient_id", 255).notNull(),
+    type: id("type", 100).notNull(),
+    payloadVersion: int("payload_version").notNull(),
+    payload: text("payload").notNull(),
+    subjectType: id("subject_type", 128),
+    subjectId: id("subject_id", 255),
+    dedupeKey: id("dedupe_key", 255).notNull(),
+    folder: id("folder", 16).notNull(),
+    unread: int("unread").notNull(),
+    createdAt: id("created_at", 32).notNull(),
+    readAt: id("read_at", 32),
+    expiresAt: id("expires_at", 32).notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.notifications}_dedupe_uq`).on(t.scopeId, t.recipientId, t.type, t.dedupeKey),
+    index(`${names.notifications}_folder_idx`).on(t.scopeId, t.recipientId, t.folder, t.id),
+    index(`${names.notifications}_unread_idx`).on(t.scopeId, t.recipientId, t.folder, t.unread, t.id),
+    index(`${names.notifications}_expiry_idx`).on(t.expiresAt),
+  ])
+
+  const notificationPreferences = table(names.notificationPreferences, {
+    scopeId: ascii("scope_id", 512).notNull(),
+    tenantId: id("tenant_id", 255),
+    recipientId: id("recipient_id", 255).notNull(),
+    type: id("type", 100).notNull(),
+    channel: id("channel", 50).notNull(),
+    enabled: int("enabled").notNull(),
+    updatedAt: id("updated_at", 32).notNull(),
+  }, (t) => [primaryKey({ columns: [t.scopeId, t.recipientId, t.type, t.channel] })])
+
   const approvals = table(names.approvals, {
     id: id("id", 100).primaryKey(),
     tenantId: id("tenant_id", 100).notNull(),
@@ -574,7 +609,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, auditChainHeads, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, auditChainHeads, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -604,6 +639,8 @@ export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.j
 export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
 export const xonavaWebhookEndpoints: MySqlFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
 export const xonavaWebhookDeliveries: MySqlFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaNotifications: MySqlFrameworkSchema["notifications"] = defaults.notifications
+export const xonavaNotificationPreferences: MySqlFrameworkSchema["notificationPreferences"] = defaults.notificationPreferences
 export const xonavaApprovals: MySqlFrameworkSchema["approvals"] = defaults.approvals
 export const xonavaApprovalDecisions: MySqlFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion

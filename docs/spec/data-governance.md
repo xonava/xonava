@@ -50,6 +50,12 @@ becomes `skipped`, so it is never sent, and a replay of an erased delivery is re
 `createdBy` of service accounts and `createdBy` and `revokedBy` of API keys that name the subject. A send already in
 progress cannot be recalled.
 
+## Notifications
+
+The scrub deletes the [notifications](notifications.md) sent to a term, about one of the resources, or holding a term in the payload
+or as the `dedupeKey`, and the preferences of the terms. A delivery event that is still waiting then finds nothing and sends
+nothing.
+
 ## Audit erasure
 
 The scrub blanks `oldValue`, `newValue`, `metadata`, `reason` and matching actor or resource ids, removes their digest salts

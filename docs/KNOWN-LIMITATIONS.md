@@ -33,6 +33,8 @@ The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the rele
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
   replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
 - **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
+- **libSQL is not certified.** `@xonava/adapters/libsql` runs the D1 stores, and the D1 suites run on it, but there is no libSQL
+  certificate set, and the D1 set does not cover it.
 - **Only the release check emits sets.** `npm run test:certificate:<pg|mysql|d1>` proves the emit-and-verify path for one
   adapter from one local run; it is not a release and produces no release summary.
 - **The build id covers the adapter and its migrations, not `@xonava/core`.** The set's `frameworkVersion` and
@@ -61,6 +63,18 @@ These differences are intentional. The differential suites accept exactly these 
   started job back in the same `UPDATE ... RETURNING`.
 - **Transactions on D1.** D1 has no interactive transactions. Commit-outcome classification is proven
   on PostgreSQL and MySQL only.
+- **libSQL** (`@xonava/adapters/libsql`, 0.14; [guide](guides/libsql.md)) runs the D1 stores, with D1's limits, and differs in this:
+  - Proven on a local database file only. The path to a libSQL server is unit tested with a scripted client; no server was run.
+  - An embedded replica (`syncUrl`) is refused. With a remote client every read runs in a write transaction, so that it reaches the
+    primary, unless you declare `singleNode: true`, which nothing can check.
+  - An integer above 2^53 is refused on read, where D1 rounds it. On a server, a write with `RETURNING` of such a value has
+    committed when the refusal is raised.
+  - Text with U+0000 is refused on write, because a local client returns text only up to that character. Such text written by
+    another program comes back cut short. NaN and the infinities are refused, where D1 stores NULL.
+  - A local client blocks the process while a statement runs or waits for a lock.
+  - A local client that has run an `EXPLAIN` is refused for writes afterwards.
+  - The adapter does not see a lock failure on a client the application also uses directly, and it opens that client's connections
+    again after one of its own. Give it a client of its own.
 - **MySQL transaction timeouts.** Timeouts use a session `max_execution_time` and
   `innodb_lock_wait_timeout`, plus a `KILL QUERY` watchdog at the deadline. The watchdog needs the same
   MySQL user or `CONNECTION_ADMIN`, and a pooled client. A single-connection client gets session limits
@@ -68,7 +82,7 @@ These differences are intentional. The differential suites accept exactly these 
 - **Execution history.** `executionHistory` accepts `"required"` or `"best_effort"`. MySQL defaults to
   `"required"`. Set the option explicitly when comparing deployments.
 - **PostgreSQL text.** PostgreSQL `text` cannot hold U+0000. The job store replaces each U+0000 in
-  failure text with U+FFFD instead of failing the write. MySQL and D1 do not need this replacement.
+  failure text with U+FFFD instead of failing the write. The D1 job store does the same, for libSQL. MySQL keeps the character.
 - **PostgreSQL cursors.** String-mode cursor values of `infinity` and `-infinity` compare as text.
 - **Column types in authorization.** `datetime` policy literals are compared as canonical UTC instants.
   A `datetime` column must hydrate as a `Date`, or as that exact canonical string. A column that stores
@@ -434,6 +448,18 @@ None at present.
 - Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
 - No event ordering: retries let a later event arrive first.
 
+## Notifications (0.14)
+
+- **Recipients are yours to check.** The framework writes them into the operation's scope but cannot know who belongs to it.
+- **`read-all` can mark one the person has not seen.** An id carries the time `notify` ran, not the commit. One written by a
+  transaction that commits after the list was read, with an earlier time, is within `upTo` and is marked read. It stays in the list.
+- **Order within one millisecond is arbitrary**, and clocks of two servers may differ.
+- **External channels deliver at least once**, and one already being sent when it is archived or erased cannot be recalled.
+- On D1, and in every atomic batch, a repeated `notify` appends delivery events that find no notification and send nothing.
+- `dedupeKey` holds only while the first notification is kept: after it is pruned or erased, the same key notifies again.
+- A recipient id of more than about 50 characters in a non-Latin script can exceed the topic limit; that person gets no live signal.
+- No digests, quiet hours or snoozing, and no delivery status per channel in the inbox; the relay's records hold it.
+
 ## Jobs and schedules
 
 - Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).
@@ -776,3 +802,41 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   is seen by the later part only.
 - The schedule exclusion provider reads the calendar in one time zone, set on the provider. Schedules in several zones that
   need their own local date need one provider each.
+
+## Live updates (0.14)
+
+- **Signals can be lost and repeated.** There is no replay. A client reads everything again after a `gap` and after connecting.
+- **A lost permission stays in use until the next check** (at most two times `recheckMs`), unless the application calls
+  `revokeLiveConnections`. The recheck sees only what `resolveContext` and `authorize` see: a session trusted until it expires is not
+  noticed as ended.
+- **Whoever may subscribe learns when something changed.** Equal answers hide whether a topic or record exists, but the time an
+  `authorize` function takes is not hidden.
+- **Limits are per process**, the one per caller included. Anonymous callers cannot connect.
+- **A check that ignores its `signal` goes on running** after its time limit. Its connection is closed; its work is not stopped.
+- **The PostgreSQL bus** sends every message to every process. It is not for high rates: PostgreSQL has one notification queue for the
+  whole server, and commits that notify wait for each other. It does not work through a transaction pooler. Every role that can connect
+  to the database can notify on the channel, and so can end connections.
+- **On Cloudflare** the bytes that wait for a slow client are not known, so `outboundBytes` is not enforced. The rate limit of a client
+  starts again after hibernation. One object serves one scope, with a soft limit of 1,000 requests per second. The adapter is proven in
+  the local runtime (workerd through Miniflare), hibernation included, and not on deployed Workers. In that runtime the client saw a
+  close that comes from a revocation or an alarm about ten seconds late, also without this adapter. Nothing is sent on the connection
+  in that time. Whether a deployed Worker behaves the same is not known.
+- There is no adapter for MySQL as a bus, and none for a message broker.
+
+**Live entities**
+
+- **Only the writes in the [guide](guides/live-updates.md#which-writes-signal) signal.** Raw SQL, other systems, migrations and restores
+  do not, and a job or workflow only with `liveChangeEffect`.
+- **A subscriber of a list learns that something in the entity changed in their scope**, also in rows they cannot read.
+- **A signal reaches the scope of the writer only.** Readers of the same rows in another scope, for example of an entity shared by all
+  tenants, are not told.
+- **A list that includes another entity does not signal when that entity changes.** The client names it with `also`.
+- **A change of more than 100 records signals only the list.** Who watches one record is not told.
+- **Signals a crash can lose.** A process that stops between the commit and the signal: a retry with the same idempotency key signals
+  again, and without a retry the background completion of receipts invalidates the cache and does not signal. A bulk import that stops
+  inside a batch loses the signal of the rows of that batch.
+- **A read replica that is behind** can answer the read after a signal with the old row.
+- **The record check reads the record** for every record subscription at every recheck. It has no rate limit and writes no read audit.
+- **The client cannot tell a refused connection from a network failure** in a browser, and goes on trying at its longest wait. Call
+  `close()` when the user signs out.
+- Calling `service.apply` of an approval directly does not signal. The HTTP handler with `liveEntities` does.

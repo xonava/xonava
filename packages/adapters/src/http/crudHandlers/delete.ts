@@ -22,6 +22,7 @@ import {
   auditEmit,
   buildStructuralScope,
   loadExistingRecord,
+  storedRecordId,
   allowCrudMutation,
   semanticEntityRef,
   resolveOperationRequestContext,
@@ -204,7 +205,7 @@ export function createDeleteHandler<
     moduleKey: options.moduleKey,
     action: "delete",
     ...shared.writeCapabilityConfig,
-    resolveResourceIdentity: ({ input }) => ({ entity: options.moduleKey, id: input.id }),
+    resolveResourceIdentity: ({ input }) => ({ entity: options.moduleKey, id: storedRecordId(entity, input) }),
     recoverCommittedResponse: async (): Promise<{ success: true } | null> => ({ success: true }),
     validation: { params: shared.idParamsSchema },
     ...(options.rateLimit?.delete
@@ -242,6 +243,7 @@ export function createDeleteHandler<
        return { id: (validated.validatedParams as { id: string }).id, existing: existing as TRow, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }
      },
     ...(shared.invalidateTags ? { invalidateTags: shared.invalidateTags } : {}),
+    ...(shared.writeLive ? { live: shared.writeLive } : {}),
     toResponse: () => frameworkJson({ message: "Deleted" }),
   })
 }

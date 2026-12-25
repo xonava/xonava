@@ -43,12 +43,17 @@ export type {
   AtomicRollbackContractOptions,
   TenantOccContractOptions,
 } from "./contracts/shared-conformance"
+export { runLiveBusContractTests } from "./contracts/live-bus"
+export type { LiveBusHarness } from "./contracts/live-bus"
 export { runSecretProviderConformanceTests } from "./contracts/secret-provider"
 export type { SecretProviderHarness } from "./contracts/secret-provider"
 export { machineIdentityRequest, runMachineIdentityContractTests, type MachineIdentityContractHarness } from "./machine-identity-contracts"
 export { runWebhookStoreContractTests } from "./contracts/webhook-store"
+export { runNotificationStoreContractTests } from "./contracts/notification-store"
 export type { WebhookStoreContractOptions } from "./contracts/webhook-store"
+export type { NotificationStoreContractOptions } from "./contracts/notification-store"
 export { createInMemoryWebhookStore } from "@xonava/core/webhooks"
+export { createInMemoryNotificationStore } from "@xonava/core/notifications"
 export { runApprovalContractTests, APPROVAL_CONTRACT_ORDER } from "./contracts/approvals"
 export type { ApprovalContractHarness, ApprovalContractOptions, ApprovalContractOrder } from "./contracts/approvals"
 export { createInMemoryApprovalProvider } from "./in-memory-approvals"

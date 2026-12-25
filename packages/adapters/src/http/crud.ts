@@ -75,6 +75,11 @@ export interface CrudRuntime {
    * Without it CRUD() never checks the schema (it has no READY state). Share one guard between the handlers of a datasource.
    */
   schemaGuard?: SchemaGuard
+  /**
+   * Opt-in: every committed create, update and delete signals the entity's live topics on this bus, after its cache is invalidated.
+   * Serve the topics with `defineEntityLiveTopics([entityLiveAccess(definition, runtime)])`. See docs/guides/live-updates.md.
+   */
+  live?: { readonly bus: import("@xonava/core/live").LiveBus }
 }
 
 export function CRUD<

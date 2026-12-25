@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage", "0025_notifications"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -45,6 +45,8 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   machineIdentityClaims: "machine_identity_claims",
   webhookEndpoints: "webhook_endpoints",
   webhookDeliveries: "webhook_deliveries",
+  notifications: "framework_notifications",
+  notificationPreferences: "framework_notification_preferences",
   approvals: "approval_proposals",
   approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
@@ -504,6 +506,39 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
   ])
 
+  const notifications = sqliteTable(names.notifications, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    tenantId: text("tenant_id"),
+    recipientId: text("recipient_id").notNull(),
+    type: text("type").notNull(),
+    payloadVersion: integer("payload_version").notNull(),
+    payload: text("payload").notNull(),
+    subjectType: text("subject_type"),
+    subjectId: text("subject_id"),
+    dedupeKey: text("dedupe_key").notNull(),
+    folder: text("folder").notNull(),
+    unread: integer("unread").notNull(),
+    createdAt: text("created_at").notNull(),
+    readAt: text("read_at"),
+    expiresAt: text("expires_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.notifications}_dedupe_uq`).on(t.scopeId, t.recipientId, t.type, t.dedupeKey),
+    index(`${names.notifications}_folder_idx`).on(t.scopeId, t.recipientId, t.folder, t.id),
+    index(`${names.notifications}_unread_idx`).on(t.scopeId, t.recipientId, t.folder, t.unread, t.id),
+    index(`${names.notifications}_expiry_idx`).on(t.expiresAt),
+  ])
+
+  const notificationPreferences = sqliteTable(names.notificationPreferences, {
+    scopeId: text("scope_id").notNull(),
+    tenantId: text("tenant_id"),
+    recipientId: text("recipient_id").notNull(),
+    type: text("type").notNull(),
+    channel: text("channel").notNull(),
+    enabled: integer("enabled").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [primaryKey({ columns: [t.scopeId, t.recipientId, t.type, t.channel] })])
+
   const approvals = sqliteTable(names.approvals, {
     id: text("id").primaryKey(),
     tenantId: text("tenant_id").notNull(),
@@ -576,7 +611,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -607,6 +642,8 @@ export const xonavaApiKeys: D1FrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: D1FrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaWebhookEndpoints: D1FrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
 export const xonavaWebhookDeliveries: D1FrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaNotifications: D1FrameworkSchema["notifications"] = defaults.notifications
+export const xonavaNotificationPreferences: D1FrameworkSchema["notificationPreferences"] = defaults.notificationPreferences
 export const xonavaApprovals: D1FrameworkSchema["approvals"] = defaults.approvals
 export const xonavaApprovalDecisions: D1FrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: D1FrameworkSchema["schemaVersion"] = defaults.schemaVersion
