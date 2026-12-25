@@ -70,7 +70,36 @@ describe("the defaults of 0.14", () => {
   })
 })
 
+describe("the ranges", () => {
+  // Written out, because the cases above take the range from the rules: a range that changed or went missing shows here.
+  const DAYS_365 = 31_536_000_000
+  it("are these", () => {
+    const ranges = (rules: Record<string, SettingRule>) => Object.fromEntries(Object.entries(rules).map(([name, rule]) => [name, "oneOf" in rule ? rule.oneOf : [rule.min, rule.max]]))
+    expect(ranges(CACHE_SETTING_RULES as never)).toEqual({ ttlMs: [1, DAYS_365], maxEntryBytes: [1, 1_073_741_824] })
+    expect(ranges(OFFSET_PAGINATION_RULES as never)).toEqual({ total: ["exact", "bounded", "none"], totalCap: [1, 10_000_000], maxOffset: [0, 100_000_000], pageSize: [1, 100], maxPageSize: [1, 100] })
+    expect(ranges(QUERY_LIMIT_RULES as never)).toEqual({
+      maxPredicateDepth: [1, 64], maxPredicateNodes: [1, 10_000], maxOrBranches: [1, 10_000], maxInValues: [1, 10_000], maxSortFields: [1, 16], maxProjectionFields: [1, 1_000],
+      maxSearchBytes: [1, 65_536], maxSearchableColumns: [1, 100], minSearchChars: [1, 100], maxFilterJsonBytes: [1, 65_536], maxSortJsonBytes: [1, 65_536], maxCount: [1, 1_000_000_000],
+    })
+  })
+})
+
 describe("describeSettings", () => {
+  it("names the entity and the setting in a refusal", () => {
+    const refusal = (declared: Loose, runtime?: Loose) => { try { describeSettings({ ...define({ cache: {} }), ...declared } as never, runtime as never) } catch (error) { return (error as Error).message } return "accepted" }
+    expect(refusal({}, { pagination: { totalCap: 0 } })).toMatch(/^Entity "note" pagination \(call\)\.totalCap must be/)
+    expect(refusal({ pagination: { strategy: "cursor", uniqueFields: ["id"], pageSize: 0 } })).toMatch(/^Entity "note" pagination \(declaration\)\.pageSize must be/)
+    expect(refusal({ cache: { ttlMs: 0 } })).toMatch(/^Entity "note" cache\.list \(declaration\)\.ttlMs must be/)
+    expect(refusal({ cache: { list: false, ttlMs: 0 } })).toMatch(/^Entity "note" cache\.detail \(declaration\)\.ttlMs must be/)
+    expect(refusal({ queryLimits: { maxInValues: 0 } })).toMatch(/^Entity "note" queryLimits \(declaration\)\.maxInValues must be/)
+    expect(refusal({ includeLimits: { maxDepth: 0 } })).toMatch(/^Entity "note" includeLimits \(declaration\)\.maxDepth must be/)
+    expect(() => assertEntitySettingDefaults({ rateLimit: { list: limit(0) } })).toThrow(/^Runtime defaults .*list.*invalid max/)
+  })
+
+  it("resolves a cursor list without runtime defaults", () => {
+    expect(describeSettings(define({ pagination: { strategy: "cursor", uniqueFields: ["id"] } })).pagination).toStrictEqual({ pageSize: { value: 10, origin: "default" }, maxPageSize: { value: 100, origin: "default" } })
+  })
+
   it("lets one CRUD() call override the entity's pagination", () => {
     const entity = define({ pagination: { strategy: "offset", totalCap: 5, maxOffset: 7 } })
     expect(describeSettings(entity, { defaults: { pagination: { maxOffset: 1, pageSize: 3 } }, pagination: { totalCap: 6 } }).pagination).toMatchObject({

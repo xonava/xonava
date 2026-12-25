@@ -46,6 +46,21 @@ describe.each(Object.entries(GROUPS))("the settings of %s", (_name, { rules, def
   })
 })
 
+describe("the ranges with a security or cost bound", () => {
+  // Written out: the cases above take the range from the rules.
+  const ranges = (rules: object) => Object.fromEntries(Object.entries(rules as Record<string, NumberSettingRule>).map(([name, { min, max }]) => [name, [min, max]]))
+  it("are these", () => {
+    expect(ranges(EXECUTION_BUDGET_RULES)).toEqual({ maxNestingDepth: [1, 64], maxDurationMs: [1, 86_400_000] })
+    expect(() => validateExecutionBudget({ maxNestingDepth: 0 })).toThrow(/^executionBudget\.maxNestingDepth/)
+    expect(ranges(WEBHOOK_DELIVERY_RULES)).toEqual({ maxAttempts: [1, 20], delayMs: [1, 604_800_000], backoffMultiplier: [1, 100], maxDelayMs: [1, 604_800_000], maxRetryAfterMs: [1, 604_800_000], autoPauseAfter: [1, 10_000], timeoutMs: [1, 600_000], maxEndpointsPerTenant: [1, 100] })
+    expect(ranges(LIVE_LIMIT_RULES)).toEqual({
+      maxConnections: [1, 1_000_000], maxConnectionsPerPrincipal: [1, 1_000_000], maxSubscriptionsPerConnection: [1, 10_000], maxInboundBytes: [256, 1_048_576],
+      maxInboundMessagesPer10s: [1, 100_000], idleMs: [1_000, 86_400_000], maxOutboundBytes: [1_024, 67_108_864], maxHeldSignals: [1, 10_000],
+    })
+    expect(ranges(LIVE_TIMING_RULES)).toEqual({ recheckMs: [1_000, 86_400_000], checkTimeoutMs: [10, 600_000], checkConcurrency: [1, 1_000], coalesceMs: [0, 10_000] })
+  })
+})
+
 describe("the audit chainer's conflictRetries", () => {
   const chain = (options: object) => chainAuditRecords({ pendingScopes: async () => [] } as never, { activeKeyId: "k", key: async () => new Uint8Array(32) } as never, options)
   it("is a whole number from 0 to 100", async () => {

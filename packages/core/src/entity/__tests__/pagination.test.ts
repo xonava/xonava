@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "../../domain"
 import { defineEntity } from "../defineEntity"
-import { assertEntityPagination, type EntityPaginationValidationInput } from "../pagination"
+import { assertEntityPagination, isListTotalMode, type EntityPaginationValidationInput } from "../pagination"
 
 const fields = { id: {}, createdAt: {}, name: {}, rank: {} }
 const base = (over: Partial<EntityPaginationValidationInput> = {}): EntityPaginationValidationInput => ({
@@ -16,7 +16,32 @@ const refuse = (pagination: unknown, message: string, input: EntityPaginationVal
 }
 const cursor = (over: Record<string, unknown> = {}) => ({ strategy: "cursor", uniqueFields: ["id"], ...over })
 
+describe("isListTotalMode", () => {
+  it("knows the three modes and nothing else", () => {
+    for (const mode of ["exact", "bounded", "none"]) expect(isListTotalMode(mode)).toBe(true)
+    for (const other of ["", "all", undefined, null, 1, ["exact"]]) expect(isListTotalMode(other)).toBe(false)
+  })
+})
+
 describe("assertEntityPagination", () => {
+  it("accepts an object without a prototype, and refuses a function", () => {
+    expect(() => assertEntityPagination(base(), Object.assign(Object.create(null), cursor()))).not.toThrow()
+    refuse(() => undefined, "pagination must be an object")
+  })
+
+  it("checks the numbers of a cursor strategy", () => {
+    for (const [name, min, max] of [["maxCursorBytes", 1, 32_768], ["cursorTtlMs", 1, 31_536_000_000], ["pageSize", 1, 100], ["maxPageSize", 1, 100]] as const) {
+      for (const value of [min, max]) expect(() => assertEntityPagination(base(), cursor({ [name]: value }))).not.toThrow()
+      for (const value of [min - 1, max + 1]) refuse(cursor({ [name]: value }), `${name} must be a whole number from ${min} to ${max}`)
+    }
+  })
+
+  it("refuses field names that are not text, and a list without a default order", () => {
+    refuse(cursor({ uniqueFields: [["id"]] }), "is not a field of the entity")
+    refuse(cursor({ uniqueFields: ["id", "name"], }), "(id, name)", base({ listDefaults: undefined }))
+    refuse(cursor({ other: 1 }), "Allowed: strategy, uniqueFields, nullableFields, pageSize, maxPageSize, maxCursorBytes, cursorTtlMs.")
+  })
+
   it("accepts nothing declared, the offset strategy and a well-formed cursor strategy", () => {
     expect(() => assertEntityPagination(base(), undefined)).not.toThrow()
     expect(() => assertEntityPagination(base(), { strategy: "offset" })).not.toThrow()
