@@ -25,6 +25,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./drizzle-pg` | `drizzle-orm pg` (TypeScript users also add `@types/pg`) |
 | `./drizzle-mysql` | `drizzle-orm mysql2` |
 | `./drizzle-d1` | `drizzle-orm` (needs a Cloudflare runtime that provides a D1 binding) |
+| `./libsql` | `drizzle-orm @libsql/client` (used with `./drizzle-d1`) |
 | `./express` | `express` (TypeScript users also add `@types/express`) |
 | `./fastify` | `fastify` |
 | `./hono` | `hono` (4 or 5) |
@@ -129,6 +130,7 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/drizzle-pg` | PostgreSQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-mysql` | MySQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 persistence and durability implementation |
+| `@xonava/adapters/libsql` | `createLibsqlDatabase`: a libSQL client as the database of `@xonava/adapters/drizzle-d1` and of `createD1SchemaMigrator` |
 | `@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema`, `/drizzle-d1/schema` | The framework tables as Drizzle schema objects, for drizzle-kit |
 | `@xonava/adapters/cli` | The `xonava` command (`runCli`); the package `bin` is `xonava` |
 | `@xonava/adapters/migrate` | Framework schema migrators for PostgreSQL, MySQL and D1, behind `xonava migrate` and `xonava doctor` (Node only) |

@@ -43,6 +43,9 @@ npm install @xonava/core @xonava/adapters drizzle-orm mysql2
 # Cloudflare D1 (the D1 binding comes from the Workers runtime)
 npm install @xonava/core @xonava/adapters drizzle-orm
 
+# libSQL (a local file or a server), with the D1 stores
+npm install @xonava/core @xonava/adapters drizzle-orm @libsql/client
+
 # HTTP framework bindings: install the one you use
 npm install hono          # or: fastify, or: express @types/express
 
@@ -202,6 +205,7 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | Database | PostgreSQL | `@xonava/adapters/drizzle-pg` |
 | Database | MySQL 8 | `@xonava/adapters/drizzle-mysql` |
 | Database | Cloudflare D1 | `@xonava/adapters/drizzle-d1` |
+| Database | libSQL: a local file; a server is supported but not yet proven ([guide](docs/guides/libsql.md)) | `@xonava/adapters/libsql` with `@xonava/adapters/drizzle-d1` |
 | HTTP framework | Express 5 | `@xonava/adapters/express` |
 | HTTP framework | Fastify 5 | `@xonava/adapters/fastify` |
 | HTTP framework | Hono 4 and 5 | `@xonava/adapters/hono` |

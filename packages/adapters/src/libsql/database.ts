@@ -56,8 +56,8 @@ export interface LibsqlStatement {
 /** The part of Cloudflare's `D1Database` that Drizzle's D1 driver and the `drizzle-d1` stores use, on a libSQL client. */
 export interface LibsqlDatabase {
   prepare(sql: string): LibsqlStatement
-  /** Runs the statements in one write transaction: every one of them commits, or none. */
-  batch<T = Record<string, unknown>>(statements: readonly LibsqlStatement[]): Promise<LibsqlResult<T>[]>
+  /** Runs statements this database prepared in one write transaction: every one of them commits, or none. */
+  batch<T = Record<string, unknown>>(statements: readonly object[]): Promise<LibsqlResult<T>[]>
   exec(sql: string): Promise<never>
   withSession(constraint?: string): never
   dump(): Promise<never>
@@ -241,7 +241,7 @@ export function createLibsqlDatabase(client: LibsqlClient, options: LibsqlDataba
 
   return {
     prepare: (sql) => prepare(sql, []),
-    async batch<T>(statements: readonly LibsqlStatement[]): Promise<LibsqlResult<T>[]> {
+    async batch<T>(statements: readonly object[]): Promise<LibsqlResult<T>[]> {
       if (statements.length === 0) throw new ConfigurationError("batch() was given no statements. Fix: skip the call when there is nothing to run.")
       const prepared = statements.map((statement) => own.get(statement) ?? (() => { throw new ConfigurationError("batch() was given a statement that this database did not prepare. Fix: call prepare() on the same database.") })())
       return (await send(prepared, false)).map((set, i) => resultOf(prepared[i]!, set))

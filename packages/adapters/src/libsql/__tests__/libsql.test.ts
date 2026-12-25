@@ -217,7 +217,7 @@ describe("refused statements", () => {
     ["", "empty"], ["  -- nothing", "empty"], ["(SELECT 1)", "empty"],
     ["BEGIN", "BEGIN"], ["begin immediate", "BEGIN"], ["COMMIT", "COMMIT"], ["END", "END"], ["ROLLBACK", "ROLLBACK"], ["SAVEPOINT a", "SAVEPOINT"], ["RELEASE a", "RELEASE"],
     ["ATTACH 'x.db' AS x", "ATTACH"], ["DETACH x", "DETACH"],
-    ["SELECT 1; SELECT 2", "more than one"], ["DELETE FROM p; DELETE FROM c;", "more than one"], ["CREATE TABLE a (b); DROP TABLE p", "more than one"], ["CREATE TEMP TABLE a (b); DROP TABLE p", "more than one"],
+    ["SELECT 1; SELECT 2", "more than one"], ["DELETE FROM p; DELETE FROM c;", "more than one"], ["CREATE TABLE a (b); DROP TABLE p", "more than one"], ["CREATE TEMP TABLE a (b); DROP TABLE p", "more than one"], ["CREATE TRIGGER t AFTER INSERT ON p BEGIN DELETE FROM c; END; DROP TABLE p", "more than one"],
     ["PRAGMA foreign_keys = OFF", "PRAGMA"], ["PRAGMA foreign_keys(0)", "PRAGMA"], ["PRAGMA journal_mode", "PRAGMA"], ["PRAGMA table_info = p", "PRAGMA"], ["PRAGMA", "PRAGMA"],
     ["SELECT :a", "Named"], ["SELECT @a", "Named"], ["SELECT $a", "Named"],
     ["SELECT 'open", "unterminated"],
@@ -249,7 +249,7 @@ describe("refused statements", () => {
   it("refuses to write after an EXPLAIN on a local client, and still reads", async () => {
     expect((await db.prepare("EXPLAIN QUERY PLAN UPDATE p SET k = 1").all()).results.length).toBeGreaterThan(0)
     expect(await count("p")).toBe(0)
-    const error = await failure(db.prepare("DELETE FROM p").run())
+    const error = await failure(db.batch([db.prepare("SELECT 1"), db.prepare("DELETE FROM p")]))
     expect(error).toBeInstanceOf(ConfigurationError)
     expect((error as Error).message).toMatch(/EXPLAIN.*Fix:/)
   })
@@ -290,6 +290,31 @@ describe("where a statement runs", () => {
     for (const sql of ["WITH a AS (SELECT 1 AS id) INSERT INTO v SELECT id FROM a", "with a as (select 1 as id) delete from v where x in (select id from a)", "REPLACE INTO v VALUES (1)", "CREATE TABLE z (a)"]) await database.prepare(sql).run()
     expect(calls.every((call) => call.startsWith("batch write "))).toBe(true)
     expect(calls).toHaveLength(4)
+  })
+
+  it("takes the row count of a server that reports one", async () => {
+    const batch: LibsqlClient["batch"] = async () => [{ columns: ["id"], rows: [[1]], rowsAffected: 7 }]
+    expect((await createLibsqlDatabase(scripted({ batch }).client).prepare("DELETE FROM p RETURNING id").all()).meta.changes).toBe(7)
+  })
+
+  it("does not open a remote client again after a lock failure", async () => {
+    const { client: remote, calls } = scripted({ batch: async () => { throw Object.assign(new Error("locked"), { code: "SQLITE_BUSY" }) } })
+    expect(await failure(createLibsqlDatabase(remote).prepare("DELETE FROM p").run())).toMatchObject({ code: "SQLITE_BUSY" })
+    expect(calls).toEqual([CHECK])
+  })
+
+  it("sends one call at a time to a local client, across databases on it and after a failure", async () => {
+    let running = 0
+    const batch = async (): Promise<LibsqlResultSet[]> => {
+      running += 1
+      expect(running).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      running -= 1
+      throw new Error("failed")
+    }
+    const local = scripted({ protocol: "file", sync: () => client.sync(), batch }).client
+    const results = await Promise.all([createLibsqlDatabase(local), createLibsqlDatabase(local)].flatMap((database) => [1, 2].map(() => failure(database.prepare("DELETE FROM p").run()))))
+    expect(results.map((error) => (error as Error).message)).toEqual(["failed", "failed", "failed", "failed"])
   })
 
   it("does not take a truthy value for the declaration", async () => {
@@ -348,7 +373,7 @@ describe("the check of the client", () => {
 describe("with the framework's own pieces", () => {
   it("Drizzle's D1 driver reads, writes and batches through it", async () => {
     const p = sqliteTable("p", { id: integer("id").primaryKey(), u: text("u").notNull(), k: integer("k") })
-    const orm = drizzle(db as never)
+    const orm = drizzle(db)
     expect(await orm.insert(p).values({ id: 1, u: "a", k: 1 }).returning()).toEqual([{ id: 1, u: "a", k: 1 }])
     const [updated, rows] = await orm.batch([orm.update(p).set({ k: 2 }).where(undefined), orm.select().from(p)])
     expect((updated as { meta: { changes: number } }).meta.changes).toBe(1)
@@ -357,12 +382,12 @@ describe("with the framework's own pieces", () => {
   })
 
   it("the D1 schema migrator applies every shipped migration, and finds nothing to do the second time", async () => {
-    const migrator = createD1SchemaMigrator({ database: db as never })
-    const first = await migrator.apply({} as never)
+    const migrator = createD1SchemaMigrator({ database: db })
+    const first = await migrator.apply()
     expect(JSON.stringify(first)).toContain("0001_framework")
     expect(await count("xonava_schema_version")).toBeGreaterThan(10)
     const before = await count("xonava_schema_version")
-    await createD1SchemaMigrator({ database: db as never }).apply({} as never)
+    await createD1SchemaMigrator({ database: db }).apply()
     expect(await count("xonava_schema_version")).toBe(before)
   })
 })
