@@ -9,10 +9,14 @@ import { createDurableOutboxRecord } from "../events/durability/outbox"
 import type { RetentionPrune } from "../execution/retentionRunner"
 import { systemClock, type Clock } from "../kernel/clock"
 import type { IoContext } from "../operation/deadline"
+import type { LiveBus } from "../live"
 import { frameworkCommandStage } from "../operation/frameworkCommands"
 import { guardIo, mergeIoContext } from "../operation/ioGuard"
+import { commitOnlyEffect } from "../operation/operationEffect"
 import type { MutationOperationContext } from "../operation/operationContext"
 import type { AtomicBatchPreparationContext } from "../operation/operationDefinition"
+import { waitForBestEffort } from "../resilience/bestEffort"
+import { emitTelemetry, type TelemetryPort } from "../telemetry/telemetry"
 import { durableProvenanceFromRequest } from "../security/durableExecutionAuthority"
 import { assertRetentionDays, decodeNotificationPayload, encodeNotificationPayload, INBOX_CHANNEL, isNotificationDefinition, type NotificationDefinition } from "./definition"
 import { insertNotificationCommand } from "./records"
@@ -22,6 +26,14 @@ import { NOTIFICATION_STORE_IO, type NotificationChannelPort, type NotificationO
 export const MAX_NOTIFICATION_RECIPIENTS = 100
 /** The outbox event of one notification on one channel. Its payload is `{ id, channel }`. */
 export const NOTIFICATION_DELIVERY_EVENT_TYPE = "xonava.notifications.deliver"
+
+/** The kind of the live message that tells a recipient's connections to read their notifications again. */
+export const NOTIFICATION_LIVE_KIND = "notification"
+/**
+ * The live topic of one recipient's notifications, in their scope. The only place that builds it. Let a caller subscribe only to
+ * the topic of their own subject id: `(request) => notificationLiveTopic(request.identity.subject.id)`.
+ */
+export const notificationLiveTopic = (recipientId: string): string => `xonava.notifications:${recipientId}`
 
 const DEFAULT_RETENTION_DAYS = 90
 const DEFAULT_UNREAD_LIMIT = 99
@@ -71,7 +83,7 @@ export interface NotifyInput {
 
 export interface CreateNotificationsOptions {
   /** Values that `defineNotification` returned. */
-  readonly definitions: readonly NotificationDefinition<never>[]
+  readonly definitions: readonly NotificationDefinition[]
   readonly store: NotificationStore
   /** An implementation of every channel a definition names, except `inbox`. */
   readonly channels?: Readonly<Record<string, NotificationChannelPort>>
@@ -79,6 +91,13 @@ export interface CreateNotificationsOptions {
   readonly retentionDays?: number
   /** The highest exact unread count. Default 99, at most 1000. */
   readonly unreadCountLimit?: number
+  /**
+   * Tells a recipient's open connections that something changed, after commit and best effort: `{ topic, kind, id }`, never the
+   * payload. An operation that notifies then needs the `deferredExecution` runtime capability.
+   */
+  readonly live?: Pick<LiveBus, "publish">
+  /** Hears of a live signal that could not be sent after a read or an archive. */
+  readonly telemetry?: TelemetryPort
   readonly clock?: Clock
   /** Unique text for an id. Default `crypto.randomUUID`. */
   readonly id?: () => string
@@ -132,14 +151,14 @@ function ownerOf(request: RequestContext): NotificationOwner {
 }
 
 export function createNotifications(options: CreateNotificationsOptions): Notifications {
-  const { store, clock = systemClock, unreadCountLimit = DEFAULT_UNREAD_LIMIT } = options
+  const { store, live, telemetry, clock = systemClock, unreadCountLimit = DEFAULT_UNREAD_LIMIT } = options
   const unique = options.id ?? (() => crypto.randomUUID())
   const retentionDays = assertRetentionDays(options.retentionDays ?? DEFAULT_RETENTION_DAYS, "The notification service")
   if (!Number.isSafeInteger(unreadCountLimit) || unreadCountLimit < 1 || unreadCountLimit > 1000) throw new ConfigurationError("unreadCountLimit must be a whole number from 1 to 1000.")
 
   const channels = new Map(Object.entries(options.channels ?? {}))
   const definitions = new Map<string, NotificationDefinition>()
-  for (const definition of options.definitions as readonly NotificationDefinition[]) {
+  for (const definition of options.definitions) {
     if (!isNotificationDefinition(definition)) throw new ConfigurationError("A notification definition was not made by defineNotification, so it was not validated. Fix: pass the value defineNotification returned, unchanged.")
     if (definitions.has(definition.type)) throw new ConfigurationError(`Notification ${definition.type} is defined twice. Fix: define each type once.`)
     for (const channel of Object.keys(definition.channels)) {
@@ -152,6 +171,16 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
 
   const stored = (io: IoContext | undefined): NotificationStore => guardIo(store, NOTIFICATION_STORE_IO, { clock, ...(io === undefined ? {} : { io }) })
   const isOn = (definition: NotificationDefinition, channel: string, chosen: boolean | undefined): boolean => definition.mandatory || (chosen ?? definition.channels[channel] === "on")
+
+  /** Other tabs of the recipient read again. The change is done, so a failure here is only reported. */
+  async function changed(owner: NotificationOwner, id?: string): Promise<void> {
+    if (live === undefined) return
+    try {
+      await waitForBestEffort(live.publish(owner.scopeId, [{ topic: notificationLiveTopic(owner.recipientId), kind: NOTIFICATION_LIVE_KIND, ...(id === undefined ? {} : { id }) }]))
+    } catch (error) {
+      emitTelemetry(telemetry, { name: "notification.live.failed", severity: "warn", timestamp: clock.now(), attributes: { errorClass: error instanceof Error ? error.name : "Unknown" } })
+    }
+  }
 
   async function viewOf(record: NotificationRecord, strict: boolean): Promise<NotificationView> {
     const definition = definitions.get(record.type)
@@ -228,6 +257,9 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
         })
       }
     }
+    const kept = new Set(ids)
+    const messages = records.filter((record) => record.folder === "inbox" && kept.has(record.id)).map((record) => ({ topic: notificationLiveTopic(record.recipientId), kind: NOTIFICATION_LIVE_KIND, id: record.id }))
+    if (live !== undefined && messages.length > 0) await operation.addEffect(commitOnlyEffect({ name: "notification-live", run: () => waitForBestEffort(live.publish(scopeId, messages)) }))
   }
 
   async function deliver(envelope: EventEnvelope, signal?: AbortSignal, io?: IoContext): Promise<void> {
@@ -270,22 +302,28 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     },
     async read(raw, owner, reader) {
       const id = idOf(only(raw, ["id"]).id, "id")
-      return (await reader.markRead(owner, id, clock.now().toISOString())) ? { id } : notFound()
+      if (!(await reader.markRead(owner, id, clock.now().toISOString()))) return notFound()
+      await changed(owner, id)
+      return { id }
     },
     async "read-all"(raw, owner, reader) {
       const upTo = idOf(only(raw, ["upTo"]).upTo, "upTo")
       const at = clock.now().toISOString()
       let marked = 0
-      for (let step = 0; step < MARK_STEPS; step++) {
+      let complete = false
+      for (let step = 0; step < MARK_STEPS && !complete; step++) {
         const result = await reader.markReadUpTo(owner, upTo, at, MARK_STEP)
         marked += result.marked
-        if (!result.more) return { marked, complete: true }
+        complete = !result.more
       }
-      return { marked, complete: false }
+      if (marked > 0) await changed(owner)
+      return { marked, complete }
     },
     async archive(raw, owner, reader) {
       const id = idOf(only(raw, ["id"]).id, "id")
-      return (await reader.archive(owner, id)) ? { id } : notFound()
+      if (!(await reader.archive(owner, id))) return notFound()
+      await changed(owner, id)
+      return { id }
     },
     async "preferences.list"(raw, owner, reader) {
       only(raw, [])
