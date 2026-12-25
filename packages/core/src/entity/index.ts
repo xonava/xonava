@@ -42,6 +42,8 @@ export type {
 export type { CompiledEntityDefinition, EntityCompilationDependencies, EntityRuntimeRequirements } from "./compileEntity"
 export { defineEntity } from "./defineEntity"
 export { assertRateLimitSetting } from "./validateEntity"
+export { assertRouteFlagSetting, assertRouteQuotaSetting, entityGateFor } from "./routeGates"
+export type { EntityGateSetting, EntityRouteName, RouteFlagSetting, RouteQuotaSetting } from "./routeGates"
 export { compileEntity, isCompiledEntityDefinition } from "./compileEntity"
 export { assertUniqueEntityCachePrefixes, assertUniqueCacheKeyPrefixes } from "./cachePrefixes"
 export type { CacheKeyPrefixOwner } from "./cachePrefixes"
