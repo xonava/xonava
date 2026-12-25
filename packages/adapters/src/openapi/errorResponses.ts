@@ -48,8 +48,10 @@ export interface ErrorContext {
   readonly idempotencyRequired: boolean
   /** The entity has a version field, so an update or a delete needs `If-Match`. */
   readonly versioned: boolean
-  /** The entity configures a rate limit for the action. */
+  /** The entity configures a rate limit or a quota for the action. */
   readonly rateLimited: boolean
+  /** The route answers 404 while its feature flag is off. */
+  readonly flagged?: boolean
   /** The read route accepts `bounded-stale`, so it can answer 503 `READ_LAG_EXCEEDED` or `READ_LAG_UNKNOWN`. */
   readonly boundedStale?: boolean
   /** The route is public: there is no session to be missing, so it never answers 401, and it is always rate limited. */
@@ -93,7 +95,7 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
   shapes.push(knownShape(!write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest"))
   if (context.public !== true) shapes.push(knownShape("Unauthorized"))
   shapes.push(knownShape("Forbidden"))
-  if (action !== "list" && action !== "create") shapes.push(knownShape("NotFound"))
+  if ((action !== "list" && action !== "create") || context.flagged === true) shapes.push(knownShape("NotFound"))
   if (write) {
     shapes.push(knownShape(action === "create" ? "Conflict" : "VersionConflict"))
     shapes.push(knownShape("PayloadTooLarge"))

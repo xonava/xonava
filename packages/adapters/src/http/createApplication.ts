@@ -3,7 +3,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { generateOpenApiDocument } from "../openapi/generateOpenApiDocument"
 import type { RouteContract } from "../openapi/routeContract"
 import type { OpenApiCrudExamples, OpenApiDocument, OpenApiOptions } from "../openapi/types"
-import type { CrudRouteBindings } from "../server"
+import { assertFrameworkAdapterDeps, type CrudRouteBindings, type FrameworkAdapterDeps } from "../server"
 import { CRUD, type CrudRuntime } from "./crud"
 import { createMutationHandler } from "./createMutationHandler"
 import { createReadHandler, type CustomRouteHandler } from "./createReadHandler"
@@ -81,6 +81,11 @@ const NORMALIZATION_KEYS: ReadonlySet<string> = new Set([
   "resolverBindings", "trustedHeaders", "readsRequestBody", "resolveTrustedSession", "resolveAdmissionEvidence", "verifyDelegationRevocation",
 ] satisfies readonly (keyof ApplicationRuntime["requestNormalization"])[])
 
+const DEPS_KEYS: ReadonlySet<string> = new Set([
+  "telemetry", "tracing", "metrics", "trustIncomingTrace", "getRateLimitStore", "resolveClientIp", "resolveHttpMetadata", "assertValidCsrf", "csrfReadsRequestBody", "resolveAbacBundle",
+  "resolveModuleAuthorizationFacts", "createIdempotencyPort",
+] satisfies readonly (keyof FrameworkAdapterDeps)[])
+
 /**
  * Wires a whole application in one call. It adds no rule of its own: every entity goes through `CRUD()`, every read through
  * `createReadHandler()` and every mutation through `createMutationHandler()`, so any of them can be taken out and wired by hand.
@@ -92,6 +97,8 @@ export function createApplication<const TEntities extends Entities = {}, const T
   if (!isObject(runtime) || !isObject(runtime.requestNormalization)) throw new ConfigurationError("createApplication() needs a runtime with adapterDeps, requestNormalization, scope, createPersistence and getCacheAdapter. Fix: pass the object you would give to CRUD(), without route bindings.")
   assertKeys("createApplication(): runtime", runtime, RUNTIME_KEYS)
   assertKeys("createApplication(): runtime.requestNormalization", runtime.requestNormalization, NORMALIZATION_KEYS)
+  assertFrameworkAdapterDeps(runtime.adapterDeps)
+  assertKeys("createApplication(): runtime.adapterDeps", runtime.adapterDeps, DEPS_KEYS)
   const group = <T>(name: "entities" | "reads" | "mutations"): readonly (readonly [string, T])[] => {
     const value: unknown = options[name] ?? {}
     if (!isObject(value)) throw new ConfigurationError(`createApplication(): ${name} must be an object that gives each one a name. Fix: use ${name}: { name: ... }.`)

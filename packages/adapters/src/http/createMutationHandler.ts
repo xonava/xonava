@@ -11,6 +11,7 @@ import { isDefinedMutation, type DefinedMutation, type MutationInput } from "./d
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { withRequestScopedAbacBundle } from "./requestScopedAbac"
 import { compileRouteDeclaration } from "./routeDeclaration"
+import { assertIdempotencyPort } from "./routePorts"
 import { createWriteRoute, resolveCsrfRequired, type ScopedFrameworkValidatedContext } from "./writeRoute"
 
 /**
@@ -26,6 +27,7 @@ export function createMutationHandler(runtime: CrudRuntime, mutation: DefinedMut
   const { binding, rateLimit, rateLimitName, gates } = compileRouteDeclaration(where, mutation, runtime)
   if (binding.operationKey !== operation.key) throw new ConfigurationError(`${where}: its route binding is bound to the operation "${binding.operationKey}", but the mutation runs "${operation.key}", so every request would be refused. Fix: use bindRoute(runtime, mutation).`)
   if (contract.csrf !== resolveCsrfRequired(runtime.scope)) throw new ConfigurationError(`${where} and the runtime disagree about the CSRF check, so the API document would be wrong. Fix: set csrf on the contract to ${String(resolveCsrfRequired(runtime.scope))}, or change scope.csrfRequired.`)
+  if (contract.idempotency !== "forbidden") assertIdempotencyPort(where, runtime)
 
   const toAnswer = compileDeclaredAnswer(where, contract)
   const inputOf = (validated: ScopedFrameworkValidatedContext) => ({ params: validated.validatedParams, query: validated.validatedQuery, body: validated.validatedBody }) as MutationInput

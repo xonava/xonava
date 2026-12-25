@@ -6,6 +6,7 @@ import { isRouteContract, type RouteContract } from "../openapi/routeContract"
 import type { CrudRuntime } from "./crud"
 import { entityRateLimit } from "./crudHandlers/shared"
 import type { EndpointRateLimit } from "./requestAdmission"
+import { assertRateLimitStore } from "./routePorts"
 import { compileRouteGates, type RouteGates } from "./routeGates"
 
 /** What a read and a mutation declare in the same words. */
@@ -98,8 +99,4 @@ export function compileRouteDeclaration(where: string, declaration: RouteDeclara
   const rateLimit = entityRateLimit(declaration.rateLimit)
   assertRateLimitStore(where, rateLimit, runtime)
   return { binding, rateLimit, rateLimitName: `${moduleKey}:route:${operationId}`, gates: compileRouteGates(where, declaration, runtime, runtime.adapterDeps.telemetry) }
-}
-
-export function assertRateLimitStore(where: string, rateLimit: EndpointRateLimit | undefined, runtime: CrudRuntime): void {
-  if (rateLimit?.consistency === "atomic" && !runtime.adapterDeps.getRateLimitStore) throw new ConfigurationError(`${where} declares an atomic rate limit, but the runtime has no rate-limit store, so requests could not be counted. Fix: pass adapterDeps.getRateLimitStore, or use consistency "best-effort".`)
 }

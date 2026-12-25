@@ -1,5 +1,5 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertPublicReadIncludes, DEFAULT_LIST_MAX_OFFSET, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
+import { assertPublicReadIncludes, DEFAULT_LIST_MAX_OFFSET, entityGateFor, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition, type RouteFlagSetting } from "@xonava/core/entity"
 import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
@@ -381,11 +381,14 @@ interface PlannedOperation {
   readonly shapes: readonly ErrorShape[]
 }
 
+/** Whether the route answers 404 while its flag is off, which is the default. */
+const hidesWhenOff = (flag: RouteFlagSetting | undefined): boolean => flag !== undefined && flag.offStatus !== 403
+
 function planOperation(resource: OpenApiCrudResource, route: ResolvedCrudRoute): PlannedOperation {
   return {
     resource,
     route,
-    shapes: errorShapes({ action: route.action, idempotencyRequired: crudIdempotencyMode(route.action) === "required", versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined, boundedStale: (route.action === "list" || route.action === "detail") && readConsistencyRouteFor(resource.definition.readConsistency, route.action, route.exposure === "public").allow.includes("bounded-stale"), public: route.exposure === "public" }),
+    shapes: errorShapes({ action: route.action, idempotencyRequired: crudIdempotencyMode(route.action) === "required", versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined || entityGateFor(resource.definition.quota, route.action) !== undefined, flagged: hidesWhenOff(entityGateFor(resource.definition.flag, route.action)), boundedStale: (route.action === "list" || route.action === "detail") && readConsistencyRouteFor(resource.definition.readConsistency, route.action, route.exposure === "public").allow.includes("bounded-stale"), public: route.exposure === "public" }),
   }
 }
 

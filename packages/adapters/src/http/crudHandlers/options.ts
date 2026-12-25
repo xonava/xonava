@@ -4,8 +4,10 @@ import type { CursorIntegrityPort } from "@xonava/core/query"
 import { withDurableAbacGuard } from "../durableAbac"
 import { withRequestScopedAbacBundle } from "../requestScopedAbac"
 import type { CrudRuntime } from "../crud"
+import { assertIdempotencyPort, assertRateLimitStore } from "../routePorts"
 import { compileRouteGates } from "../routeGates"
 import { isPublicRouteBinding } from "./publicRead"
+import { entityRateLimit } from "./shared"
 import type { CrudOptions } from "./types"
 import type { ListPaginationConfig } from "./types"
 import type { ListTotalsSettings } from "./listTotals"
@@ -64,11 +66,13 @@ export function crudOptionsFor(
   }
 }
 
-/** The flag and quota of each enabled route. A setting without its service on the runtime is refused here, at startup. */
+/** The flag and quota of each enabled route. A setting whose service is missing on the runtime is refused here, at startup. */
 export function entityGates(compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>, runtime: CrudRuntime): NonNullable<CrudOptions<any>["gates"]> {
   const routes = ["list", "detail", "create", "update", "delete"] as const
   return Object.fromEntries(routes.filter((route) => compiled.routes[route] !== false).map((route) => {
     const where = `Entity "${compiled.entity.name}" route ${route}`
+    assertRateLimitStore(where, entityRateLimit(compiled.rateLimit[route]), runtime)
+    if (route !== "list" && route !== "detail") assertIdempotencyPort(where, runtime)
     const quota = entityGateFor(compiled.quota, route)
     if (quota?.per === "principal" && isPublicRouteBinding(runtime.requestNormalization, route)) {
       throw new ConfigurationError(`${where} is public and counts its quota for each principal, but every anonymous caller is the same principal. Fix: use per: "scope", and a rate limit for each address.`)

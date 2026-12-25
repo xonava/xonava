@@ -2,6 +2,7 @@ import { defineAbacModule, Predicate, UnauthorizedError } from "@xonava/core/dom
 import type { CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 import { defineEntity } from "@xonava/core/entity"
 import type { FeatureFlagProvider } from "@xonava/core/feature-flags"
+import type { LiveBus } from "@xonava/core/live"
 import { createInMemoryQuotaStore, createQuota, type QuotaPort } from "@xonava/core/quota"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution } from "@xonava/core/security"
 import { InMemoryRateLimitStore } from "../../cache/inMemoryRateLimitStore"
@@ -22,11 +23,11 @@ export const LIMIT = { max: 100, timeWindow: "1 minute", consistency: "atomic" }
 export const steps: string[] = []
 
 /** The world of orders with every port of a runtime, each noting when it is asked. Orders are served from the resolver's tenant. */
-export function applicationWorld(over: { runtime?: Over; deps?: Over; quotaPort?: (port: QuotaPort) => QuotaPort } = {}) {
+export function applicationWorld(over: { runtime?: Over; deps?: Over; quotaPort?: (port: QuotaPort) => QuotaPort; bus?: LiveBus } = {}) {
   steps.length = 0
   const state = { flags: { on: true } as Record<string, unknown>, flagError: undefined as unknown, csrf: true, denied: false, now: 1_000_000 }
   const audits: Record<string, unknown>[] = []
-  const world = liveWorld()
+  const world = liveWorld(over.bus ? { bus: over.bus } : {})
   world.seed({ id: "1", title: "a" }, { id: "2", title: "b", owner: "dan" }, { id: "3", tenantId: "t2", title: "a", owner: "eve" })
   const base = world.apps.t1!.runtime
   const featureFlags: FeatureFlagProvider = { evaluate: async (key) => { steps.push("flag"); if (state.flagError !== undefined) throw state.flagError as Error; return { key, value: state.flags[key] as never, reason: "STATIC", evaluatedAt: new Date() } } }
