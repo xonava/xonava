@@ -554,6 +554,20 @@ describe("committed business result", () => {
     expect(spy.errors).toHaveLength(0)
   })
 
+  it("signals the committed write to live clients, also when its result is unknown, and nothing when it did not commit", async () => {
+    const publish = vi.fn(async (_scopeId: string, _messages: readonly unknown[]) => undefined)
+    const changed = vi.fn(() => ({ entity: { moduleKey: "m", entity: { name: "e" } } }))
+    const run = async (result: unknown, extra?: Record<string, unknown>) => {
+      spy.runOverride = async (args) => { if (result !== undefined) await (args.onBusinessResult as (r: unknown) => Promise<void>)(result); throw committed(extra) }
+      return (await makeWrite({ live: { bus: { publish }, changed } }).send({ key: null })).status
+    }
+    expect(await run({ id: "done" })).toBe(200)
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ result: { id: "done" } }))
+    expect(await run(undefined)).toBe(500)
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ result: null })); expect(publish).toHaveBeenCalledTimes(2)
+    expect(await run({ id: "done" }, { committed: false })).toBe(500); expect(publish).toHaveBeenCalledTimes(2)
+  })
+
   it("uses the configured response builder for that response", async () => {
     spy.runOverride = async (args) => {
       await (args.onBusinessResult as (r: unknown) => Promise<void>)({ id: "done" })

@@ -63,8 +63,11 @@ in the [guide](../guides/live-updates.md#limits).
 | `coalesceMs` | 50 (0 = send each) | `timings` | The window in which equal signals are sent once. |
 | `heartbeatMs` | 30 000 (range 1 000 to 3 600 000) | `createPostgresLiveBus` | How often the listening connection is tested. |
 | `closeTimeoutMs` | 5 000 (range 1 to 600 000) | `createNodeLiveEndpoint` | How long a client may take to answer a close. |
+| `minIntervalMs` | 0 (= report each) | `createLiveClient`, `subscribe` | The least time between two reports to one subscription. |
+| `baseDelayMs`, `maxDelayMs` | 1 000, 30 000 | `createLiveClient` | The first and the longest limit of the random wait before connecting again. |
+| `connectTimeoutMs`, `gapSpreadMs` | 15 000, 1 000 | `createLiveClient` | How long a connection may take to be ready, and the random time over which a gap is reported. |
 
-Fixed guards: 256 signals held for one connection (then one `gap`), 1 000 messages per publish, 100 WebSocket control frames per 10
+Fixed guards: 100 records signalled by one change (then the list only), 256 signals held for one connection (then one `gap`), 1 000 messages per publish, 100 WebSocket control frames per 10
 seconds and connection, 10 seconds for the PostgreSQL bus to connect.
 
 ## Jobs, schedules and workflows

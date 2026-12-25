@@ -170,14 +170,171 @@ is noticed at the recheck.
 
 ## 6. The client
 
-A client opens a `WebSocket` with the subprotocol `xonava.live.v1`, and:
+`@xonava/core/live-client` runs in a browser and imports nothing of the server. It says when to read; it never reads.
 
-- sends `{"type":"ping"}` at about a third of the `idleMs` in `ready`, in exactly these characters on Cloudflare, where that ping is answered without waking the object;
-- subscribes, waits for `subscribed`, and then reads;
-- reads again on a `signal`, and reads everything on a `gap` and after every new connection;
-- waits a random, growing time before it connects again, and spreads its reads after a `gap`, which every client gets at once.
+```ts
+import { createLiveClient } from "@xonava/core/live-client"
 
-The messages and the [close codes](../spec/live.md#close-codes) are in the specification.
+declare function readOrder(id: string): Promise<void>
+declare function askToSignIn(): void
+
+const live = createLiveClient({ url: "wss://api.example.com/live", onStop: (reason) => { if (reason === "accessEnded") askToSignIn() } })
+const stop = live.subscribe("order", { id: "1" }, () => readOrder("1"), { onEnd: ({ reason }) => { console.warn(`not watched: ${reason}`) } })
+
+export { live, stop }
+```
+
+- **Read in `onChange`, not before `subscribe`.** `onChange` is always called once when the subscription is confirmed, with the reason
+  `subscribed`. Do the first read there. A read made earlier can miss a change that happens before the confirmation.
+- **Reasons.** `subscribed`, `changed`, and `gap`: signals may have been missed, after every new connection or because the server says
+  so. Read again for each of them.
+- **Order your own reads.** Two reads can overlap and finish in the wrong order. Keep the answer of the one that started last.
+- **Bursts.** `minIntervalMs`, on the client or on one subscription, is the least time between two calls. The changes in between are
+  reported by one call at the end, so the last change is never dropped.
+- **One connection.** Equal topics share one subscription. The connection opens with the first and is not closed when the last one
+  stops; `close()` ends it, with every timer and subscription.
+- **Refused or ended.** `onEnd` gets `denied`, `limit` or `ended`, and that topic is not asked for again. Subscribe again when
+  something changed, for example the user's role.
+- **Reconnecting** waits a random time below a limit that doubles from `baseDelayMs` (1 s) to `maxDelayMs` (30 s). After the close codes
+  `accessEnded` and `protocolError` the client stops and calls `onStop`. After signing in, call `resume()`.
+- **Call `close()` when the user signs out.** A browser does not tell a page why a WebSocket was refused, so a client without a session
+  cannot tell it from a network failure and goes on trying.
+
+Another client needs the subprotocol `xonava.live.v1`, a ping at about a third of `idleMs` (`{"type":"ping"}` in exactly these
+characters on Cloudflare, where it is answered without waking the object), and the same rules. The messages and the
+[close codes](../spec/live.md#close-codes) are in the specification.
+
+## 7. Entities
+
+For an entity made with `defineEntity` you declare no topic and publish nothing yourself. Add `live` to the runtime of its routes, and
+give the hub the entity's topics.
+
+### Server
+
+```ts
+import { createServer } from "node:http"
+import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import { createInMemoryLiveBus, createLiveHub, defineEntityLiveTopics } from "@xonava/core/live"
+import { CRUD, entityLiveAccess, resolveEndpointRequestContext, type CrudRuntime } from "@xonava/adapters/http"
+import { createNodeLiveEndpoint } from "@xonava/adapters/live-node"
+
+interface Order { id: string; tenantId: string; status: string; version: number }
+// Your entity, with the module key "sales" and the name "Order", and the runtime of its routes.
+declare const orders: CompiledEntityDefinition<Order, Partial<Order>, Partial<Order>>
+declare const base: CrudRuntime
+
+const bus = createInMemoryLiveBus()
+const runtime: CrudRuntime = { ...base, live: { bus } }
+
+export const handlers = CRUD(orders, runtime)
+
+const hub = createLiveHub({ bus, topics: defineEntityLiveTopics([entityLiveAccess(orders, runtime)]) })
+const live = createNodeLiveEndpoint({
+  hub,
+  path: "/live",
+  origin: "https://api.example.com",
+  allowedOrigins: ["https://app.example.com"],
+  resolveContext: (request) => resolveEndpointRequestContext({ request, routeKey: "list", normalization: runtime.requestNormalization }),
+})
+export const server = createServer()
+live.attach(server)
+```
+
+### Client
+
+```ts
+import { createLiveClient } from "@xonava/core/live-client"
+
+declare function showOrders(rows: readonly { id: string; status: string }[]): void
+declare function showOrder(row: { id: string; status: string }): void
+
+const live = createLiveClient({ url: "wss://api.example.com/live", minIntervalMs: 500 })
+const entity = "sales:Order"
+
+let latest = 0
+async function readList() {
+  const mine = ++latest
+  const response = await fetch("https://api.example.com/orders", { credentials: "include" })
+  // Only the read that started last is shown.
+  if (response.ok && mine === latest) showOrders((await response.json() as { rows: { id: string; status: string }[] }).rows)
+}
+
+// Every change in the list, and the changes of the customers it shows.
+live.subscribe("entity.list", { entity }, readList, { also: [{ topic: "entity.list", params: { entity: "sales:Customer" } }] })
+
+/** One record. Call the returned function when it is no longer shown. */
+export const watchOrder = (id: string) => live.subscribe("entity.record", { entity, id }, async () => {
+  const response = await fetch(`https://api.example.com/orders/${encodeURIComponent(id)}`, { credentials: "include" })
+  if (response.ok) showOrder(await response.json() as { id: string; status: string })
+})
+```
+
+`also` needs those entities in `defineEntityLiveTopics` too.
+
+### The topics
+
+| Topic | Parameters | Who may subscribe |
+| --- | --- | --- |
+| `entity.list` | `entity` | Who may call the entity's list route |
+| `entity.record` | `entity`, `id` | Who may read that record through the detail route |
+
+- `entity` is `<module>:<entity>`, or `<module>:<namespace>:<entity>`. `liveEntityKey(definition)` builds it.
+- `id` must be the primary key exactly as the record has it. Another spelling, such as an upper-case UUID, is refused.
+- The list topic never says which record changed, because a subscriber may not be allowed to read it. It does tell them **that**
+  something in the entity changed in their scope, also in rows they cannot read. If that is too much, serve
+  records only: `defineEntityLiveTopics([{ ...entityLiveAccess(orders, runtime), list: () => false }])`.
+- The record check reads the record, once for each record subscription and recheck. For many rows on one screen, subscribe to the list.
+- The checks apply the capability, the policies, the row scope and the tenant scope of the routes. They apply no rate limit and write
+  no read audit. `resolveContext` must accept no caller that the routes would refuse.
+
+### Which writes signal
+
+| Write | Signals |
+| --- | --- |
+| Generated create, update and delete | The list and the record, with `live` in the runtime |
+| Bulk import | Once for each batch, with `live` in the runtime |
+| An approval applied through `createApprovalHandlers` | The target's list and record, with `live`, `getCacheAdapter` and `liveEntities` |
+| `createFrameworkWriteHandler` and custom actions of your own | With its `live` option |
+| Jobs, workflows and other operations | Only with `liveChangeEffect`, below |
+| Raw SQL, another service, a migration, a restore | Never. Call `publishLiveChange` where you know of it |
+
+```ts
+import type { RequestContext } from "@xonava/core/domain"
+import type { CacheAdapter } from "@xonava/core/cache"
+import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import { liveChangeEffect, type LiveBus } from "@xonava/core/live"
+import type { MutationOperationContext } from "@xonava/core/operation"
+import { invalidateEntityCache } from "@xonava/adapters/http"
+
+declare const bus: LiveBus
+declare const orders: CompiledEntityDefinition<any, any, any>
+declare const getCacheAdapter: () => Promise<CacheAdapter>
+
+/** In `execute` of an operation, after its writes. */
+export async function ordersChanged(operation: MutationOperationContext, context: RequestContext, ids: readonly string[]) {
+  await operation.addEffect(liveChangeEffect({
+    bus,
+    change: { entity: orders, ids },
+    scopeId: context.scopeId,
+    // Always, when the entity is cached: a client reads as soon as it is told.
+    invalidate: () => invalidateEntityCache({ definition: orders, context, getCacheAdapter }),
+  }))
+}
+```
+
+- The effect runs once, after the commit, and is dropped with a rollback. Give **one** effect all the ids of the operation.
+- A change of more than 100 records signals only the list. A screen that watches one record and must see such changes subscribes to the
+  list too, with `also`.
+- In a write handler that has `invalidateTags`, use the handler's `live` option and not the effect: effects run before the handler
+  invalidates.
+
+### The order
+
+A write commits, retires the cached answers, and then signals. So whoever reads because of the signal gets the new value. If the cache
+cannot be invalidated, nothing is signalled and the request fails with the write committed; the retry with the same idempotency key
+invalidates and signals. A signal that cannot be sent never fails the write.
+
+If you read from a replica that is behind, the read after a signal can still return the old row. Read such screens from the primary.
 
 ## Limits
 

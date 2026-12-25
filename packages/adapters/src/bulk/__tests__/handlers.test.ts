@@ -325,3 +325,24 @@ describe("the typed client over the handlers", () => {
     expect(response.headers.get("x-correlation-id")).toBe(response.headers.get("x-request-id"))
   })
 })
+
+describe("live signals of an import", () => {
+  it("one very large batch is sent in parts of at most 1000 messages, each row once", async () => {
+    await sqliteDriver.reset()
+    const sizes: number[] = []; const records = new Set<string>()
+    const bus = { publish: async (_scope: string, messages: readonly { topic: string }[]) => { sizes.push(messages.length); for (const { topic } of messages) if (topic.startsWith("entity.record")) records.add(topic) }, subscribe: async () => async () => undefined }
+    const world = app({ runtime: { live: { bus } }, batchSize: 500, maxRows: 1100 })
+    const rows = Array.from({ length: 1005 }, (_, index) => `s${index},n,1,amy`)
+    const { bulk } = world
+    // `endBatch` is not called, as if one batch had every row.
+    const written: import("@xonava/core/bulk").BulkRowTarget<import("..").BulkSession> = bulk.ports.target
+    let session: import("..").BulkSession | null = null
+    const target = { ...written, authorize: async (...args: Parameters<typeof written.authorize>) => (session ??= await written.authorize(...args)), endBatch: undefined as never }
+    const { createBulkImportJob } = await import("@xonava/core/bulk")
+    const job = createBulkImportJob({ definition: bulk.definition, objects: world.objects, target, jobs: sqliteDriver.jobs(), progress: sqliteDriver.progress() })
+    expect((await world.drain(await world.start(await world.upload(`sku,name,qty,owner\n${rows.join("\n")}\n`)), [job])).status).toBe("succeeded")
+    expect(sizes).toEqual([1000]); await written.endBatch!(session!)
+    expect(sizes[1]).toBeGreaterThanOrEqual(6); expect(sizes[1]).toBeLessThanOrEqual(1000); expect(records.size).toBe(1005)
+    await written.endBatch!(session!); expect(sizes).toHaveLength(2)
+  }, 60_000)
+})

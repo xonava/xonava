@@ -4,6 +4,7 @@ import { createBulkImportJob, type BulkRowTarget } from "@xonava/core/bulk"
 import { Predicate, bindAbacSecurityDigest, type PredicateNode } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { createJobRegistry, dispatchDueJobs, type JobDefinition, type JobProgressPort, type JobStore } from "@xonava/core/execution"
+import type { LiveBus } from "@xonava/core/live"
 import type { PersistenceProvider, VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { InMemoryObjectStore } from "../../../adapters/src/storage/inMemoryObjectStore.js"
 import { createBulk, type BulkSession } from "../../../adapters/src/bulk/index.js"
@@ -299,6 +300,20 @@ export function defineBulkSuite(label: string, driver: BulkDriver): void {
       expect(done.status).not.toBe("succeeded")
       expect((await app.items()).map((row) => row.sku)).toEqual(["s01", "s02", "s03", "s04"])
       expect(await app.status(jobId)).toMatchObject({ rows: 4, error: "BULK_AUTHORITY_DENIED" })
+    })
+
+    it("tells live clients once for each batch, naming the rows it committed, also when the bus fails", async () => {
+      const published: string[][] = []
+      const bus: LiveBus = { publish: (_scope, messages) => { published.push(messages.map(({ topic }) => topic)); return published.length === 2 ? Promise.reject(new Error("bus down")) : Promise.resolve() }, subscribe: () => Promise.reject(new Error("unused")) }
+      const app = bulkApp(driver, { runtime: { live: { bus } } })
+      const jobId = await app.start(await app.upload(csv([["a", "A", 1, "amy"], ["b", "B", 1, "amy"], ["c", "C", -1, "amy"], ["d", "D", 1, "amy"], ["e", "E", -1, "amy"]])))
+      expect(published).toEqual([])
+      expect((await app.drain(jobId)).status).toBe("succeeded")
+      const { rows } = await driver.provider().repository(bulkItemDescriptor).findMany({ pagination: { kind: "offset", page: 1, pageSize: 10 } })
+      const topicOf = (sku: string) => `entity.record?entity=bulk.items%3Abulk_item&id=${(rows as BulkItem[]).find((row) => row.sku === sku)!.id}`
+      const list = "entity.list?entity=bulk.items%3Abulk_item"
+      // The last batch wrote nothing, so it says nothing.
+      expect(published).toEqual([[list, topicOf("a"), topicOf("b")], [list, topicOf("d")]])
     })
 
     it("stops at the first refused row with onError stop", async () => {

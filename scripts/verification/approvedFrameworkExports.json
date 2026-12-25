@@ -18,7 +18,7 @@
       "./execution",
       "./governance",
       "./operation",
-      "./health", "./live", "./machine-identity",
+      "./health", "./live", "./live-client", "./machine-identity",
       "./webhooks",
       "./feature-flags",
       "./kernel",

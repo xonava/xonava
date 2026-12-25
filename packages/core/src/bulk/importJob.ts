@@ -73,42 +73,53 @@ export function createBulkImportJob<TSession>(options: BulkImportJobOptions<TSes
 
         let session: TSession | null = null
         let inBatch = 0
-        for await (const row of readBulkRows(definition, bytes(), file)) {
-          if (row.row <= checkpoint.row) {
-            if (row.row === checkpoint.row && row.endOffset !== checkpoint.offset) throw new BulkSourceChangedError()
-            continue
-          }
-          if (rules.onError === "stop" && checkpoint.failed > 0) break
-          context.signal?.throwIfAborted()
-          if (session === null || inBatch >= rules.batchSize) {
-            if (!(await claim.live())) return failed("BULK_STOPPED", "The import was cancelled or taken over", counts(checkpoint))
-            session = await target.authorize(claim.authority, context.signal)
-            if (session === null) return failed("BULK_AUTHORITY_DENIED", "The requester may no longer import", counts(checkpoint))
-            await claim.save()
-            inBatch = 0
-          }
-          inBatch += 1
-
-          let plan: BulkRowPlan | (BulkRowResult & { ok: false })
-          const pending = checkpoint.pending?.row === row.row ? checkpoint.pending : undefined
-          if (pending) plan = pending.action === "create" ? { action: "create" } : { action: "update", id: pending.id!, ...(pending.version === undefined ? {} : { version: pending.version }) }
-          else if (rules.mode === "create") plan = { action: "create" }
-          else {
-            plan = await target.plan(session, rules, row)
-            if (!("ok" in plan)) {
-              checkpoint.pending = { row: row.row, ...plan }
-              await claim.save()
+        const endBatch = async (): Promise<void> => {
+          const ended = session
+          session = null
+          if (ended === null) return
+          try { await target.endBatch?.(ended) } catch { /* the rows are committed, so this cannot fail the import */ }
+        }
+        try {
+          for await (const row of readBulkRows(definition, bytes(), file)) {
+            if (row.row <= checkpoint.row) {
+              if (row.row === checkpoint.row && row.endOffset !== checkpoint.offset) throw new BulkSourceChangedError()
+              continue
             }
-          }
+            if (rules.onError === "stop" && checkpoint.failed > 0) break
+            context.signal?.throwIfAborted()
+            if (session === null || inBatch >= rules.batchSize) {
+              await endBatch()
+              if (!(await claim.live())) return failed("BULK_STOPPED", "The import was cancelled or taken over", counts(checkpoint))
+              session = await target.authorize(claim.authority, context.signal)
+              if (session === null) return failed("BULK_AUTHORITY_DENIED", "The requester may no longer import", counts(checkpoint))
+              await claim.save()
+              inBatch = 0
+            }
+            inBatch += 1
 
-          const result: BulkRowResult = "ok" in plan ? plan : await target.write(session, plan, row, `bulk:${context.jobId}:${row.row}`)
-          if (!result.ok) addRowError(checkpoint, { row: row.row, code: result.code, ...(result.column === undefined ? {} : { column: result.column }) }, rules.maxErrors)
-          else if ((plan as BulkRowPlan).action === "create") checkpoint.created += 1
-          else checkpoint.updated += 1
-          checkpoint.row = row.row
-          checkpoint.offset = row.endOffset
-          delete checkpoint.pending
-          await claim.save()
+            let plan: BulkRowPlan | (BulkRowResult & { ok: false })
+            const pending = checkpoint.pending?.row === row.row ? checkpoint.pending : undefined
+            if (pending) plan = pending.action === "create" ? { action: "create" } : { action: "update", id: pending.id!, ...(pending.version === undefined ? {} : { version: pending.version }) }
+            else if (rules.mode === "create") plan = { action: "create" }
+            else {
+              plan = await target.plan(session, rules, row)
+              if (!("ok" in plan)) {
+                checkpoint.pending = { row: row.row, ...plan }
+                await claim.save()
+              }
+            }
+
+            const result: BulkRowResult = "ok" in plan ? plan : await target.write(session, plan, row, `bulk:${context.jobId}:${row.row}`)
+            if (!result.ok) addRowError(checkpoint, { row: row.row, code: result.code, ...(result.column === undefined ? {} : { column: result.column }) }, rules.maxErrors)
+            else if ((plan as BulkRowPlan).action === "create") checkpoint.created += 1
+            else checkpoint.updated += 1
+            checkpoint.row = row.row
+            checkpoint.offset = row.endOffset
+            delete checkpoint.pending
+            await claim.save()
+          }
+        } finally {
+          await endBatch()
         }
         await claim.save()
         if (rules.onError === "stop" && checkpoint.failed > 0) return failed("BULK_ROW_FAILED", "The import stopped at its first refused row. See the error report", counts(checkpoint))

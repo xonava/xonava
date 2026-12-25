@@ -5,7 +5,7 @@ import { createDetailHandler } from "./crudHandlers/detail"
 import { createCreateHandler } from "./crudHandlers/create"
 import { createUpdateHandler } from "./crudHandlers/update"
 import { createDeleteHandler } from "./crudHandlers/delete"
-import { assertCrudRouteBinding, buildCrudInvalidationTags, capabilityModeOf, resolveCacheInvalidation, createShared, crudRoutesOf } from "./crudHandlers/shared"
+import { assertCrudRouteBinding, buildCrudInvalidationTags, crudWriteLive, capabilityModeOf, resolveCacheInvalidation, createShared, crudRoutesOf } from "./crudHandlers/shared"
 import { defaultIdParams, type CrudOptions, type CrudRoutesConfig, type CrudShared, type SelectableRow } from "./crudHandlers/types"
 import type { RequestContext } from "@xonava/core/domain"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
@@ -22,7 +22,7 @@ export function createCrudHandlersInternal<TRow extends SelectableRow, TCreateBo
   const writeRuntimeCapabilities: RuntimeCapabilities = options.runtimeCapabilities
   const invalidateTags = options.cache.enabled !== true ? undefined : async (validated: ScopedFrameworkValidatedContext, context: RequestContext, bundle: import("../server").AbacBundle | null) => buildCrudInvalidationTags(options.cache.tag, context, resolveCacheInvalidation(options, bundle), (validated.validatedParams as { id?: unknown } | undefined)?.id)
   assertNoLegacyIdempotencyScope(options.scope)
-  const base = { options, entity: options.entity, deps: options.adapterDeps, idParamsSchema: options.validation?.idParams ?? defaultIdParams, capabilityMode, writeCapabilityConfig: capabilityMode.enabled ? { customCapabilityKey: capabilityMode.key } : { skipCapabilityCheck: true }, routes, writeRuntimeCapabilities, ...(invalidateTags ? { invalidateTags } : {}), resolveDefaultSort: (): SortSpec[] | undefined => options.listDefaults?.sortColumn ? [{ field: options.listDefaults.sortColumn, direction: options.listDefaults.sortDesc ? "desc" : "asc" }] : undefined }
+  const base = { options, entity: options.entity, deps: options.adapterDeps, idParamsSchema: options.validation?.idParams ?? defaultIdParams, capabilityMode, writeCapabilityConfig: capabilityMode.enabled ? { customCapabilityKey: capabilityMode.key } : { skipCapabilityCheck: true }, routes, writeRuntimeCapabilities, ...(invalidateTags ? { invalidateTags } : {}), ...(options.live ? { writeLive: crudWriteLive(options, options.live.bus) } : {}), resolveDefaultSort: (): SortSpec[] | undefined => options.listDefaults?.sortColumn ? [{ field: options.listDefaults.sortColumn, direction: options.listDefaults.sortDesc ? "desc" : "asc" }] : undefined }
   const shared = { ...base, ...createShared(options, routes, capabilityMode) } as CrudShared<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   const list = createListHandler(shared); const detail = createDetailHandler(shared); // Write handlers are built only for enabled routes, so a disabled route needs no binding.
   const create = routes.create ? createCreateHandler(shared) : undefined; const update = routes.update ? createUpdateHandler(shared) : undefined; const deleteHandler = routes.delete ? createDeleteHandler(shared) : undefined

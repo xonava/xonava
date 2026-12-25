@@ -4,3 +4,5 @@ export { MAX_LIVE_PARAM_LENGTH, defineLiveTopic, liveId, liveTopicKey, type Live
 export * from "./liveProtocol"
 export * from "./liveHub"
 export * from "./liveLimits"
+export * from "./liveEntityTopics"
+export * from "./liveEntity"

@@ -1,3 +1,4 @@
+import { getTableName } from "drizzle-orm"
 import { createDurableOutboxRecord } from "@xonava/core/events"
 import { updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
 import type { RequestContext } from "@xonava/core/domain"
@@ -5,8 +6,9 @@ import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFr
 import { canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest"
 import { allowUnrestricted } from "../../integration/shared/allowUnrestricted"
 import { provenanceFor } from "../../integration/shared/executionAuthority"
+import type { Database } from "./database"
 import type { Flow } from "./explore"
-import { httpOutcome, ITEM, ITEM_ID, itemWorld, MODULE, TENANT, type Commit, type Item, type ItemWorld } from "./itemWorld"
+import { httpOutcome, ITEM, ITEM_ID, itemWorld, MODULE, tables, TENANT, type Commit, type Item, type ItemWorld } from "./itemWorld"
 
 const COMMITS: readonly Commit[] = ["batch", "transaction"]
 const ATOMIC_AUDIT = { auditGuarantee: "atomic", required: true, includeValues: true }
@@ -51,6 +53,32 @@ const write = (route: keyof typeof WRITES, commit: Commit, audited: "atomic" | "
     return {
       act: async () => httpOutcome(await world.send(route, path, { method, headers: { ...headers, "idempotency-key": `${route}-1` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })),
       state: () => Promise.resolve([["work", world.committed(audited !== "best-effort")]]),
+      crash: world.crash,
+    }
+  },
+})
+
+/** An update that live clients are told about. Whatever breaks, no signal goes out before the write and its invalidation are there. */
+const signalled = (commit: Commit): Flow => ({
+  name: `update, signalled (${commit})`,
+  world: async (recorder) => {
+    let early = 0
+    let generations = ""
+    const generationsOf = (database: Database) => JSON.stringify(database.rows(`SELECT * FROM ${getTableName(tables.tagGenerations)}`))
+    const world = await itemWorld(recorder, { commit, audit: ATOMIC_AUDIT, live: (database) => ({
+      publish: () => {
+        if (generationsOf(database) === generations || database.rows("SELECT name FROM items WHERE name = 'two'").length === 0) early += 1
+        return Promise.resolve()
+      },
+      subscribe: () => Promise.reject(new Error("unused")),
+    }) })
+    await world.insertItem()
+    await world.warm("detail", `/items/${ITEM_ID}`)
+    generations = generationsOf(world.database)
+    const { path, method, headers, body } = WRITES.update
+    return {
+      act: async () => httpOutcome(await world.send("update", path, { method, headers: { ...headers, "idempotency-key": "signalled-1" }, body: JSON.stringify(body) })),
+      state: () => Promise.resolve([["work", world.committed()], ["signals sent too early", early]]),
       crash: world.crash,
     }
   },
@@ -133,6 +161,6 @@ function renameHandler(world: ItemWorld, commit: Commit): () => Promise<Response
 
 export const crudFlows: readonly Flow[] = [
   ...(["list", "detail"] as const).flatMap((route) => [read(route), read(route, "cached"), read(route, "audited"), read(route, "rate limit fails open")]),
-  ...COMMITS.flatMap((commit) => [write("create", commit), write("update", commit), write("delete", commit), custom(commit)]),
+  ...COMMITS.flatMap((commit) => [write("create", commit), write("update", commit), write("delete", commit), custom(commit), signalled(commit)]),
   refused, write("update", "transaction", "durable"), write("update", "transaction", "best-effort"), write("update", "batch", "best-effort"),
 ]

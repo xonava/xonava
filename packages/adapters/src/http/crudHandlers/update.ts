@@ -26,6 +26,7 @@ import {
   auditEmit,
   buildStructuralScope,
   loadExistingRecord,
+  storedRecordId,
   allowCrudMutation,
   definedValues,
   semanticEntityRef,
@@ -434,7 +435,7 @@ export function createUpdateHandler<
       const versionField = options.optimisticConcurrency?.versionField ?? entity.versionField
       const previousVersion = versionField ? input.existing[versionField] : undefined
        const committedVersion = typeof previousVersion === "number" ? previousVersion + 1 : undefined
-       return { entity: options.moduleKey, id: input.id, ...(committedVersion !== undefined ? { version: committedVersion } : {}) }
+       return { entity: options.moduleKey, id: storedRecordId(entity, input), ...(committedVersion !== undefined ? { version: committedVersion } : {}) }
     },
     recoverCommittedResponse: async ({ resource, context }) => {
       const committed = await readCommittedRecord({
@@ -497,6 +498,7 @@ export function createUpdateHandler<
        }
     },
     ...(shared.invalidateTags ? { invalidateTags: shared.invalidateTags } : {}),
+    ...(shared.writeLive ? { live: shared.writeLive } : {}),
      toResponse: (result) => frameworkJson("record" in result ? result.record : result),
    })
 }

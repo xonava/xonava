@@ -11,7 +11,7 @@ The last column names what covers each capability. The conformance suites that c
 | Telemetry | `telemetry.md` | `@xonava/core/telemetry` | telemetry suites | Current |
 | Object store/attachments | `object-store.md`, `attachments.md` | `@xonava/core/object-store`, `@xonava/core/storage` | object-store and attachment suites | Current |
 | Health/secrets/flags | `health.md`, `secrets.md`, `feature-flags.md` | corresponding core folders | health, secrets and flags suites | Current |
-| Live updates | `live.md` | `@xonava/core/live`; `@xonava/adapters/live-node`, `live-cloudflare`, `live-postgres` | hub, protocol and bus contract suites, real `ws` sockets, a Durable Object in workerd, failure tests | Current |
+| Live updates | `live.md` | `@xonava/core/live`, `live-client`; `@xonava/adapters/http`, `live-node`, `live-cloudflare`, `live-postgres` | hub, protocol and bus contract suites, real `ws` sockets, a Durable Object in workerd, failure tests | Current |
 | Business calendar | `business-calendar.md` | `@xonava/core/business-calendar`: the port and `createBusinessCalendar` | calendar unit suites and the minute-by-minute differential suite | Current |
 | Persistence/transactions/OCC | persistence and transaction pages | `@xonava/core/persistence`; three database adapters | transaction, OCC and backend suites | Current |
 | Query | `query.md` | `@xonava/core/query`; adapter pagination | query and cursor suites | Current |
