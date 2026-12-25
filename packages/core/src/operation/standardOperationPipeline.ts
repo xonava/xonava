@@ -15,6 +15,7 @@ import { runAtomicBatchOperation } from "./atomicBatchOperationPipeline"
 import { abortSignalError, assertExecutionActive } from "./deadline"
 import { approvalAuditMetadata, isApprovalServiceDefinition, markApprovalServiceDefinition, type ApplyGrant } from "./applyGrant"
 import { createApprovalGuardedPersistenceProvider, hasApprovalProtectedEntities } from "./approvalEntities"
+import { waitForBestEffort } from "../resilience/bestEffort"
 import { applyAuthorizationPlanToResult, authorizeOperation, createPlanConstrainedPersistenceProvider, revalidateAuthorizationFacts } from "./authorizationPlanEnforcement"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/telemetry"
 import { commitOnlyEffect } from "./operationEffect"
@@ -294,9 +295,11 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
   }
   if (args.auditMode === "transactional") return record
   if (args.auditMode === "outbox") {
-    args.operation.addOutboxRecord({ kind: "internal", id: args.operation.services.idGenerator(), type: "framework.audit.write", version: 1, tenantId: record.tenantId, scope: args.operation.request!.scope, scopeId: args.operation.request!.scopeId, aggregateType: record.resourceType, aggregateId: record.resourceId, payload: record as unknown as Record<string, unknown>, idempotencyKey: `audit:${args.operation.operationId}:${config.action}`, occurredAt: record.occurredAt })
+    // An outbox payload is JSON, and the stores refuse anything else: the record has a Date, and its values may have more.
+    const payload = JSON.parse(JSON.stringify(record)) as Record<string, unknown>
+    args.operation.addOutboxRecord({ kind: "internal", id: args.operation.services.idGenerator(), type: "framework.audit.write", version: 1, tenantId: record.tenantId, scope: args.operation.request!.scope, scopeId: args.operation.request!.scopeId, aggregateType: record.resourceType, aggregateId: record.resourceId, payload, idempotencyKey: `audit:${args.operation.operationId}:${config.action}`, occurredAt: record.occurredAt })
   } else if (args.operation.auditSink) {
-    args.operation.addCoreEffect(commitOnlyEffect({ name: "audit-write", run: () => args.operation.auditSink!.write(record) }))
+    args.operation.addCoreEffect(commitOnlyEffect({ name: "audit-write", run: () => waitForBestEffort(args.operation.auditSink!.write(record)) }))
   }
   return null
 }

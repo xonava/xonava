@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { redactPhiDeep } from "../redact"
+import { redactPhi, redactPhiDeep } from "../redact"
 
 describe("redactPhiDeep hardening", () => {
   it("treats a __proto__ key as data instead of changing the prototype", () => {
@@ -17,5 +17,22 @@ describe("redactPhiDeep hardening", () => {
     let deep: unknown = "x"
     for (let i = 0; i < 10_000; i++) deep = { n: deep }
     expect(() => redactPhiDeep(deep)).not.toThrow()
+  })
+})
+
+describe("identifiers", () => {
+  it("keeps a UUID whose digits look like a phone or card number, so the audit record names its resource", () => {
+    for (const id of ["01a230d5-1280-7055-b210-555123456789", "12345678-1234-4123-8123-123456789012", "01A230D5-1280-7055-B210-555123456789"]) {
+      expect(redactPhi(id)).toBe(id)
+      expect(redactPhiDeep({ id })).toEqual({ id })
+      expect(redactPhiDeep({ phone: id })).toEqual({ phone: "[Redacted]" })
+    }
+  })
+
+  it("still redacts the number in anything that is not exactly a UUID", () => {
+    expect(redactPhi("555123456789")).toBe("[phone redacted]")
+    expect(redactPhi("b210-555123456789")).toBe("b210-[phone redacted]")
+    expect(redactPhi("x01a230d5-1280-7055-b210-555123456789")).toContain("[phone redacted]")
+    expect(redactPhi("01a230d5-1280-7055-b210-555123456789 555-123-4567")).toContain("[phone redacted]")
   })
 })

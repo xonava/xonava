@@ -139,7 +139,7 @@ export interface CrudOptions<
   entity: EntityDescriptor<TRow>
   entityScope?: EntityScopeDefinition
   policy: CapabilityCheckConfig
-  cache: { enabled?: boolean; tag: string; keyPrefix: string; invalidation?: "entity" | "entity+scope" }
+  cache: { enabled?: boolean } & import("@xonava/core/entity").EntityCacheConfig
   getCacheAdapter: () => Promise<CacheAdapter>
   getRateLimitStore?: () => Promise<import("@xonava/core/rate-limit").RateLimitStore>
   createPersistence: (context: RequestContext) => PersistenceProvider

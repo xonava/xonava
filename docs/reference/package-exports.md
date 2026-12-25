@@ -21,7 +21,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/approval` | Approvals: `createApprovalService`, `approvalRetentionPrune` and the two stored entities ([approvals guide](../guides/approvals.md)) |
 | `@xonava/core/governance` | Data governance: legal holds, business retention, subject export and erasure, subject keys ([guide](../guides/data-governance.md)) |
 | `@xonava/core/encryption` | Field encryption: `createFieldEncryption`, `createSecretFieldKeys`, `reencryptFields`, `createEncryptedTemporalHistoryStore`, the declaration checks an adapter applies ([field encryption guide](../guides/field-encryption.md)) |
-| `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy; `abortSignalError` (the framework error for an aborted signal) |
+| `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy; `abortSignalError` (the framework error for an aborted signal); `waitForBestEffort` (waits for work whose failure changes nothing, at most `BEST_EFFORT_WAIT_MS`) |
 | `@xonava/core/rules` | Deterministic, versioned and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
 | `@xonava/core/object-store` | Object-store contract |
@@ -30,7 +30,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
 | `@xonava/core/machine-identity` | Service accounts and API keys: `createMachineIdentity`, `createMachineIdentityStore`, scope catalog ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
-| `@xonava/core/business-calendar` | Business-calendar contract |
+| `@xonava/core/business-calendar` | Business-calendar contract; `createBusinessCalendar` over your own hours and holidays, the schedule exclusion provider, and calendar-date helpers for a time zone |
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities; durable codec application (`withDurableCodecs`, `encodeDurableFields`, `decodeDurableFields`, `assertEncodedDurableFields`, `assertDurablePredicate`, `assertDurableSort`, `durableFieldBindings`, `hasDurableFields`); read-source selection (`selectReadSource`, `isReadSourceSelection`, `SourceLagPort`, `primaryReadSource`, `replicaReadSource`, `assertRepositoryReadConsistency`, `reportReadSourceSelection`); savepoints (`SavepointProvider`, `SavepointOptions`, `supportsSavepoints`, `declaresSavepoints`, `savepointRollbackFailure`, `isSavepointRollbackFailure`) |
 | `@xonava/core/query` | Plans, budgets, projection, consistency (`ReadConsistencyDeclaration`, `normalizeReadConsistency`, `ReadConsistencyUnprovableError`, `ReadSourceReport`), pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |

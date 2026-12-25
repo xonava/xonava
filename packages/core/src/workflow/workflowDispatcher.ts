@@ -17,6 +17,7 @@ import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredEx
 import { assertTimerDelayWithinLimit } from "../execution/types"
 import { assertAuthorityGapCheckInterval, authorityGapCheckDue } from "../execution/authorityGapCheck"
 import { WorkflowChildError, planWorkflowChildren, resolveWorkflowChildLimits, buildWorkflowChildResult, isWorkflowChildSignalName, resolveWorkflowChildSettle, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId, workflowChildKeyOfSignalName, type WorkflowChildOptions, type WorkflowChildStartPlan } from "./childWorkflows"
+import { BEST_EFFORT_WAIT_MS, waitForBestEffort } from "../resilience/bestEffort"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
 
 export const DEFAULT_WORKFLOW_STEP_TIMEOUT_MS = 30_000
@@ -546,7 +547,8 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   endSpanOk(claimSpan)
   if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(args.store, args.workerId, validNow(now), args.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await gated.countWithoutAuthority().catch((error: unknown) => {
+    // Nor does it hold the claimed instances back for longer than their leases allow.
+    const waiting = await waitForBestEffort(gated.countWithoutAuthority(), Math.min(BEST_EFFORT_WAIT_MS, args.leaseDurationMs / 3)).catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       return 0
     })

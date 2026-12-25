@@ -7,6 +7,47 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.13.0] — 2026-12-25
+
+A stronger base. Every outside call of the main flows was broken on purpose, one at a time, and the gaps that found are fixed,
+two of them serious. Also new: an entity chooses what is cached, and a ready business calendar. No migration.
+
+### Upgrade notes
+
+1. **Upgrade soon if you apply approvals over HTTP on PostgreSQL or MySQL, or use `auditGuarantee: "durable"`.** See the first
+   two fixes.
+2. **An unknown key in an entity's `cache` section is refused** when the entity is defined. It was ignored before, so a
+   misspelled setting now stops the application at startup.
+3. **A relay that reads `framework.audit.write` messages** gets `occurredAt` as an ISO string.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0130-from-012x) has the steps.
+
+### Added
+
+- **[Choosing what is cached](docs/guides/declare-an-entity-once.md).** `cache.list` and `cache.detail` take `false` (always
+  fresh) or `{ ttlMs }`, and `cache.maxEntryBytes` returns a larger answer without storing it. The same over every cache adapter.
+- **[Business calendar](docs/guides/business-calendar.md)** (`createBusinessCalendar`). Working days, working windows, and
+  adding or measuring working time, over hours and holidays the application supplies, in UTC or any IANA time zone. Schedules
+  can skip days with it.
+- **[Failure tests](docs/guides/writing-and-testing-adapters.md)** run with the framework's own tests, and every port is
+  classified by what its failure may do ([table](docs/governance/port-classes.json)).
+- `waitForBestEffort` and `BEST_EFFORT_WAIT_MS` in `@xonava/core/resilience`.
+
+### Fixed
+
+- **Approvals: a change could be reported as applied although it was not.** Applying over HTTP on PostgreSQL and MySQL wrote the
+  caller's idempotency receipt before the change. The first call answered 409, and a retry with the same key answered as if the
+  change had been applied. The receipt now commits with the change.
+- **`auditGuarantee: "durable"` failed every write** with the shipped outbox stores.
+- **A cache that fails no longer fails a read.** With permission rules, an answer that could not be stored or read back failed
+  the request although the data was there. The data is now returned and the failure reported to `telemetry`. A tag generation that
+  cannot be read still fails the request, so old data is never served.
+- A custom operation without a cache adapter answered 500 to every retry after its first response was lost.
+- A read audit that could not be written failed a detail read. The loss is now reported as `audit.read.failure`.
+- The audit sanitizer replaced digits of some UUIDs with `[phone redacted]`. A value that is exactly a UUID is kept.
+- Best-effort work that never answers (audit writes, cached lookups, fail-open rate limits and similar) is waited for at most
+  five seconds.
+
 ## [0.12.0] — 2026-12-24
 
 Completing the base: one trace across the whole system, metrics, query monitoring with index advice, wider audit coverage,

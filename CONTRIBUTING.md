@@ -26,6 +26,7 @@ repository needs (`esbuild`, and `workerd` for the local D1 runtime) are approve
 | `npm run lint` | Lints every workspace with zero warnings allowed |
 | `npm test` | Runs the unit suites of every workspace. It needs no database. |
 | `npm run test:coverage -w @xonava/core` | Runs core unit tests with coverage thresholds |
+| `npx vitest run tests/faults` in `packages/testing` | Breaks every outside call of the main flows, one at a time. Part of `npm test`; see [Failure tests](docs/guides/writing-and-testing-adapters.md#failure-tests) for adding a flow |
 | `npm run test:mutation` | Stryker mutation testing of core and adapters. Enforcing: exits non-zero below the gate (core 80 %, adapters 70 %). It is not part of `npm test` or any verify script |
 | `npm run verify:docs` | Checks documentation links, public import paths, and canonical references |
 | `npm run verify:examples` | Checks that the examples import only public exports, are private and pinned, and that every code block of the getting-started guide is copied from them |

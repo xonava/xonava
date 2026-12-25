@@ -6,6 +6,7 @@ import type { JobStore } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { testAuthority, testProvenance } from "./authorityFixtures"
 import { createDurableExecutionAuthority, decodeDurableExecutionAuthority, encodeDurableExecutionAuthority } from "../../security/durableExecutionAuthority"
+import { createBusinessCalendar, createCalendarExclusionProvider } from "../../business-calendar"
 import { reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeClaim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim {
@@ -118,6 +119,21 @@ describe("schedule dispatcher", () => {
     expect(result).toMatchObject({ schedulesProcessed: 4, jobsEnqueued: 0, errors: [] })
     expect(stores.advanceSchedule).toHaveBeenCalledTimes(4)
     expect(isExcluded).toHaveBeenCalledOnce()
+  })
+  it("skips the occurrences a business calendar excludes, one by one in a backlog", async () => {
+    const now = new Date("2026-08-10T10:30:00Z")
+    const weekday = [{ start: "09:00", end: "17:00" }]
+    const calendar = createBusinessCalendar({ calendars: { office: { weekly: { monday: weekday, thursday: weekday, friday: weekday }, holidays: ["2026-08-07"] } } })
+    const lifecycle = { paused: false, calendarExclusionKey: "office" }
+    // Daily at 10:00 since Thursday: Friday is a holiday, then the weekend, then Monday.
+    const stores = makeStores([makeClaim({ cronExpression: "0 10 * * *", nextRunAt: new Date("2026-08-06T10:00:00Z"), misfirePolicy: { type: "queue_all" }, lifecycle })])
+    const result = await materializeDueSchedules({ ...stores, workerId: "worker-1", now, calendarExclusionProvider: createCalendarExclusionProvider(calendar) })
+    expect(result).toMatchObject({ schedulesProcessed: 1, jobsEnqueued: 2, errors: [] })
+    expect(stores.enqueued.map(({ job }) => job.idempotencyKey)).toEqual(["schedule:schedule-1:2026-08-06T10:00:00.000Z", "schedule:schedule-1:2026-08-10T10:00:00.000Z"])
+    // A key the calendar does not know is an error of that schedule, never a silent run.
+    const unknown = makeStores([makeClaim({ lifecycle: { ...lifecycle, calendarExclusionKey: "missing" } })])
+    const failed = await materializeDueSchedules({ ...unknown, workerId: "worker-1", now, calendarExclusionProvider: createCalendarExclusionProvider(calendar) })
+    expect(failed).toMatchObject({ jobsEnqueued: 0, errors: [expect.anything()] })
   })
   it("claims due schedules, enqueues the occurrence, and advances the schedule", async () => {
     const now = new Date("2026-08-01T10:30:00Z")

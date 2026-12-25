@@ -27,6 +27,7 @@ import { frameworkJson } from "../handleFrameworkCoreError"
 import { frameworkErrorResponse } from "../requestErrorReporter"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
+import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { resolveListAbacProjection } from "./listAbacProjection"
@@ -40,6 +41,7 @@ import {
   getRequestIp,
   assertCrudRouteBinding,
   normalizeCrudRequest,
+  routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
 } from "./shared"
@@ -600,8 +602,9 @@ export function createListHandler<
         publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached page cannot prove its freshness or say what served it.
+      const routeCache = routeCacheOf(options, "list")
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
+        routeCache !== undefined && cachePartition.canCache && declaredConsistency === undefined
       // A query too long for a literal key is keyed by its digest; one that cannot be keyed at all is served uncached.
       // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
       const cacheKey = useCache
@@ -616,7 +619,9 @@ export function createListHandler<
           ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               cacheKey,
               resolveList,
-              shared.buildReadTags(requestContext, undefined, abacBundle)
+              shared.buildReadTags(requestContext, undefined, abacBundle),
+              routeCache?.ttlMs,
+              routeCache?.lookup
             )
           : await resolveList()
       if (
@@ -624,34 +629,29 @@ export function createListHandler<
         options.audit?.readAudit &&
         options.auditSinkFactory &&
         requestContext.identity.actor.kind !== "anonymous"
-      ) {
-        try {
-          await options.auditSinkFactory(requestContext).write(
-            buildAuditRecord({
-              id: crypto.randomUUID(),
-              occurredAt: new Date(),
-              actor: requestContext.identity.actor,
-              action: `${options.audit.resource}.readList`,
-              resourceType: options.audit.resource,
-              resourceId: "",
-              tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
-              metadata: {
-                ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
-                userAgent: requestMetadata.userAgent,
-                scopeId: requestContext.scopeId,
-                page: result.page,
-                pageSize: result.pageSize,
-                resultCount: result.rowCount ?? result.rows.length,
-                // Bounded query fingerprint so audit records stay small and
-                // never dump the caller's filter values or record set.
-                 queryFingerprint: await fingerprintJson(validatedTransformedQuery),
-              },
-            })
-          )
-        } catch {
-          // Best-effort read audit: a sink or hashing failure must not fail the read.
-        }
-      }
+      )
+        await writeReadAudit(shared.deps.telemetry, async () => options.auditSinkFactory!(requestContext).write(
+          buildAuditRecord({
+            id: crypto.randomUUID(),
+            occurredAt: new Date(),
+            actor: requestContext.identity.actor,
+            action: `${options.audit!.resource}.readList`,
+            resourceType: options.audit!.resource,
+            resourceId: "",
+            tenantId: requestContext.scope.kind === "tenant" ? requestContext.scope.tenantId : null,
+            metadata: {
+              ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
+              userAgent: requestMetadata!.userAgent,
+              scopeId: requestContext.scopeId,
+              page: result.page,
+              pageSize: result.pageSize,
+              resultCount: result.rowCount ?? result.rows.length,
+              // Bounded query fingerprint so audit records stay small and
+              // never dump the caller's filter values or record set.
+              queryFingerprint: await fingerprintJson(validatedTransformedQuery),
+            },
+          })
+        ))
       // Included rows are never cached with the page: they depend on other entities' policies and data.
       const body = includes
         ? { ...result, rows: await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: result.rows }) }

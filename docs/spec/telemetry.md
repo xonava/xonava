@@ -26,6 +26,7 @@ Events carry only primitive attributes. Attribute values never include payloads,
 |---|---|---|
 | `operation.completed` | every operation run | `operationKey`, `operationKind`, `operationId`, `outcome` (`success`, `committed_with_effect_failures`, `error`), `durationMs`, `errorCode`?, `correlationId`? |
 | `operation.effect.failure` | each best-effort post-commit failure | `operationId`, `phase`, `effectName`, `errorType`, `correlationId`? |
+| `audit.read.failure` | the list and detail handlers, for a read audit that could not be written | `phase`, `errorType` |
 | `operation.transaction.unavailable` | `preferred` atomicity without transactions | `operationKey` |
 | `execution.dispatch` | job dispatcher | `message` plus structured fields (`jobId`, `jobType`, `attempt`, `error`, ...) |
 | `execution.schedule` | schedule materializer | `message` plus structured fields |

@@ -189,6 +189,21 @@ export function runApprovalContractTests(options: ApprovalContractOptions): void
           for (const record of audit) expect(typeof record.metadata === "string" ? JSON.parse(record.metadata) : record.metadata).toEqual({ approvalId: view.id, correlationId: view.id })
         })
 
+        it("commits what the caller commits with the change once, and only with it", async () => {
+          const view = await approved()
+          const amounts: number[] = []
+          // What a write handler adds to its environment: its idempotency receipt.
+          const receipt = {
+            name: "receipt",
+            commit: async (_result: unknown, persistence: PersistenceProvider) => { amounts.push((await persistence.repository<ApprovalContractOrder, string>(APPROVAL_CONTRACT_ORDER).findById("order-1"))!.amount) },
+          }
+          const applier = { ...env("carol"), commitMarkers: [receipt] }
+          await service.apply(applier, decision(view))
+          expect((await order()).amount).toBe(50)
+          // A batch commits its receipt as an item of the batch, so nothing calls `commit`.
+          expect(amounts).toEqual(kind === "standard" && harness.persistence.capabilities.interactiveTransactions ? [50] : [])
+        })
+
         it("applies under the proposer's and each approver's policies, never the applier's", async () => {
           abac = true
           const view = await approved()

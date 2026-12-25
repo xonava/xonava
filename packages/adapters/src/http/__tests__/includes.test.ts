@@ -347,3 +347,13 @@ describe("userRows helper", () => {
     expect(userRows(harness())).toEqual([])
   })
 })
+
+describe("a read audit that cannot be written", () => {
+  it("does not fail the detail read, which has its record", async () => {
+    const down = { push: () => { throw new Error("audit store down") }, length: 0 } as never
+    const h = harness({ entityOptions: { readAudit: true }, auditRecords: down })
+    const response = await h.handlers.organization.detail(h.get("/organizations/o1"), { id: "o1" })
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(await response.json()).toMatchObject({ id: "o1" })
+  })
+})
