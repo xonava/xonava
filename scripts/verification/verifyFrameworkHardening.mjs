@@ -112,6 +112,7 @@ for (const [packageName, approvedEntries] of Object.entries(manifest.packages)) 
 
 const publicIndexes = [
   "packages/core/src/index.ts",
+  "packages/core/src/abac/index.ts",
   "packages/core/src/bootstrap/index.ts",
   "packages/core/src/domain/index.ts",
   "packages/core/src/entity/index.ts",
