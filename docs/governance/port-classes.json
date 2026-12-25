@@ -795,8 +795,31 @@
       "classes": [
         {
           "class": "safety",
-          "methods": ["consume", "inspect"],
-          "reason": "Decides whether the caller may use more."
+          "methods": ["consume"],
+          "reason": "Decides whether the caller may use more.",
+          "when": {
+            "fail-open": "extra"
+          }
+        },
+        {
+          "class": "safety",
+          "methods": ["inspect"],
+          "reason": "States how much is left; a guess would be wrong."
+        },
+        {
+          "class": "data",
+          "methods": ["release"],
+          "reason": "Gives units back once; a failed call changes nothing and is run again."
+        }
+      ]
+    },
+    "QuotaRetentionPort": {
+      "file": "quota/retention.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["prune", "countPrunable"],
+          "reason": "Deletes finished windows in bounded steps; a failed step is run again."
         }
       ]
     },

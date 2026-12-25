@@ -52,7 +52,7 @@ const DATABASE_ADAPTERS = ["pg", "mysql", "d1"]
  * its declarations are not required until both files exist.
  */
 const SHARED_DIRECTORY = "packages/testing/integration/shared"
-export const STORE_DIFFERENTIAL_AREAS = ["job", "schedule", "workflow", "idempotency", "delivery", "lease", "sequence", "temporal", "jobProgress", "tagGeneration"]
+export const STORE_DIFFERENTIAL_AREAS = ["job", "schedule", "workflow", "idempotency", "delivery", "lease", "sequence", "temporal", "jobProgress", "tagGeneration", "quota"]
 const STORE_SIGNAL_BUFFERING = "workflowSignalBuffering"
 const STORE_DIFFERENTIAL_SHARED_PATTERN = new RegExp(`^(?:${STORE_DIFFERENTIAL_AREAS.join("|")})StoreDifferential[A-Za-z]*\\.ts$`)
 const STORE_DIFFERENTIAL_SHARED = name => STORE_DIFFERENTIAL_SHARED_PATTERN.test(name) || name === `${STORE_SIGNAL_BUFFERING}.ts`

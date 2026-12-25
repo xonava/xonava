@@ -18,7 +18,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation; `MetricsPort`, `METRIC_NAMES` |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
-| `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/quota` | Quotas per tenant or subject: `createQuota`, the store contract, retention, an in-memory store |
 | `@xonava/core/approval` | Approvals: `createApprovalService`, `approvalRetentionPrune` and the two stored entities ([approvals guide](../guides/approvals.md)) |
 | `@xonava/core/governance` | Data governance: legal holds, business retention, subject export and erasure, subject keys ([guide](../guides/data-governance.md)) |
 | `@xonava/core/encryption` | Field encryption: `createFieldEncryption`, `createSecretFieldKeys`, `reencryptFields`, `createEncryptedTemporalHistoryStore`, the declaration checks an adapter applies ([field encryption guide](../guides/field-encryption.md)) |

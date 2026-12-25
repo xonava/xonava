@@ -9,6 +9,7 @@ The last column names what covers each capability. The conformance suites that c
 | Permissions (ABAC) | `security.md`, `domain.md` | `@xonava/core/abac` | ABAC unit, contract and differential suites | Current |
 | Cache | `cache.md` | `@xonava/core/cache`; `@xonava/adapters/cache` | cache and adversarial suites | Current |
 | Rate limit/quota/resilience | respective spec pages | corresponding core folders | rate-limit, quota and resilience suites | Current |
+| Quota stores | `quota.md` | `@xonava/core/quota`; PostgreSQL, MySQL, and D1/libSQL stores | quota contract, model, race and crash suites | Current |
 | Telemetry | `telemetry.md` | `@xonava/core/telemetry` | telemetry suites | Current |
 | Object store/attachments | `object-store.md`, `attachments.md` | `@xonava/core/object-store`, `@xonava/core/storage` | object-store and attachment suites | Current |
 | Health/secrets/flags | `health.md`, `secrets.md`, `feature-flags.md` | corresponding core folders | health, secrets and flags suites | Current |

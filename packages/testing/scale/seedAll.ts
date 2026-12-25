@@ -22,6 +22,8 @@ export interface SeedNames {
   readonly approvals: string
   readonly webhookDeliveries: string
   readonly notifications: string
+  readonly quotaWindows: string
+  readonly quotaReceipts: string
 }
 
 /**
@@ -89,6 +91,10 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
     dedupe_key: d.pad(i, 9), folder: "'inbox'", unread: bucket(i, 10, [[1, "1"]], "0"), created_at: "'2030-01-01T00:00:00.000Z'",
     expires_at: bucket(i, 200, [[3, "'2020-01-01T00:00:00.000Z'"]], "'2999-01-01T00:00:00.000Z'"),
   })
+  // quotas: 2% of the counters and receipts are in a finished window.
+  const quotaRow = { scope_id: "'fscope:v1:tenant:t1'", used: "1", reset_at_ms: bucket(i, 100, [[2, i]], "9000000000000000") }
+  await seedTable(d, names.quotaWindows, sizes.records, { bucket: d.cat("'b-'", d.pad(i, 9)), quota_key: "'exports'", ...quotaRow })
+  await seedTable(d, names.quotaReceipts, sizes.records, { receipt_key: d.cat("'k-'", d.pad(i, 9)), bucket: d.cat("'b-'", d.pad(i, 9)), amount: "1", quota_limit: "5", released: "0", ...quotaRow })
   await seedTable(d, names.audit, sizes.audit, {
     id: d.cat("'aud-'", d.pad(i, 9)), action: "'update'", resource_type: "'item'", resource_id: d.cat("'r'", i), actor_id: "'a'", actor_type: "'user'",
     created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),

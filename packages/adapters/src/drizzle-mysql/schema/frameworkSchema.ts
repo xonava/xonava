@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage", "0026_notifications"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain", "0018_tenant_fairness", "0019_audit_reason", "0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage", "0026_notifications", "0027_quotas"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -18,6 +18,8 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  quotaWindows: "quota_windows",
+  quotaReceipts: "quota_receipts",
   serviceAccounts: "service_accounts",
   apiKeys: "api_keys",
   machineIdentityClaims: "machine_identity_claims",
@@ -59,6 +61,8 @@ const collatedVarchar = (charset: string, collation: string) => (name: string, l
 const id = collatedVarchar("utf8mb4", "utf8mb4_0900_bin")
 /** Key-pattern identifiers (`[A-Za-z0-9._:-]`), already exact under ascii_bin. */
 const ascii = collatedVarchar("ascii", "ascii_bin")
+/** A SHA-256 as 64 hexadecimal characters. */
+const asciiHash = customType<{ data: string; driverData: string }>({ dataType: () => "char(64) CHARACTER SET ascii COLLATE ascii_bin" })
 const ms = (name: string) => datetime(name, { mode: "date", fsp: 3 })
 const unsigned = (name: string) => bigint(name, { mode: "number", unsigned: true })
 const bigintNumber = (name: string) => bigint(name, { mode: "number" })
@@ -115,6 +119,25 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     state: json("state"),
     scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
   }, (t) => [primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId, t.revision] }), index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAt)])
+
+  const quotaWindows = table(names.quotaWindows, {
+    bucket: asciiHash("bucket").notNull(),
+    scopeId: id("scope_id", 1024).notNull(),
+    quotaKey: id("quota_key", 200).notNull(),
+    used: bigintNumber("used").notNull(),
+    resetAtMs: bigintNumber("reset_at_ms").notNull(),
+  }, (t) => [primaryKey({ columns: [t.bucket] }), check(`${names.quotaWindows}_chk_1`, sql.raw("used >= 0")), index(`${names.quotaWindows}_reset_idx`).on(t.resetAtMs)])
+
+  const quotaReceipts = table(names.quotaReceipts, {
+    receiptKey: asciiHash("receipt_key").notNull(),
+    scopeId: id("scope_id", 1024).notNull(),
+    bucket: asciiHash("bucket").notNull(),
+    amount: bigintNumber("amount").notNull(),
+    quotaLimit: bigintNumber("quota_limit").notNull(),
+    used: bigintNumber("used").notNull(),
+    resetAtMs: bigintNumber("reset_at_ms").notNull(),
+    released: int("released").notNull(),
+  }, (t) => [primaryKey({ columns: [t.receiptKey] }), index(`${names.quotaReceipts}_reset_idx`).on(t.resetAtMs)])
 
   const sequences = table(names.sequences, {
     scopeId: id("scope_id", 1024).notNull(),
@@ -609,7 +632,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, auditChainHeads, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, quotaWindows, quotaReceipts, serviceAccounts, apiKeys, machineIdentityClaims, audit, auditChainMarkers, auditChainHeads, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -620,6 +643,8 @@ export const xonavaTemporalHeads: MySqlFrameworkSchema["temporalHeads"] = defaul
 export const xonavaTemporalRevisions: MySqlFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: MySqlFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: MySqlFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaQuotaWindows: MySqlFrameworkSchema["quotaWindows"] = defaults.quotaWindows
+export const xonavaQuotaReceipts: MySqlFrameworkSchema["quotaReceipts"] = defaults.quotaReceipts
 export const xonavaServiceAccounts: MySqlFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
 export const xonavaApiKeys: MySqlFrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: MySqlFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims

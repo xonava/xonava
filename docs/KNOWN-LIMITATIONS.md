@@ -347,6 +347,12 @@ None at present.
   Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
   A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
   The job prune sweeps `job_executions` orphans only after a batch that deleted jobs, so a leftover orphan waits for the next deleting batch.
+- **Quotas (0.15).** Windows are fixed, so a subject can use one limit at the end of a window and another at the start of the
+  next. A refused quota is a rate limit error and shares its public code `RATE_LIMIT_EXCEEDED`. A deleted receipt is forgotten: its
+  idempotency key counts again, so keep receipts longer than any retry. `quotaRetentionPrune` runs in a retention runner; there is
+  no admin action and no `xonava quota` command. Quotas are not part of the certificate sets.
+- **Framework migrations are all or nothing.** `xonava migrate apply` creates the tables of every domain, also of those you do not
+  use. Released files hold several domains each (`0001_framework` alone creates most tables), so they cannot be left out one by one.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
