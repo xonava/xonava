@@ -87,6 +87,10 @@
       "types": "./dist/contracts/secret-provider.d.ts",
       "default": "./dist/contracts/secret-provider.js"
     },
+    "./contracts/live-bus": {
+      "types": "./dist/contracts/live-bus.d.ts",
+      "default": "./dist/contracts/live-bus.js"
+    },
     "./contracts/approvals": {
       "types": "./dist/contracts/approvals.d.ts",
       "default": "./dist/contracts/approvals.js"
