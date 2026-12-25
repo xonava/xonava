@@ -1,0 +1,328 @@
+import { assertIdentityAllowsOperation } from "../domain/principalRestriction"
+import { ConfigurationError, NotFoundError, UnauthorizedError, ValidationError } from "../domain/errors"
+import { pageFromRows } from "../domain/adminPaging"
+import { encodeExecutionScopeId } from "../domain/executionScope"
+import type { RequestContext } from "../domain/requestContext"
+import type { EventEnvelope } from "../events/eventEnvelope"
+import type { EventPublisher } from "../events/durability/outboxStore"
+import { createDurableOutboxRecord } from "../events/durability/outbox"
+import type { RetentionPrune } from "../execution/retentionRunner"
+import { systemClock, type Clock } from "../kernel/clock"
+import type { IoContext } from "../operation/deadline"
+import { frameworkCommandStage } from "../operation/frameworkCommands"
+import { guardIo, mergeIoContext } from "../operation/ioGuard"
+import type { MutationOperationContext } from "../operation/operationContext"
+import type { AtomicBatchPreparationContext } from "../operation/operationDefinition"
+import { durableProvenanceFromRequest } from "../security/durableExecutionAuthority"
+import { assertRetentionDays, decodeNotificationPayload, encodeNotificationPayload, INBOX_CHANNEL, isNotificationDefinition, type NotificationDefinition } from "./definition"
+import { insertNotificationCommand } from "./records"
+import { NOTIFICATION_STORE_IO, type NotificationChannelPort, type NotificationOwner, type NotificationRecord, type NotificationStore, type NotificationView } from "./types"
+
+/** Recipients of one `notify` call. Reach more from a job that calls it once per page of them. */
+export const MAX_NOTIFICATION_RECIPIENTS = 100
+/** The outbox event of one notification on one channel. Its payload is `{ id, channel }`. */
+export const NOTIFICATION_DELIVERY_EVENT_TYPE = "xonava.notifications.deliver"
+
+const DEFAULT_RETENTION_DAYS = 90
+const DEFAULT_UNREAD_LIMIT = 99
+const DEFAULT_PAGE = 50
+const MAX_PAGE = 100
+const MAX_NAME = 255
+const MAX_SUBJECT_TYPE = 128
+/** `read-all` marks at most this many in one call, in steps, so that it never holds a long write. */
+const MARK_STEP = 500
+const MARK_STEPS = 20
+const DAY_MS = 86_400_000
+
+export const NOTIFICATION_ACTIONS = ["list", "unread-count", "read", "read-all", "archive", "preferences.list", "preferences.set"] as const
+export type NotificationAction = (typeof NOTIFICATION_ACTIONS)[number]
+export const notificationOperationKey = (action: NotificationAction): string => `xonava.notifications.${action}`
+
+export interface NotificationPreferenceView {
+  readonly type: string
+  readonly channel: string
+  readonly enabled: boolean
+  /** A mandatory type cannot be switched off. */
+  readonly mandatory: boolean
+}
+
+export interface NotificationResults {
+  readonly list: { readonly rows: readonly NotificationView[]; readonly nextCursor: string | null }
+  /** `more` is true when there are more than `count`: show "99+". */
+  readonly "unread-count": { readonly count: number; readonly more: boolean }
+  readonly read: { readonly id: string }
+  /** `complete` is false when more remain than one call marks: call it again with the same `upTo`. */
+  readonly "read-all": { readonly marked: number; readonly complete: boolean }
+  readonly archive: { readonly id: string }
+  readonly "preferences.list": { readonly rows: readonly NotificationPreferenceView[] }
+  readonly "preferences.set": NotificationPreferenceView
+}
+
+export interface NotifyInput {
+  readonly type: string
+  /** Principal ids of the operation's scope. The framework cannot know who belongs to a scope: the application decides it. */
+  readonly recipients: readonly string[]
+  readonly payload: unknown
+  /** What makes a repeat of this call the same notification, such as the id of the event it tells about. */
+  readonly dedupeKey: string
+  /** What the notification is about. Erasing that resource removes the notification. */
+  readonly subject?: { readonly type: string; readonly id: string }
+}
+
+export interface CreateNotificationsOptions {
+  /** Values that `defineNotification` returned. */
+  readonly definitions: readonly NotificationDefinition<never>[]
+  readonly store: NotificationStore
+  /** An implementation of every channel a definition names, except `inbox`. */
+  readonly channels?: Readonly<Record<string, NotificationChannelPort>>
+  /** How long a notification is kept when its definition does not say. Default 90. */
+  readonly retentionDays?: number
+  /** The highest exact unread count. Default 99, at most 1000. */
+  readonly unreadCountLimit?: number
+  readonly clock?: Clock
+  /** Unique text for an id. Default `crypto.randomUUID`. */
+  readonly id?: () => string
+}
+
+export interface NotificationCall extends IoContext {
+  /** The frozen context of the caller. The scope and the recipient come from here and from nowhere else. */
+  readonly request: RequestContext
+}
+
+export interface Notifications {
+  /** Writes one notification per recipient with the operation's own work: they commit together or not at all. */
+  notify(operation: MutationOperationContext | AtomicBatchPreparationContext<never>, input: NotifyInput): Promise<void>
+  /** One action of a recipient on their own notifications and preferences. */
+  run<A extends NotificationAction>(action: A, input: unknown, call: NotificationCall): Promise<NotificationResults[A]>
+  /** Register with the outbox relay: it sends the notifications of the other channels. Every other event is ignored. */
+  readonly publisher: EventPublisher
+  /** Deletes expired notifications, for the retention runner. */
+  retentionPrune(options?: { readonly limit?: number }): RetentionPrune
+}
+
+const invalid = (message: string): never => { throw new ValidationError(message) }
+
+type Input = Readonly<Record<string, unknown>>
+
+function only(input: unknown, keys: readonly string[]): Input {
+  const value = input ?? {}
+  if (typeof value !== "object" || Array.isArray(value)) return invalid("The input must be an object")
+  const unknown = Object.keys(value).filter((key) => !keys.includes(key))
+  return unknown.length === 0 ? (value as Input) : invalid(`Unknown field: ${unknown.join(", ").slice(0, 100)}`)
+}
+
+const text = (value: unknown, name: string, max = MAX_NAME): string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= max ? value : invalid(`${name} must be a string of 1 to ${max} characters`)
+
+const flag = (value: unknown, name: string): boolean => (value === undefined ? false : typeof value === "boolean" ? value : invalid(`${name} must be true or false`))
+
+const ID = /^ntf_[0-9a-z]{9}[0-9a-z]{1,40}$/
+const idOf = (value: unknown, name: string): string => (typeof value === "string" && ID.test(value) ? value : invalid(`${name} must be the id of a notification`))
+
+/** Sorts by creation time, in every database: digits before lower case letters, and one length for the time. */
+export function notificationId(at: Date, unique: string): string {
+  return `ntf_${at.getTime().toString(36).padStart(9, "0")}${unique.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 40)}`
+}
+
+/** The owner a request acts for: its subject, in its scope. An anonymous caller has no inbox. */
+function ownerOf(request: RequestContext): NotificationOwner {
+  const { subject } = request.identity
+  if (subject.kind === "anonymous") throw new UnauthorizedError()
+  return { scopeId: encodeExecutionScopeId(request.scope), tenantId: request.scope.kind === "tenant" ? request.scope.tenantId : null, recipientId: subject.id }
+}
+
+export function createNotifications(options: CreateNotificationsOptions): Notifications {
+  const { store, clock = systemClock, unreadCountLimit = DEFAULT_UNREAD_LIMIT } = options
+  const unique = options.id ?? (() => crypto.randomUUID())
+  const retentionDays = assertRetentionDays(options.retentionDays ?? DEFAULT_RETENTION_DAYS, "The notification service")
+  if (!Number.isSafeInteger(unreadCountLimit) || unreadCountLimit < 1 || unreadCountLimit > 1000) throw new ConfigurationError("unreadCountLimit must be a whole number from 1 to 1000.")
+
+  const channels = new Map(Object.entries(options.channels ?? {}))
+  const definitions = new Map<string, NotificationDefinition>()
+  for (const definition of options.definitions as readonly NotificationDefinition[]) {
+    if (!isNotificationDefinition(definition)) throw new ConfigurationError("A notification definition was not made by defineNotification, so it was not validated. Fix: pass the value defineNotification returned, unchanged.")
+    if (definitions.has(definition.type)) throw new ConfigurationError(`Notification ${definition.type} is defined twice. Fix: define each type once.`)
+    for (const channel of Object.keys(definition.channels)) {
+      if (channel !== INBOX_CHANNEL && typeof channels.get(channel)?.send !== "function") throw new ConfigurationError(`Notification ${definition.type} uses channel ${channel}, which has no implementation. Fix: pass one in channels.`)
+    }
+    definitions.set(definition.type, definition)
+  }
+  if (definitions.size === 0) throw new ConfigurationError("Notifications need at least one definition.")
+  if (channels.has(INBOX_CHANNEL)) throw new ConfigurationError("The inbox channel is the framework's own and takes no implementation.")
+
+  const stored = (io: IoContext | undefined): NotificationStore => guardIo(store, NOTIFICATION_STORE_IO, { clock, ...(io === undefined ? {} : { io }) })
+  const isOn = (definition: NotificationDefinition, channel: string, chosen: boolean | undefined): boolean => definition.mandatory || (chosen ?? definition.channels[channel] === "on")
+
+  async function viewOf(record: NotificationRecord, strict: boolean): Promise<NotificationView> {
+    const definition = definitions.get(record.type)
+    let payload: unknown = null
+    let version = record.payloadVersion
+    if (definition !== undefined) {
+      try {
+        payload = await decodeNotificationPayload(definition, record.payloadVersion, record.payload)
+        version = definition.version
+      } catch (error) {
+        // One unreadable payload must not hide the rest of an inbox. A channel never gets one.
+        if (strict) throw error
+      }
+    } else if (strict) throw new ConfigurationError(`Notification ${record.type} is not defined, so it cannot be sent. Fix: keep its definition until its deliveries are done.`)
+    return {
+      id: record.id, type: record.type, version, payload,
+      ...(record.subjectType === null || record.subjectId === null ? {} : { subject: { type: record.subjectType, id: record.subjectId } }),
+      createdAt: record.createdAt, read: !record.unread, readAt: record.readAt, archived: record.folder === "archive",
+    }
+  }
+
+  async function notify(operation: MutationOperationContext | AtomicBatchPreparationContext<never>, input: NotifyInput): Promise<void> {
+    const { type, recipients, payload, dedupeKey, subject } = only(input, ["type", "recipients", "payload", "dedupeKey", "subject"]) as unknown as NotifyInput
+    const definition = definitions.get(type) ?? invalid(`Unknown notification type: ${String(type).slice(0, 100)}. Fix: pass its definition to createNotifications.`)
+    if (!Array.isArray(recipients) || recipients.length > MAX_NOTIFICATION_RECIPIENTS) throw new ValidationError(`recipients must list at most ${MAX_NOTIFICATION_RECIPIENTS} principal ids. Fix: notify more from a job, one page of recipients at a time.`)
+    // One order for every caller, so that two calls with the same recipients never wait for each other in turns.
+    const to = [...new Set(recipients.map((recipient) => text(recipient, "Each recipient")))].sort()
+    text(dedupeKey, "dedupeKey")
+    if (subject !== undefined) { text(subject.type, "subject.type", MAX_SUBJECT_TYPE); text(subject.id, "subject.id") }
+    const json = await encodeNotificationPayload(definition, payload)
+    const { request } = operation
+    if (request === undefined) throw new ConfigurationError("A notification needs an operation with a request, because its scope comes from there. Fix: run the operation with a request context.")
+    if (to.length === 0) return
+    const { scopeId, tenantId } = { scopeId: encodeExecutionScopeId(request.scope), tenantId: request.scope.kind === "tenant" ? request.scope.tenantId : null }
+    const io = { signal: operation.signal, deadline: operation.deadline }
+
+    const external = Object.keys(definition.channels).filter((channel) => channel !== INBOX_CHANNEL)
+    const hasInbox = Object.hasOwn(definition.channels, INBOX_CHANNEL)
+    const at = operation.services.clock.now()
+    const stage = frameworkCommandStage(operation)
+    const bound = stage === undefined && "persistence" in operation && typeof operation.addDurableEffect === "function" ? store.bind?.(operation.persistence) : undefined
+    if (stage === undefined && bound === undefined) {
+      throw new ConfigurationError('A notification must commit with the work it tells about, and this operation gives no way to do that. Fix: on PostgreSQL and MySQL call notify in execute() of a mutation; on D1 call it in prepare() of an operation with commands: "semantic".')
+    }
+    const chosen = hasInbox && !definition.mandatory ? await (bound ?? stored(io)).preferencesOf(scopeId, type, INBOX_CHANNEL, to, io) : new Map<string, boolean>()
+
+    const records = to.flatMap((recipientId): NotificationRecord[] => {
+      const inInbox = hasInbox && isOn(definition, INBOX_CHANNEL, chosen.get(recipientId))
+      if (!inInbox && external.length === 0) return []
+      return [{
+        id: notificationId(at, unique()), scopeId, tenantId, recipientId, type, payloadVersion: definition.version, payload: json,
+        subjectType: subject?.type ?? null, subjectId: subject?.id ?? null, dedupeKey, folder: inInbox ? "inbox" : "none", unread: true,
+        createdAt: at.toISOString(), readAt: null, expiresAt: new Date(at.getTime() + (definition.retention?.days ?? retentionDays) * DAY_MS).toISOString(),
+      }]
+    })
+    if (records.length === 0) return
+    let ids: readonly string[]
+    if (bound !== undefined) ids = await bound.insert(records, io)
+    else {
+      stage!(records.map(insertNotificationCommand))
+      // A batch does not tell which rows were duplicates. The event of one names a notification that was never stored, and is then done.
+      ids = records.map((record) => record.id)
+    }
+    for (const id of ids) {
+      for (const channel of external) {
+        operation.addDurableEffect({
+          name: "notification-delivery",
+          outbox: createDurableOutboxRecord({
+            type: NOTIFICATION_DELIVERY_EVENT_TYPE, version: 1, scope: request.scope, scopeId: request.scopeId, tenantId,
+            aggregateType: "xonava.notification", aggregateId: id, payload: { id, channel }, idempotencyKey: `${id}:${channel}`,
+            correlationId: request.correlationId, ...(request.causationId === undefined ? {} : { causationId: request.causationId }),
+            producer: { service: "xonava.notifications" }, provenance: durableProvenanceFromRequest(request),
+          }),
+        })
+      }
+    }
+  }
+
+  async function deliver(envelope: EventEnvelope, signal?: AbortSignal, io?: IoContext): Promise<void> {
+    if (envelope.eventType !== NOTIFICATION_DELIVERY_EVENT_TYPE) return
+    const { id, channel } = envelope.payload
+    if (envelope.payloadVersion !== 1 || typeof id !== "string" || typeof channel !== "string") throw new ValidationError("A notification delivery event is malformed.")
+    const work = mergeIoContext(io, signal === undefined ? undefined : { signal })
+    const reader = stored(work)
+    const record = await reader.get(envelope.scopeId, id)
+    // Never stored (a duplicate in a batch), erased or expired; or the recipient has dealt with it already.
+    if (record === null || record.folder === "archive") return
+    const definition = definitions.get(record.type)
+    if (definition !== undefined) {
+      // A channel the definition dropped since is done too.
+      if (!Object.hasOwn(definition.channels, channel) || channel === INBOX_CHANNEL) return
+      // Read now and not when it was written, so that switching a channel off also stops what is still waiting.
+      if (!definition.mandatory && !isOn(definition, channel, (await reader.preferencesOf(record.scopeId, record.type, channel, [record.recipientId])).get(record.recipientId))) return
+    }
+    const notification = await viewOf(record, true)
+    await channels.get(channel)!.send({ notification, recipientId: record.recipientId, scopeId: record.scopeId, idempotencyKey: `${id}:${channel}` }, work)
+  }
+
+  const notFound = (): never => { throw new NotFoundError("Notification not found") }
+
+  const actions: { readonly [A in NotificationAction]: (raw: unknown, owner: NotificationOwner, reader: NotificationStore) => Promise<NotificationResults[A]> } = {
+    async list(raw, owner, reader) {
+      const input = only(raw, ["unread", "archived", "after", "limit"])
+      const limit = input.limit ?? DEFAULT_PAGE
+      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE) return invalid(`limit must be a whole number from 1 to ${MAX_PAGE}`)
+      const unreadOnly = flag(input.unread, "unread")
+      const folder = flag(input.archived, "archived") ? "archive" : "inbox"
+      const rows = await reader.list(owner, { folder, unreadOnly, limit: limit + 1, ...(input.after === undefined ? {} : { before: idOf(input.after, "after") }) })
+      const page = pageFromRows(rows, limit, (row) => row.id)
+      return { rows: await Promise.all(page.items.map((row) => viewOf(row, false))), nextCursor: page.nextCursor }
+    },
+    async "unread-count"(raw, owner, reader) {
+      only(raw, [])
+      const found = await reader.countUnread(owner, unreadCountLimit + 1)
+      return { count: Math.min(found, unreadCountLimit), more: found > unreadCountLimit }
+    },
+    async read(raw, owner, reader) {
+      const id = idOf(only(raw, ["id"]).id, "id")
+      return (await reader.markRead(owner, id, clock.now().toISOString())) ? { id } : notFound()
+    },
+    async "read-all"(raw, owner, reader) {
+      const upTo = idOf(only(raw, ["upTo"]).upTo, "upTo")
+      const at = clock.now().toISOString()
+      let marked = 0
+      for (let step = 0; step < MARK_STEPS; step++) {
+        const count = await reader.markReadUpTo(owner, upTo, at, MARK_STEP)
+        marked += count
+        if (count < MARK_STEP) return { marked, complete: true }
+      }
+      return { marked, complete: false }
+    },
+    async archive(raw, owner, reader) {
+      const id = idOf(only(raw, ["id"]).id, "id")
+      return (await reader.archive(owner, id)) ? { id } : notFound()
+    },
+    async "preferences.list"(raw, owner, reader) {
+      only(raw, [])
+      const chosen = new Map((await reader.preferences(owner)).map((row) => [`${row.type} ${row.channel}`, row.enabled]))
+      return {
+        rows: [...definitions.values()].flatMap((definition) => Object.keys(definition.channels).map((channel) => ({
+          type: definition.type, channel, enabled: isOn(definition, channel, chosen.get(`${definition.type} ${channel}`)), mandatory: definition.mandatory,
+        }))),
+      }
+    },
+    async "preferences.set"(raw, owner, reader) {
+      const input = only(raw, ["type", "channel", "enabled"])
+      const type = text(input.type, "type", 100)
+      const channel = text(input.channel, "channel", 50)
+      const definition = definitions.get(type)
+      if (definition === undefined || !Object.hasOwn(definition.channels, channel)) return invalid("Unknown notification type or channel")
+      if (typeof input.enabled !== "boolean") return invalid("enabled must be true or false")
+      if (definition.mandatory && !input.enabled) return invalid(`Notification ${type} is mandatory and cannot be switched off`)
+      if (!definition.mandatory) await reader.setPreference(owner, { type, channel, enabled: input.enabled }, clock.now().toISOString())
+      return { type, channel, enabled: input.enabled, mandatory: definition.mandatory }
+    },
+  }
+
+  return Object.freeze({
+    notify,
+    async run<A extends NotificationAction>(action: A, input: unknown, call: NotificationCall): Promise<NotificationResults[A]> {
+      if (!NOTIFICATION_ACTIONS.includes(action)) throw new ValidationError("Unknown notification action")
+      const { request, signal, deadline } = call
+      assertIdentityAllowsOperation(request.identity, notificationOperationKey(action))
+      const owner = ownerOf(request)
+      const io = mergeIoContext({ signal: request.signal }, { ...(signal === undefined ? {} : { signal }), ...(deadline === undefined ? {} : { deadline }) })
+      return actions[action](input, owner, stored(io))
+    },
+    publisher: Object.freeze({ publish: deliver }),
+    retentionPrune({ limit = 500 }: { readonly limit?: number } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new ConfigurationError("Notification retention needs a limit of 1 to 10000.")
+      return { name: "notifications", limit, run: async (batch: number, io?: IoContext) => ({ deleted: await store.prune(clock.now().toISOString(), batch, io) }) }
+    },
+  })
+}
