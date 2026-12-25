@@ -21,7 +21,7 @@
     "@xonava/adapters": "*",
     "@xonava/core": "*",
     "drizzle-orm": "0.45.4",
-    "hono": "5.0.3",
+    "hono": "5.0.5",
     "mysql2": "3.26.5",
     "zod": "4.6.7"
   },
