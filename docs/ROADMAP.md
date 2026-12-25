@@ -277,10 +277,10 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
     behaviour.
   - **Calendar.** Date and working-time logic behind the `business-calendar` contract: UTC by default, an IANA time zone
     where the caller gives one, working hours and holidays supplied by the application. No country data.
-- **0.14, live updates.**
+- **0.14, live updates** ([plan](plans/0.14-live-updates.md)).
   - **Connections.** An authorized WebSocket layer with fan-out between processes, and a Cloudflare variant. A
     connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
-- **Later:** a libSQL adapter.
+  - **Notifications, live queries and a libSQL adapter.**
 
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
 hierarchy, tenant setup, future-dated changes, and a store for `rules`. The documentation site waits until `1.0` is near.
