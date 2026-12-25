@@ -4,6 +4,7 @@ import { assertEntityMemberships } from "./memberships"
 import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
+import type { EntityGateSetting, RouteFlagSetting, RouteQuotaSetting } from "./routeGates"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
 import { toValidationSchemas } from "../domain/schemaValidation"
 import { resolveCapabilityKey, type CapabilityCheckConfig } from "./capabilityCheck"
@@ -276,6 +277,10 @@ moduleKey: string
   cache?: false | Partial<EntityCacheConfig>
   idempotency?: false | EntityIdempotencyConfig
   rateLimit?: EntityRateLimitConfig
+  /** Serves the routes only while a feature flag is on: one setting for every route, or one per route. */
+  flag?: EntityGateSetting<RouteFlagSetting>
+  /** Counts the requests against a named quota: one setting for every route, or one per route. */
+  quota?: EntityGateSetting<RouteQuotaSetting>
   crud?: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes?: Partial<EntityRouteConfig>
   /**
@@ -356,6 +361,8 @@ export interface EntityDefinition<
   cache: EntityCacheSetting
   idempotency: EntityIdempotencySetting
   rateLimit: EntityRateLimitConfig
+  flag?: EntityGateSetting<RouteFlagSetting>
+  quota?: EntityGateSetting<RouteQuotaSetting>
   crud: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes: EntityRouteConfig
   searchableColumns: string[]
@@ -554,6 +561,8 @@ export function defineEntity<
     },
     idempotency: input.idempotency === false ? false : cloneAndFreezeDefinition(input.idempotency ?? {}),
     rateLimit: input.rateLimit ? cloneAndFreezeDefinition(input.rateLimit) : {},
+    ...(input.flag !== undefined ? { flag: cloneAndFreezeDefinition(input.flag) } : {}),
+    ...(input.quota !== undefined ? { quota: cloneAndFreezeDefinition(input.quota) } : {}),
     crud: cloneAndFreezeDefinition(input.crud ?? {}),
     routes,
     searchableColumns: input.searchableColumns ? [...input.searchableColumns] : [],

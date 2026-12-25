@@ -336,6 +336,14 @@ describe("status codes", () => {
     expect(statuses(limitedDetail, "/orders", "get")).not.toContain("429")
   })
 
+  it("adds 429 for a quota, and 404 for a flag that hides the route", () => {
+    const gated = gen({ input: { quota: { create: { name: "q" } }, flag: { list: { key: "a" }, create: { key: "a", offStatus: 403 } } } })
+    expect([statuses(gated, "/orders", "post").includes("429"), statuses(gated, "/orders", "get").includes("429")]).toEqual([true, false])
+    expect([statuses(gated, "/orders", "get").includes("404"), statuses(gated, "/orders", "post").includes("404")]).toEqual([true, false])
+    const whole = gen({ input: { quota: { name: "q" }, flag: { key: "a", offStatus: 404 } } })
+    for (const [path, method] of [["/orders", "get"], ["/orders", "post"], ["/orders/{id}", "delete"]] as const) expect(statuses(whole, path, method)).toEqual(expect.arrayContaining(["404", "429"]))
+  })
+
   it("names every response component after what it answers, with the codes it carries", () => {
     const { responses } = gen().components
     const codes = (name: string) => ((responses![name] as { content: { "application/json": { schema: { allOf: Array<{ properties?: { code: { enum: string[] } } }> } } } }).content["application/json"].schema.allOf[1]!.properties!.code.enum)

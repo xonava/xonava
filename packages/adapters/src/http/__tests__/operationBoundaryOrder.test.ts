@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
@@ -43,7 +43,7 @@ function setup(log: string[], options: { failExecute?: boolean } = {}) {
     resolveModuleAuthorizationFacts: allowAllModuleFacts,
     createIdempotencyPort: <TResult>() => port as unknown as IdempotencyPort<TResult>,
   } as unknown as FrameworkAdapterDeps
-  const handler = createFrameworkWriteHandler({
+  const handler = createWriteRoute({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
     scope: { scope: "platform" },

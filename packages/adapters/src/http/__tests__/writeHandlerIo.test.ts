@@ -57,7 +57,7 @@ describe("HTTP write handler io", () => {
   it("hands the request's signal to the rate-limit store", async () => {
     const increment = vi.fn(async () => ({ count: 1, resetAt: Date.now() + 1000 }))
     const store: RateLimitStore & { incrementAtomically: typeof increment } = { increment, incrementAtomically: increment }
-    const h = makeWrite({ rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" }, getRateLimitStore: async () => store })
+    const h = makeWrite({ rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" } }, { deps: { getRateLimitStore: async () => store } })
     const controller = new AbortController()
     expect((await h.handler(new Request("https://example.test/things", { method: "POST", signal: controller.signal }))).status).toBe(200)
     expect(increment).toHaveBeenCalledTimes(1)

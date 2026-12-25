@@ -264,12 +264,12 @@ describe("rate limiting", () => {
   it("namespaces the atomic key by scope, module, action, actor and ip", async () => {
     const getRateLimitStore = vi.fn(async () => store())
     const getCacheAdapter = vi.fn(async () => cache())
-    const { send } = makeWrite({ rateLimit: { config }, getRateLimitStore, getCacheAdapter }, { deps: { resolveClientIp: () => "7.7.7.7" } })
+    const { send } = makeWrite({ rateLimit: { config }, getCacheAdapter }, { deps: { getRateLimitStore, resolveClientIp: () => "7.7.7.7" } })
     expect((await send({ key: null })).status).toBe(200)
     expect(getCacheAdapter).not.toHaveBeenCalled()
     expect(getRateLimitStore).toHaveBeenCalledOnce()
     expect(spy.rate).toHaveLength(1)
-    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:create:actor-1:7.7.7.7`)
+    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:crud:create:human:actor-1:7.7.7.7`)
     expect(spy.rate[0]?.consistency).toBe("atomic")
     expect(spy.rate[0]?.config).toBe(config)
     expect(spy.rate[0]?.store).toBe(await getRateLimitStore.mock.results[0]?.value)
@@ -278,28 +278,28 @@ describe("rate limiting", () => {
 
   it("appends a bounded custom key after the module and action", async () => {
     const key = vi.fn((_request: Request, _context: unknown) => "tenant-key")
-    const { send } = makeWrite({ rateLimit: { config, key: key as never }, getRateLimitStore: async () => store() })
+    const { send } = makeWrite({ rateLimit: { config, key: key as never } }, { deps: { getRateLimitStore: async () => store() } })
     await send({ key: null })
-    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:create:tenant-key`)
+    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:crud:create:tenant-key`)
     expect(key).toHaveBeenCalledWith(expect.any(Request), spy.authorize[0]?.context)
   })
 
   it("keeps an empty custom key as the custom segment", async () => {
-    const { send } = makeWrite({ rateLimit: { config, key: () => "" }, getRateLimitStore: async () => store() })
+    const { send } = makeWrite({ rateLimit: { config, key: () => "" } }, { deps: { getRateLimitStore: async () => store() } })
     await send({ key: null })
-    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:create:`)
+    expect(spy.rate[0]?.key).toBe(`${SCOPE_ID}:${MODULE}:crud:create:`)
   })
 
   it("bounds an oversized custom key with a digest", async () => {
-    const { send } = makeWrite({ rateLimit: { config, key: () => "k".repeat(500) }, getRateLimitStore: async () => store() })
+    const { send } = makeWrite({ rateLimit: { config, key: () => "k".repeat(500) } }, { deps: { getRateLimitStore: async () => store() } })
     await send({ key: null })
     const key = spy.rate[0]?.key as string
-    expect(key.startsWith(`${SCOPE_ID}:${MODULE}:create:${"k".repeat(128)}:`)).toBe(true)
+    expect(key.startsWith(`${SCOPE_ID}:${MODULE}:crud:create:${"k".repeat(128)}:`)).toBe(true)
     expect(key.length).toBeLessThan(500)
   })
 
   it("passes an explicit failure mode and omits it otherwise", async () => {
-    const withMode = makeWrite({ rateLimit: { config, failureMode: "fail-open" as never }, getRateLimitStore: async () => store() })
+    const withMode = makeWrite({ rateLimit: { config, failureMode: "fail-open" as never } }, { deps: { getRateLimitStore: async () => store() } })
     await withMode.send({ key: null })
     expect(spy.rate[0]?.failureMode).toBe("fail-open")
   })
@@ -308,7 +308,7 @@ describe("rate limiting", () => {
     const missing = makeWrite({ rateLimit: { config } })
     expect((await missing.send({ key: null })).status).toBe(500)
     expect(lastError()).toEqual(new ConfigurationError(`Atomic rate limit for "${MODULE}" requires an atomic rate-limit store`))
-    const none = makeWrite({ rateLimit: { config }, getRateLimitStore: async () => null as never })
+    const none = makeWrite({ rateLimit: { config } }, { deps: { getRateLimitStore: async () => null as never } })
     expect((await none.send({ key: null })).status).toBe(500)
     expect(lastError()).toEqual(new ConfigurationError(`Atomic rate limit for "${MODULE}" requires an atomic rate-limit store`))
     expect(missing.execute).not.toHaveBeenCalled()
@@ -318,7 +318,7 @@ describe("rate limiting", () => {
   it("uses the cache-backed store for best-effort limits and requires a cache adapter", async () => {
     const getCacheAdapter = vi.fn(async () => cache())
     const getRateLimitStore = vi.fn(async () => store())
-    const ok = makeWrite({ rateLimit: { config, consistency: "best-effort" }, getCacheAdapter, getRateLimitStore })
+    const ok = makeWrite({ rateLimit: { config, consistency: "best-effort" }, getCacheAdapter }, { deps: { getRateLimitStore } })
     expect((await ok.send({ key: null })).status).toBe(200)
     expect(getCacheAdapter).toHaveBeenCalledOnce()
     expect(getRateLimitStore).not.toHaveBeenCalled()
@@ -344,7 +344,7 @@ describe("rate limiting", () => {
 
   it("prefers the handler consistency over the config consistency", async () => {
     const getRateLimitStore = vi.fn(async () => store())
-    const { send } = makeWrite({ rateLimit: { config: { ...config, consistency: "best-effort" }, consistency: "atomic" }, getRateLimitStore })
+    const { send } = makeWrite({ rateLimit: { config: { ...config, consistency: "best-effort" }, consistency: "atomic" } }, { deps: { getRateLimitStore } })
     await send({ key: null })
     expect(spy.rate[0]?.consistency).toBe("atomic")
     expect(getRateLimitStore).toHaveBeenCalledOnce()
@@ -360,7 +360,7 @@ describe("rate limiting", () => {
 
   it("loads the cache adapter for invalidation even with an atomic limit", async () => {
     const getCacheAdapter = vi.fn(async () => cache())
-    const { send } = makeWrite(idempotentConfig({ rateLimit: { config }, getRateLimitStore: async () => store(), getCacheAdapter, invalidateTags: () => [] }))
+    const { send } = makeWrite(idempotentConfig({ rateLimit: { config }, getCacheAdapter, invalidateTags: () => [] }), { deps: { getRateLimitStore: async () => store() } })
     await send({})
     expect(getCacheAdapter).toHaveBeenCalledOnce()
   })

@@ -2,7 +2,7 @@ import { describe, expect, it, vi, type Mock } from "vitest"
 import { Predicate, bindAbacSecurityDigest, evaluatePredicate, type PredicateNode, type RequestContext } from "@xonava/core/domain"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { readCommittedRecord, type ReadCommittedRecordArgs } from "../index"
 import { normalizeCrudRequest } from "../crudHandlers/shared"
 import type { SerializedResponse } from "../idempotency"
@@ -197,7 +197,7 @@ describe("readCommittedRecord from a business-action write handler", () => {
     }
     const base = canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }, "actor-1"), MODULE)
     const approve = Object.freeze({ ...base.routeBindings.update, routeKey: "test.approve", method: "POST", operationKey: `${MODULE}.approve` })
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: { ...base, routeBindings: Object.freeze({ ...base.routeBindings, approve }) },
       scope: { scope: "tenant" },

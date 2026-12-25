@@ -28,8 +28,7 @@ import {
 import { adapterDeps as standaloneDeps, announcements, announcementsCatalog, staffPolicy, createAnnouncementHandlers, staffRequestNormalization, enqueueExpiry, inMemoryAnnouncements, jobs as standaloneJobs, PLATFORM_SCOPE, type Announcement, type StaffLogin } from "./standaloneGuideExample"
 import {
   createAdapterDeps,
-  createAssignWarehouseHandler,
-  createWarehouseOptionsHandler,
+  createDispatchApplication,
   defaultEntitlements,
   defaultPolicies,
   inMemoryShop,
@@ -491,8 +490,8 @@ describe("canonical documentation examples", () => {
         ],
       })
       const normalization = shopRequestNormalization(async () => login ?? undefined)
-      const args = { adapterDeps: deps, requestNormalization: normalization, createPersistence: shop.createPersistence }
-      return { policies, entitlements, shop, options: createWarehouseOptionsHandler({ ...args, scope: { scope: "tenant" }, getCacheAdapter: () => Promise.reject(new Error("no cache is configured")) }), assign: createAssignWarehouseHandler(args) }
+      const { handlers } = createDispatchApplication({ adapterDeps: deps, requestNormalization: normalization, createPersistence: shop.createPersistence, scope: { scope: "tenant" }, getCacheAdapter: () => Promise.reject(new Error("no cache is configured")) })
+      return { policies, entitlements, shop, options: handlers.warehouseOptions, assign: handlers.assignWarehouse }
     }
     const optionsRequest = (query = "") => new Request(`https://shop.test/orders/warehouse-options${query}`)
     const assignRequest = (orderId: string, warehouseId: string) => new Request(`https://shop.test/orders/${orderId}/assign-warehouse`, {

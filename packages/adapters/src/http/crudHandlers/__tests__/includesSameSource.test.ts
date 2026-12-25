@@ -5,7 +5,7 @@ import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persist
 import { createListHandler } from "../list"
 import { createDetailHandler } from "../detail"
 import { buildCrudIncludeConfig } from "../includes"
-import { MODULE_KEY, baseOptions, sharedOf } from "./crudUnitHarness"
+import { admitReadStub, MODULE_KEY, baseOptions, sharedOf } from "./crudUnitHarness"
 
 const descriptor = (name: string): EntityDescriptor<never> => ({
   name, primaryKey: "id", tenantField: "tenantId", fields: { id: { type: "string" }, tenantId: { type: "string" }, parentId: { type: "string" }, name: { type: "string" } },
@@ -43,7 +43,7 @@ function source(label: string, calls: Array<{ source: string; entity: string; pl
   return provider as never
 }
 
-const sharedFor = (options: ReturnType<typeof baseOptions>) => sharedOf(options, { routes: { list: true, detail: true, create: false, update: false, delete: false }, enforceReadAccess: vi.fn(async () => undefined), buildReadScope: vi.fn(() => ({ filter: undefined })), enforceReadRateLimit: vi.fn(async () => undefined), buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined })
+const sharedFor = (options: ReturnType<typeof baseOptions>) => sharedOf(options, { routes: { list: true, detail: true, create: false, update: false, delete: false }, admitRead: admitReadStub(options, vi.fn(async () => undefined)), buildReadScope: vi.fn(() => ({ filter: undefined })),  buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined })
 
 function setup(routed: boolean) {
   const calls: Array<{ source: string; entity: string; plan: Record<string, unknown> }> = []
@@ -67,7 +67,7 @@ function setup(routed: boolean) {
 describe("includes are read through the root's persistence and class", () => {
   it("reads the included rows from the default source under the declared class when nothing is routed", async () => {
     const { calls, options } = setup(false)
-    const shared = sharedOf(options, { routes: { list: true, detail: true, create: false, update: false, delete: false }, enforceReadAccess: vi.fn(async () => undefined), buildReadScope: vi.fn(() => ({ filter: undefined })), enforceReadRateLimit: vi.fn(async () => undefined), buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined })
+    const shared = sharedOf(options, { routes: { list: true, detail: true, create: false, update: false, delete: false }, admitRead: admitReadStub(options, vi.fn(async () => undefined)), buildReadScope: vi.fn(() => ({ filter: undefined })),  buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined })
     const response = await createListHandler(shared)(new Request(`https://t.test/roots?${BOUNDED}&include=children`))
     if (response.status !== 200) throw new Error(await response.text())
     expect(response.status).toBe(200)

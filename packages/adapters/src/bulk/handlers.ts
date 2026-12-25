@@ -27,7 +27,7 @@ import { JobIdempotencyConflictError, type JobProgressPort, type JobStore, type 
 import type { ObjectStore } from "@xonava/core/object-store"
 import { canonicalJsonString } from "@xonava/core/serialization"
 import { createDurableExecutionAuthority, durableProvenanceFromRequest, type DurableExecutionAuthorityV1 } from "@xonava/core/security"
-import { resolveCsrfRequired } from "../http/createFrameworkWriteHandler"
+import { resolveCsrfRequired } from "../http/writeRoute"
 import { normalizeCrudRequest } from "../http/crudHandlers/shared"
 import { frameworkJson } from "../http/handleFrameworkCoreError"
 import { parseJsonBodyText, readRequestBodyText, resolveRequestMetadata } from "../http/requestBody"

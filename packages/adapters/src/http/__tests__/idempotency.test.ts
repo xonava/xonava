@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, type Mock } from "vitest"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { IDEMPOTENCY_FINGERPRINT_VERSION, deserializeResponse, fingerprintJson, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort } from "@xonava/core/events"
@@ -36,7 +36,7 @@ function createPort(acquire: SerializedResponseIdempotencyPort["acquire"]): impo
 }
 
 function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi.fn>, idempotency: { mode: "required" | "forbidden" } = { mode: "required" }, toResponse?: (result: unknown) => Response, scope: "platform" | "tenant" = "platform") {
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: deps,
     requestNormalization: normalizationByDeps.get(deps) ?? canonicalRequestNormalization(undefined, "test.module"),
     scope: { scope },
@@ -135,7 +135,7 @@ describe("framework write handler idempotency", () => {
   it("fingerprints validated client mutation input instead of existing state", async () => {
     const acquire = vi.fn<SerializedResponseIdempotencyPort["acquire"]>(async () => ({ outcome: "acquired", token: "token" }))
     const port = createPort(acquire)
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: createDeps(port),
       requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
       scope: { scope: "platform" },

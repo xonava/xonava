@@ -15,7 +15,7 @@ import {
   type PredicateNode,
 } from "@xonava/core/domain"
 import { updateCommand } from "@xonava/core/persistence"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { loadCommittedRecord, readCommittedRecord } from "../committedRecord"
 import type { CrudShared, MutationResult, SelectableRow, UpdateOperationInput } from "./types"
@@ -39,6 +39,7 @@ import {
   canUseOwnerBypass,
   enforceFinalWrite,
   withScopedPersistence,
+  entityRateLimit,
 } from "./shared"
 import { registerDurableAudit } from "./durableAudit"
 
@@ -424,7 +425,7 @@ export function createUpdateHandler<
       : {}),
   }
   registerDurableAudit(definition, entity.name, options.audit?.fallbackAuditGuarantee)
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: shared.deps,
     requestNormalization: options.requestNormalization,
     scope: options.scope,
@@ -453,11 +454,9 @@ export function createUpdateHandler<
     validation: options.validation?.updateBody
       ? { params: shared.idParamsSchema, body: options.validation.updateBody }
       : { params: shared.idParamsSchema },
-    ...(options.rateLimit?.update
-       ? { rateLimit: { config: options.rateLimit.update, consistency: options.rateLimit.update.consistency, ...(options.rateLimit.update.failureMode !== undefined ? { failureMode: options.rateLimit.update.failureMode } : {}) } }
-      : {}),
+    rateLimit: entityRateLimit(options.rateLimit?.update),
+    gates: options.gates?.update,
     getCacheAdapter: options.getCacheAdapter,
-    ...(options.getRateLimitStore ? { getRateLimitStore: options.getRateLimitStore } : {}),
     runtimeCapabilities: shared.writeRuntimeCapabilities,
     ...(auditActive && options.auditSinkFactory
       ? { auditSinkFactory: options.auditSinkFactory }

@@ -29,6 +29,11 @@ describe("createQuota", () => {
     expect(await quota.consume("imports", subject)).toMatchObject({ used: 1 })
   })
 
+  it("says which names are declared, and not what every object has", () => {
+    const quota = setup()
+    expect([quota.has("exports"), quota.has("other"), quota.has("toString"), quota.has("")]).toEqual([true, false, false, false])
+  })
+
   it("answers instead of throwing with tryConsume", async () => {
     const quota = setup()
     expect(await quota.tryConsume("exports", subject, { amount: 4 })).toEqual({ allowed: false, used: 0, remaining: 3, resetAt: 11 * DAY, counted: true })

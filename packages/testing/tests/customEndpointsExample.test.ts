@@ -1,16 +1,17 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
-import { createFrameworkReadHandler } from "@xonava/adapters/http"
+import { bindRoute, createReadHandler, type ApplicationRuntime, type UnboundRuntime } from "@xonava/adapters/http"
+import { applicationWorld } from "../../adapters/src/http/__tests__/applicationFixture"
 import { liveWorld } from "../../adapters/src/http/__tests__/liveQueryFixture"
-import { changedOrders, ordersByOwnerHandler, orderTitles, renameOrderHandler, withCustomRoutes } from "./customEndpointsExample"
+import { changedOrders, limitedTitles, ordersByOwnerHandler, orderTitles, renameOrderHandler, shop } from "./customEndpointsExample"
 
 describe("custom endpoints guide (docs/guides/custom-endpoints.md)", () => {
   const setup = () => {
-    const world = liveWorld()
+    const { runtime, seed } = applicationWorld()
+    const world = { seed }
     world.seed({ id: "1", owner: "dan", title: "a" }, { id: "2", owner: "bob", title: "b" }, { id: "3", owner: "dan", title: "c", tenantId: "t2" })
-    const runtime = withCustomRoutes(world.apps.t1!.runtime)
     const byOwner = ordersByOwnerHandler(runtime)
-    const titles = createFrameworkReadHandler(runtime, orderTitles)
+    const titles = createReadHandler(bindRoute(runtime, orderTitles), orderTitles)
     const rename = renameOrderHandler(runtime)
     const headers = (user: string) => ({ cookie: `user=${user}` })
     return {
@@ -47,7 +48,19 @@ describe("custom endpoints guide (docs/guides/custom-endpoints.md)", () => {
   })
 
   it("names the changed records", async () => {
-    expect(await (changedOrders as (args: unknown) => unknown)({ validated: { validatedParams: { id: "1" } } })).toMatchObject([{ ids: ["1"] }])
+    expect(await (changedOrders as (args: unknown) => unknown)({ input: { params: { id: "1" } } })).toMatchObject([{ ids: ["1"] }])
+  })
+
+  it("serves the same routes from one call", async () => {
+    const { runtime } = applicationWorld()
+    const { handle, routes } = shop(runtime)
+    expect(routes.map(({ name }) => name).slice(5)).toEqual(["ordersByOwner", "orderTitles", "renameOrder"])
+    expect(await (await handle(new Request("https://shop.test/order-titles", { headers: { cookie: "user=alice" } }))).json()).toEqual({ titles: ["a", "b"] })
+  })
+
+  it("refuses the limited read without its services, and serves it with them", () => {
+    const { runtime } = applicationWorld()
+    expect(() => createReadHandler(bindRoute(runtime, limitedTitles), limitedTitles)).toThrow('uses the quota "reports"')
   })
 
   it("keeps every ts block in the guide identical to the compiled example", () => {

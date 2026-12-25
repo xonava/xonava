@@ -29,7 +29,7 @@ import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSele
 import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
 import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
-import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor } from "./publicRead"
 import { projectRecordFor } from "./projectRecord"
 import { resolveListAbacProjection } from "./listAbacProjection"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
@@ -41,7 +41,6 @@ import {
   deriveSecurityCachePartition,
   getRequestIp,
   assertCrudRouteBinding,
-  normalizeCrudRequest,
   routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
@@ -148,60 +147,6 @@ export function createListHandler<
       if (!shared.routes.list)
         return frameworkJson({ error: "Method Not Allowed" }, { status: 405 })
       requestMetadata = resolveRequestMetadata(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata?.(request))
-      const requestContext = await normalizeCrudRequest({
-        request,
-        routeKey: "list",
-        normalization: options.requestNormalization,
-        expectPublic: publicRoute,
-        requestId: requestMetadata.requestId,
-        correlationId: requestMetadata.correlationId,
-        metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
-      })
-      const publicAccess = publicRoute ? await resolvePublicReadAccess(options, "list") : undefined
-      const abacBundle = await shared.enforceReadAccess(request, requestContext, publicAccess)
-      const readScope = shared.buildReadScope(abacBundle)
-      await shared.enforceReadRateLimit(
-        "list",
-        options.rateLimit?.list,
-        request,
-        requestContext
-      )
-      // Field-level query gating: caller filter/search/sort must never touch
-      // fields ABAC masks or omits from responses, or those values could be
-      // probed via query predicates, search substrings, sort order, and
-      // row-count inference. The effective allowlists are the entity-declared
-      // lists minus the ABAC query denials.
-      const entityFields = entity.fields ?? {}
-      const queryDenials = abacBundle
-        ? resolveFieldQueryDenials({
-            policies: abacBundle.policies,
-            moduleKey: options.moduleKey,
-            // Every field a caller could reference: fields outside a read
-            // allowlist are only denied when they are listed here.
-            fields: [...new Set([...Object.keys(abacBundle.fieldCatalog ?? {}), ...Object.keys(entityFields)])],
-          })
-        : undefined
-      const isEntityField = (field: string) => Object.hasOwn(entityFields, field)
-      // An undeclared allowlist means NO caller-controlled field is allowed.
-      // Every allowlist is intersected with the entity's own declared fields
-      // (own-property check) so tenant/version/undeclared columns and
-      // prototype keys can never reach a predicate, sort, or column lookup.
-      const effectiveAllowlist = (declared: readonly string[] | undefined, denied: readonly string[] | undefined) =>
-        [...new Set(declared ?? [])].filter((field) => isEntityField(field) && !(denied ?? []).includes(field))
-      // A public route never lets a caller reach past its projection: a field outside it cannot be filtered, searched, sorted by
-      // or asked for, so no query can probe it (the order, the count and the cursor of a page only ever depend on projected fields).
-      const outsideProjection = (field: string) => publicAccess !== undefined && !publicAccess.fieldSet.has(field)
-      const effectiveFilterableColumns = effectiveAllowlist(options.filterableColumns, queryDenials?.filter).filter((field) => !outsideProjection(field))
-      const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search).filter((field) => !outsideProjection(field))
-      const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort).filter((field) => !outsideProjection(field))
-      const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
-      const resolveSort = (sorting: string | undefined) =>
-        parseSortString(sorting, {
-          allowedFields: effectiveSortableColumns,
-          ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
-        }) ?? shared.resolveDefaultSort()
-      // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
-      let abacReadSet: readonly string[] | undefined
       const rawQuery = parseUniqueQueryParameters(request)
       // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
       // the (possibly strict) list-query schema.
@@ -239,6 +184,44 @@ export function createListHandler<
         const missing = includePlan.nodes.filter((node) => !projected.has(node.localKey))
         if (missing.length > 0) throw new ValidationError("fields must contain the key field of every included relation")
       }
+      const { context: requestContext, bundle: abacBundle, publicAccess } = await shared.admitRead("list", { request, metadata: requestMetadata, publicRoute })
+      const readScope = shared.buildReadScope(abacBundle)
+      // Field-level query gating: caller filter/search/sort must never touch
+      // fields ABAC masks or omits from responses, or those values could be
+      // probed via query predicates, search substrings, sort order, and
+      // row-count inference. The effective allowlists are the entity-declared
+      // lists minus the ABAC query denials.
+      const entityFields = entity.fields ?? {}
+      const queryDenials = abacBundle
+        ? resolveFieldQueryDenials({
+            policies: abacBundle.policies,
+            moduleKey: options.moduleKey,
+            // Every field a caller could reference: fields outside a read
+            // allowlist are only denied when they are listed here.
+            fields: [...new Set([...Object.keys(abacBundle.fieldCatalog ?? {}), ...Object.keys(entityFields)])],
+          })
+        : undefined
+      const isEntityField = (field: string) => Object.hasOwn(entityFields, field)
+      // An undeclared allowlist means NO caller-controlled field is allowed.
+      // Every allowlist is intersected with the entity's own declared fields
+      // (own-property check) so tenant/version/undeclared columns and
+      // prototype keys can never reach a predicate, sort, or column lookup.
+      const effectiveAllowlist = (declared: readonly string[] | undefined, denied: readonly string[] | undefined) =>
+        [...new Set(declared ?? [])].filter((field) => isEntityField(field) && !(denied ?? []).includes(field))
+      // A public route never lets a caller reach past its projection: a field outside it cannot be filtered, searched, sorted by
+      // or asked for, so no query can probe it (the order, the count and the cursor of a page only ever depend on projected fields).
+      const outsideProjection = (field: string) => publicAccess !== undefined && !publicAccess.fieldSet.has(field)
+      const effectiveFilterableColumns = effectiveAllowlist(options.filterableColumns, queryDenials?.filter).filter((field) => !outsideProjection(field))
+      const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search).filter((field) => !outsideProjection(field))
+      const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort).filter((field) => !outsideProjection(field))
+      const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
+      const resolveSort = (sorting: string | undefined) =>
+        parseSortString(sorting, {
+          allowedFields: effectiveSortableColumns,
+          ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
+        }) ?? shared.resolveDefaultSort()
+      // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
+      let abacReadSet: readonly string[] | undefined
       const basePersistence = options.createPersistence(requestContext)
       // A read that declares a class is routed to the source that proves it, when the application configured a router; the
       // selection must be one core issued.

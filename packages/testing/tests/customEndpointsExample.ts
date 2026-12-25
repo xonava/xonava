@@ -1,11 +1,9 @@
 // Source of truth for the code blocks in docs/guides/custom-endpoints.md.
 // customEndpointsExample.test.ts runs this module and checks that every ```ts block in the guide appears here verbatim.
-import { z } from "zod"
-import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
 import { orderEntity as orders, type Order } from "../../adapters/src/http/__tests__/liveQueryFixture"
 
 // --8<-- read
-import { createFrameworkReadHandler, defineRead, type CrudRuntime } from "@xonava/adapters/http"
+import { bindRoute, createReadHandler, defineRead, type UnboundRuntime } from "@xonava/adapters/http"
 import { contractSchema as s, defineRouteContract } from "@xonava/adapters/openapi"
 import { Predicate } from "@xonava/core/domain"
 
@@ -20,7 +18,6 @@ export const ordersByOwner = defineRead({
     query: { title: s.string({ maxLength: 100 }).optional() },
     output: s.object({ items: s.array(order) }),
   }),
-  routeKey: "ordersByOwner",
   moduleKey: "sales",
   action: "read",
   skipCapabilityCheck: true,
@@ -36,8 +33,8 @@ export const ordersByOwner = defineRead({
   },
 })
 
-/** `runtime` is the object you also give to `CRUD()`. */
-export const ordersByOwnerHandler = (runtime: CrudRuntime) => createFrameworkReadHandler(runtime, ordersByOwner)
+/** `runtime` is the object you also give to `CRUD()`. `bindRoute` adds the route to it, made from the contract. */
+export const ordersByOwnerHandler = (runtime: UnboundRuntime) => createReadHandler(bindRoute(runtime, ordersByOwner), ordersByOwner)
 // --8<-- end
 
 // --8<-- cached
@@ -48,7 +45,6 @@ export const orderTitles = defineRead({
     path: "/order-titles",
     output: s.object({ titles: s.array(s.string()) }),
   }),
-  routeKey: "orderTitles",
   moduleKey: "sales",
   action: "read",
   skipCapabilityCheck: true,
@@ -63,79 +59,100 @@ export const orderTitles = defineRead({
 // --8<-- end
 
 // --8<-- write
-import { createFrameworkWriteHandler, type WriteHandlerChanges } from "@xonava/adapters/http"
+import { createMutationHandler, defineMutation } from "@xonava/adapters/http"
 import { NotFoundError } from "@xonava/core/domain"
+import type { OperationDefinition } from "@xonava/core/operation"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan } from "@xonava/core/security"
 
 type Rename = { id: string; title: string; version: number }
 
-export const renameOrderHandler = (runtime: CrudRuntime) => createFrameworkWriteHandler<Rename, { id: string }>({
-  ...runtime,
-  runtimeCapabilities: { deferredExecution: false, cache: true },
-  routeKey: "renameOrder",
+/** The work itself. */
+const renaming: OperationDefinition<Rename, { id: string }> = {
+  key: "sales.renameOrder",
+  kind: "mutation",
+  idempotency: { mode: "required" },
+  atomicity: { kind: "standard", mode: "required" },
+  authorization: {
+    async authorize({ operation: { request } }) {
+      if (!request) return { allowed: false, reason: "A signed-in request is required" }
+      return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(["title", "version"]) }) }
+    },
+  },
+  async execute({ operation: { persistence, enforceAbac }, input }) {
+    const repository = persistence.repository<Order, string>(orders.entity as VersionedEntityDescriptor<Order>)
+    const current = await repository.findById(input.id)
+    if (!current) throw new NotFoundError("Order not found")
+    // May this caller change the title of this order?
+    enforceAbac!.enforce("update", { ...current, title: input.title }, ["title"])
+    await repository.update(input.id, { title: input.title }, { optimisticConcurrency: { expectedVersion: input.version } })
+    return { id: input.id }
+  },
+}
+
+export const renameOrder = defineMutation({
+  contract: defineRouteContract({
+    operationId: "renameOrder",
+    method: "POST",
+    path: "/orders/{id}/rename",
+    params: { id: s.string({ maxLength: 100 }) },
+    body: s.object({ title: s.string({ minLength: 1 }), version: s.integer() }),
+    output: s.object({ id: s.string() }),
+    idempotency: "required",
+    errors: { 404: ["NOT_FOUND"] },
+  }),
   moduleKey: "sales",
   action: "update",
   skipCapabilityCheck: true,
+  toInput: ({ input }) => ({ id: input.params.id, ...input.body }),
+  operation: renaming,
   // After the commit: clear the cached answers of orders, then tell live clients.
   changes: [orders],
-  validation: {
-    params: z.object({ id: z.string() }).strict(),
-    body: z.object({ title: z.string().min(1), version: z.number().int() }).strict(),
-  },
-  resolveInput: async ({ validated }) => ({ ...(validated.validatedParams as { id: string }), ...(validated.validatedBody as { title: string; version: number }) }),
-  definition: {
-    key: "sales.renameOrder",
-    kind: "mutation",
-    idempotency: { mode: "required" },
-    atomicity: { kind: "standard", mode: "required" },
-    authorization: {
-      async authorize({ operation: { request } }) {
-        if (!request) return { allowed: false, reason: "A signed-in request is required" }
-        return { allowed: true, plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(["title", "version"]) }) }
-      },
-    },
-    async execute({ operation, input }) {
-      const { persistence, enforceAbac } = operation
-      const repository = persistence.repository<Order, string>(orders.entity as VersionedEntityDescriptor<Order>)
-      const current = await repository.findById(input.id)
-      if (!current) throw new NotFoundError("Order not found")
-      // May this caller change the title of this order?
-      enforceAbac!.enforce("update", { ...current, title: input.title }, ["title"])
-      await repository.update(input.id, { title: input.title }, { optimisticConcurrency: { expectedVersion: input.version } })
-      return { id: input.id }
-    },
-  },
-  resolveResourceIdentity: ({ input }) => ({ entity: "Order", id: input.id }),
-  // The answer to a retry, when the first attempt committed and then stopped.
-  recoverCommittedResponse: async ({ resource }) => ({ id: String(resource.id) }),
+  // For a retry, when the first attempt committed and then stopped: which record it was, and the answer.
+  resource: ({ input }) => ({ entity: "Order", id: input.id }),
+  recover: async ({ resource }) => ({ id: String(resource.id) }),
+})
+
+export const renameOrderHandler = (runtime: UnboundRuntime) => createMutationHandler(bindRoute(runtime, renameOrder), renameOrder)
+// --8<-- end
+
+// --8<-- application
+import { createApplication, type ApplicationRuntime } from "@xonava/adapters/http"
+
+export const shop = (runtime: ApplicationRuntime) => createApplication({
+  runtime,
+  entities: { orders: { definition: orders, path: "/orders" } },
+  reads: { ordersByOwner, orderTitles },
+  mutations: { renameOrder },
 })
 // --8<-- end
 
 // --8<-- which
+import type { MutationChanges, MutationInput } from "@xonava/adapters/http"
+
 /** The ids too, so a client that watches one other order is not told. */
-export const changedOrders: WriteHandlerChanges = ({ validated }) => [
-  { entity: orders, ids: [(validated.validatedParams as { id: string }).id] },
+export const changedOrders: MutationChanges<MutationInput<typeof renameOrder.contract>> = ({ input }) => [
+  { entity: orders, ids: [input.params.id] },
 ]
 // --8<-- end
-// --8<-- bindings
-/** Route bindings say how a request reaches a route. Add one for each custom route, next to those of the entity. */
-export function withCustomRoutes(runtime: CrudRuntime): CrudRuntime {
-  const { requestNormalization } = runtime
-  const { list, create } = requestNormalization.routeBindings
-  const route = (base: CompiledRouteBinding, routeKey: string, method: string, pathTemplate: string): CompiledRouteBinding =>
-    ({ ...base, routeKey, method, pathTemplate, operationKey: `sales.${routeKey}` })
-  return {
-    ...runtime,
-    requestNormalization: {
-      ...requestNormalization,
-      routeBindings: {
-        ...requestNormalization.routeBindings,
-        ordersByOwner: route(list!, "ordersByOwner", "GET", "/owners/:owner/orders"),
-        orderTitles: route(list!, "orderTitles", "GET", "/order-titles"),
-        renameOrder: route(create!, "renameOrder", "POST", "/orders/:id/rename"),
-      },
-    },
-  }
-}
+
+// --8<-- gates
+export const limitedTitles = defineRead({
+  contract: defineRouteContract({
+    operationId: "limitedTitles",
+    method: "GET",
+    path: "/limited-titles",
+    output: s.object({ titles: s.array(s.string()) }),
+    rateLimited: true,
+    errors: { 404: ["NOT_FOUND"] },
+  }),
+  flag: { key: "order-titles" },
+  quota: { name: "reports", per: "principal" },
+  rateLimit: { max: 10, timeWindow: "1 minute", consistency: "atomic" },
+  moduleKey: "sales",
+  action: "read",
+  skipCapabilityCheck: true,
+  returns: "plain",
+  load: async () => ({ titles: [] }),
+})
 // --8<-- end

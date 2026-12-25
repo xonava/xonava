@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest"
 import { z } from "zod"
 import { bindAbacSecurityDigest, Predicate } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
+import { createInMemoryQuotaStore, createQuota } from "@xonava/core/quota"
+import { createVerifiedScopeResolution } from "@xonava/core/security"
 import { updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
 import { contractSchema as s } from "../../../adapters/src/openapi/contractSchema.js"
 import { defineRouteContract } from "../../../adapters/src/openapi/routeContract.js"
-import { createFrameworkReadHandler } from "../../../adapters/src/http/createFrameworkReadHandler.js"
-import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler.js"
+import { createMutationHandler } from "../../../adapters/src/http/createMutationHandler.js"
+import { createReadHandler } from "../../../adapters/src/http/createReadHandler.js"
+import { defineMutation } from "../../../adapters/src/http/defineMutation.js"
+import { createApplication, type ApplicationRuntime } from "../../../adapters/src/http/createApplication.js"
 import { CRUD, type CrudRuntime } from "../../../adapters/src/http/crud.js"
 import { defineRead } from "../../../adapters/src/http/defineRead.js"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
@@ -52,7 +56,7 @@ export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDri
     const record = s.object({ id: s.string(), name: s.string(), status: s.string(), quantity: s.integer(), active: s.boolean(), note: s.string().nullable(), version: s.integer(), tenantId: s.string() })
     const read = defineRead({
       contract: defineRouteContract({ operationId: "widgetsByStatus", method: "GET", path: "/custom/byStatus", query: { status: s.string().optional() }, output: s.object({ items: s.array(record) }) }),
-      routeKey: "byStatus", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: widgets, at: "items" }, cache: { reads: [widgets] },
+      moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: widgets, at: "items" }, cache: { reads: [widgets] },
       load: async ({ input, persistence, readScope }) => {
         loads += 1
         const { rows } = await persistence.repository(widgetDescriptor as never).findMany({
@@ -68,13 +72,13 @@ export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDri
         adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: driver.idempotencyPort as never, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: () => bundle(strict) },
         requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId }), MODULE),
         scope: { scope: "tenant" }, createPersistence: () => driver.provider(), getCacheAdapter: () => Promise.resolve(cache), runtimeCapabilities: { deferredExecution: false, cache: true },
-      } as CrudRuntime, "byStatus")
+      } as CrudRuntime, read.contract)
       const batch = !driver.provider().capabilities.interactiveTransactions
       const closing = { id: "", version: 0 }
-      const close = createFrameworkWriteHandler({
-        ...withRoute(runtime, "close", { method: "POST", pathTemplate: "/widgets/:id/close", operationKey: `${MODULE}.close`, mutation: { allowed: true } } as never),
-        routeKey: "close", moduleKey: MODULE, action: "close", skipCapabilityCheck: true, changes: [widgets],
-        definition: {
+      const contract = defineRouteContract({ operationId: "closeWidget", method: "POST", path: "/widgets/{id}/close", params: { id: s.string() }, output: s.object({ id: s.string() }), idempotency: "required" })
+      const declared = {
+        contract, moduleKey: MODULE, action: "close", skipCapabilityCheck: true, changes: [widgets],
+        operation: {
           key: `${MODULE}.close`, kind: "mutation", idempotency: { mode: "required" }, authorization: allowUnrestricted("status", "version"),
           ...(batch
             ? { atomicity: { kind: "atomic-batch" }, commands: "semantic", prepare: () => Promise.resolve({ commands: [updateCommand({ entity: widgetDescriptor as never, id: closing.id as never, values: { status: "closed" } as never, expectedVersion: closing.version })], result: { id: closing.id } }) }
@@ -83,15 +87,27 @@ export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDri
                 return { id: closing.id }
               } }),
         },
-        resolveInput: () => Promise.resolve({}),
-        resolveResourceIdentity: () => ({ entity: "widget", id: closing.id }),
-        recoverCommittedResponse: () => Promise.resolve({ id: closing.id }),
-      } as never)
+        toInput: () => ({}),
+        resource: () => ({ entity: "widget", id: closing.id }),
+        recover: () => Promise.resolve({ id: closing.id }),
+      }
+      const mutation = defineMutation(declared as never)
+      const close = createMutationHandler(withRoute(runtime, contract, { operationKey: `${MODULE}.close`, mutation: { allowed: true } }), mutation)
       const crud = CRUD(widgets as never, runtime)
-      const custom = createFrameworkReadHandler(runtime, read)
+      const { routeBindings: _bindings, ...normalization } = runtime.requestNormalization
+      const quota = createQuota({ port: createInMemoryQuotaStore(), quotas: { closings: { limit: 5, windowMs: 86_400_000 } } })
+      const limited = defineMutation({ ...declared, contract: defineRouteContract({ operationId: "closeCounted", method: "POST", path: "/widgets/{id}/close", params: { id: s.string() }, output: s.object({ id: s.string() }), idempotency: "required", rateLimited: true }), quota: { name: "closings" } } as never)
+      const application = createApplication({
+        runtime: { ...runtime, quota, requestNormalization: { ...normalization, resolverBindings: new Map([["tenant", { key: "tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"], resolver: { key: "tenant", resolve: async () => createVerifiedScopeResolution("tenant", { kind: "tenant", tenantId }) } }]]) } } as unknown as ApplicationRuntime,
+        entities: { widgets: { definition: widgets as never, path: "/widgets" } }, reads: { byStatus: read }, mutations: { close: limited },
+      })
+      const custom = createReadHandler(runtime, read)
       const json = (method: string, body?: unknown, headers: Record<string, string> = {}) => new Request("https://ce.test/widgets", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID(), ...headers } })
       return {
         crud, json,
+        handle: application.handle,
+        closings: async () => (await quota.inspect("closings", { scope: { kind: "tenant", tenantId } })).used,
+        closingOf: (row: { id: string; version: number }) => Object.assign(closing, row),
         items: async (status?: string) => {
           const response = await custom(new Request(`https://ce.test/custom/byStatus${status === undefined ? "" : `?status=${status}`}`))
           if (response.status !== 200) throw new Error(`custom read: ${response.status} ${await response.text()}`)
@@ -100,7 +116,7 @@ export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDri
         list: async () => (await (await crud.list(new Request("https://ce.test/widgets?pageSize=50"))).json() as { rows: WidgetRow[] }).rows,
         close: async (row: { id: string; version: number }, key: string) => {
           Object.assign(closing, row)
-          return (await close(new Request("https://ce.test/widgets/close", { method: "POST", headers: { "idempotency-key": key } }))).status
+          return (await close(new Request(`https://ce.test/widgets/${row.id}/close`, { method: "POST", headers: { "idempotency-key": key } }), { params: Promise.resolve({ id: row.id }) })).status
         },
       }
     }
@@ -158,6 +174,25 @@ export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDri
       expect((await items()).find((row) => row.id === open.id)!.status).toBe("open")
       expect(await close(open, key)).toBe(200)
       expect((await items()).find((row) => row.id === open.id)).toMatchObject({ status: "closed", version: open.version + 1 })
+    })
+
+    it("answers the same from one application, and counts a retry once", async () => {
+      const tenant = `ce-c-${crypto.randomUUID()}`
+      await seed(tenant, [{}, {}])
+      const { handle, items, list, closings, closingOf } = app(tenant)
+      const get = async (path: string) => { const response = await handle(new Request(`https://ce.test${path}`)); return { status: response.status, body: await response.json() as Record<string, unknown> } }
+      expect(await get("/custom/byStatus")).toEqual({ status: 200, body: { items: await items() } })
+      expect((await get("/widgets?pageSize=50")).body.rows).toEqual(await list())
+      const [open] = await items()
+      closingOf(open!)
+      const close = async (key: string) => (await handle(new Request(`https://ce.test/widgets/${open!.id}/close`, { method: "POST", headers: { "idempotency-key": key } }))).status
+      const key = crypto.randomUUID()
+      expect([await close(key), await close(key), await close(key)]).toEqual([200, 200, 200])
+      expect(await closings()).toBe(1)
+      expect(((await get(`/widgets/${open!.id}`)).body)).toMatchObject({ status: "closed", version: open!.version + 1 })
+      // A stale version is a conflict, and it keeps its unit.
+      expect(await close(crypto.randomUUID())).toBe(409)
+      expect(await closings()).toBe(2)
     })
   })
 }

@@ -6,8 +6,8 @@ import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord, IdempotencyPort, OutboxRecord } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { createVerifiedScopeResolution, type ScopeResolver } from "@xonava/core/security"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
-import type { CrudScopeConfig } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
+import type { CrudScopeConfig } from "../writeRoute"
 import { CRUD } from "../crud"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
@@ -16,7 +16,7 @@ import { allowUnrestricted } from "./allowUnrestricted"
 
 // TM8: cross-site request forgery on cookie-authenticated write routes. The
 // check is `deps.assertValidCsrf(request)`, run by every write handler built
-// on createFrameworkWriteHandler (create, update, delete and custom writes).
+// on createWriteRoute (create, update, delete and custom writes).
 
 const MODULE = "csrf.people"
 const CSRF_MESSAGE = "csrf token is invalid"
@@ -119,7 +119,7 @@ async function expectCsrfRefusal(response: Response): Promise<void> {
 /** A custom write handler: the same wrapper CRUD uses, with an application-defined operation. */
 function customWrite(p: Probes, options: { scope?: CrudScopeConfig; normalization?: FrameworkRequestNormalization; body?: z.ZodType } = {}) {
   const execute = vi.fn(async () => ({ ok: true }))
-  const handler = createFrameworkWriteHandler({
+  const handler = createWriteRoute({
     adapterDeps: p.deps,
     requestNormalization: options.normalization ?? canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), MODULE),
     scope: options.scope ?? { scope: "tenant" },

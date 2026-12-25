@@ -4,8 +4,8 @@ import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { InMemoryCacheAdapter } from "../../cache/inMemoryCacheAdapter"
 import { contractSchema as s } from "../../openapi/contractSchema"
-import { defineRouteContract } from "../../openapi/routeContract"
-import { createFrameworkReadHandler } from "../createFrameworkReadHandler"
+import { defineRouteContract, type RouteContract } from "../../openapi/routeContract"
+import { createReadHandler } from "../createReadHandler"
 import type { CrudRuntime } from "../crud"
 import { defineRead } from "../defineRead"
 import { bundleFor, docDescriptor, DOC_MODULE, pushdownEntities, type Scenario } from "./abacProjectionFixture"
@@ -24,12 +24,12 @@ export function request(path: string, headers: Record<string, string> = {}, init
   return built
 }
 
-/** The runtime with one more route: a custom route in the same scope as the entity routes. */
-export function withRoute(runtime: CrudRuntime, routeKey: string, over: Partial<CompiledRouteBinding> = {}): CrudRuntime {
+/** The runtime with the route of one contract, bound by hand in the scope of the entity routes. */
+export function withRoute(runtime: CrudRuntime, contract: Pick<RouteContract, "operationId" | "method" | "path">, over: Partial<CompiledRouteBinding> = {}): CrudRuntime {
   const { requestNormalization } = runtime
-  const list = requestNormalization.routeBindings.list!
-  const binding = { ...list, routeKey, method: "GET", pathTemplate: `/custom/${routeKey}`, operationKey: `custom.${routeKey}`, ...over } as CompiledRouteBinding
-  return { ...runtime, requestNormalization: { ...requestNormalization, routeBindings: { ...requestNormalization.routeBindings, [routeKey]: binding } } }
+  const { operationId, method, path } = contract
+  const binding = { ...requestNormalization.routeBindings.list!, routeKey: operationId, method, pathTemplate: path.replaceAll(/\{(\w+)\}/g, ":$1"), operationKey: `custom.${operationId}`, ...over } as CompiledRouteBinding
+  return { ...runtime, requestNormalization: { ...requestNormalization, routeBindings: { ...requestNormalization.routeBindings, [operationId]: binding } } }
 }
 
 // ---- Orders of liveWorld(): two tenants, users with different rights, real CRUD writes, one cache.
@@ -47,7 +47,7 @@ const baseContract = () => defineRouteContract({
 export const loads = { count: 0 }
 /** A complete, valid declaration; tests replace the part they are about. */
 export const orderReadDeclaration = () => ({
-  contract: orderContract(), routeKey: "titled", moduleKey: "sales", action: "read", skipCapabilityCheck: true as const,
+  contract: orderContract(), moduleKey: "sales", action: "read", skipCapabilityCheck: true as const,
   returns: { entity: orderEntity, at: "items" },
   cache: { reads: [orderEntity] },
   load: async ({ input, persistence, readScope }: { input: { query: { title?: string } }; persistence: { repository: (entity: never) => { findMany: (query: unknown) => Promise<{ rows: Order[] }> } }; readScope?: never }) => {
@@ -79,14 +79,14 @@ export interface DocReadOptions {
 /** A custom read of the documents, returning whole rows the way a careless `load` does; only the field rules stand in between. */
 export function docReader(options: DocReadOptions) {
   const { doc } = pushdownEntities({})
-  const runtime = withRoute({
+  const runtime = {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => bundleFor(options.scenario(), moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: options.tenant }, options.actor), DOC_MODULE),
     scope: { scope: "tenant" }, createPersistence: options.provider, getCacheAdapter: () => Promise.resolve(options.cache ?? new SharedCache()),
     runtimeCapabilities: { deferredExecution: false, cache: true },
-  } as never, "docs")
+  } as unknown as CrudRuntime
   const read = defineRead({
-    contract: docContract, routeKey: "docs", moduleKey: DOC_MODULE, action: "read", skipCapabilityCheck: true,
+    contract: docContract, moduleKey: DOC_MODULE, action: "read", skipCapabilityCheck: true,
     returns: { entity: doc, at: "rows" },
     ...(options.cache ? { cache: { reads: [doc], ...(options.shareAcrossCallers ? { shareAcrossCallers: true } : {}) } } : {}),
     load: async ({ input, persistence, readScope }) => {
@@ -97,7 +97,7 @@ export function docReader(options: DocReadOptions) {
       return { rows }
     },
   })
-  const handler = createFrameworkReadHandler(runtime, read)
+  const handler = createReadHandler(withRoute(runtime, docContract), read)
   return async (status?: string) => {
     const response = await handler(request(`/custom/docs${status === undefined ? "" : `?status=${status}`}`))
     if (response.status === 500) throw reported.at(-1)!

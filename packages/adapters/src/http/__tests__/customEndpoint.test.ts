@@ -187,7 +187,7 @@ describe("CRUD route binding construction", () => {
     validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
   })
   const runtime = (normalization: FrameworkRequestNormalization) => ({
-    adapterDeps: depsFor(),
+    adapterDeps: { ...depsFor(), createIdempotencyPort: vi.fn() },
     requestNormalization: normalization,
     scope: { scope: "tenant" as const },
     createPersistence: () => ({}) as PersistenceProvider,
@@ -216,6 +216,15 @@ describe("CRUD route binding construction", () => {
       validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
     })
     expect(() => CRUD(disabled, runtime(without("create")))).not.toThrow()
+  })
+
+  it("refuses a write without an idempotency store, and an atomic limit without a rate-limit store", () => {
+    const bound = runtime(canonicalRequestNormalization(tenantSession(), MODULE))
+    const bare = { ...bound, adapterDeps: depsFor() }
+    expect(() => CRUD(entity, bare)).toThrow('Entity "person" route create is idempotent, but the runtime has no idempotency store')
+    const reads = defineEntity<Row, { name: string }, { name: string }>({ moduleKey: MODULE, entity: entity.entity, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, routes: { create: false, update: false, delete: false }, validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) }, rateLimit: { detail: { max: 1, timeWindow: 1000, consistency: "atomic" } } })
+    expect(() => CRUD(reads, bare)).toThrow('Entity "person" route detail declares an atomic rate limit')
+    expect(() => CRUD(reads, { ...bare, adapterDeps: { ...bare.adapterDeps, getRateLimitStore: vi.fn() } })).not.toThrow()
   })
 
   it("keeps working when all five keys are present", () => {

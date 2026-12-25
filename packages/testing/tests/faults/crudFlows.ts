@@ -2,8 +2,7 @@ import { getTableName } from "drizzle-orm"
 import { createDurableOutboxRecord } from "@xonava/core/events"
 import { updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
 import type { RequestContext } from "@xonava/core/domain"
-import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler"
-import { createFrameworkReadHandler, defineRead } from "@xonava/adapters/http"
+import { createMutationHandler, createReadHandler, defineMutation, defineRead } from "@xonava/adapters/http"
 import { contractSchema, defineRouteContract } from "@xonava/adapters/openapi"
 import { canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest"
 import { allowUnrestricted } from "../../integration/shared/allowUnrestricted"
@@ -128,8 +127,8 @@ const customRead = (variant: "live" | "cached" | "audited"): Flow => ({
     await world.insertItem()
     await world.insertItem({ id: "00000000-0000-7000-8000-000000000002", owner: "locked" })
     const contract = defineRouteContract({ operationId: "itemNames", method: "GET", path: "/item-names", rateLimited: true, output: contractSchema.object({ items: contractSchema.array(contractSchema.object({ id: contractSchema.string(), name: contractSchema.string() })) }) })
-    const handler = createFrameworkReadHandler(bound(world, "names", { pathTemplate: "/item-names", operationKey: `${MODULE}.names` }), defineRead({
-      contract, routeKey: "names", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: world.entity, at: "items" },
+    const handler = createReadHandler(bound(world, "itemNames", { pathTemplate: "/item-names", operationKey: `${MODULE}.names` }), defineRead({
+      contract, moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: world.entity, at: "items" },
       rateLimit: { max: 100, timeWindow: "1 minute", consistency: "atomic" },
       ...(variant === "audited" ? { audit: { resource: "item" } } : { cache: { reads: [world.entity] } }),
       load: async ({ persistence, readScope }) => ({ items: (await persistence.repository(ITEM).findMany({ filter: readScope! })).rows }),
@@ -180,15 +179,11 @@ function renameHandler(world: ItemWorld, commit: Commit, over: object = {}): () 
       idempotencyKey: "renamed-1", producer: { service: "faults" }, correlationId: "corr-amy", provenance: provenanceFor(scope, "amy"),
     } as never) })
   }
-  const base = canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: TENANT }), MODULE)
-  const binding = Object.freeze({ ...base.routeBindings.update, routeKey: "items.rename", method: "POST", operationKey: `${MODULE}.rename` })
-  const handler = createFrameworkWriteHandler({
-    ...world.runtime,
-    requestNormalization: { ...base, routeBindings: Object.freeze({ ...base.routeBindings, rename: binding }) },
-    moduleKey: MODULE, action: "rename", routeKey: "rename", skipCapabilityCheck: true,
-    rateLimit: { config: { max: 100, timeWindow: "1 minute", consistency: "atomic" } },
-    getRateLimitStore: () => Promise.resolve(world.rateLimits),
-    definition: {
+  const handler = createMutationHandler(bound(world, "renameItem", { method: "POST", pathTemplate: "/items/:id/rename", operationKey: `${MODULE}.rename`, mutation: { allowed: true } }), defineMutation({
+    contract: defineRouteContract({ operationId: "renameItem", method: "POST", path: "/items/{id}/rename", params: { id: contractSchema.string() }, body: contractSchema.object({}), output: contractSchema.object({ renamed: contractSchema.string() }), rateLimited: true, idempotency: "required" }),
+    moduleKey: MODULE, action: "rename", skipCapabilityCheck: true,
+    rateLimit: { max: 100, timeWindow: "1 minute", consistency: "atomic" },
+    operation: {
       key: `${MODULE}.rename`, kind: "mutation", idempotency: { mode: "required" }, authorization: allowUnrestricted("name", "version"),
       audit: { action: "item.rename", resourceType: "item", auditGuarantee: "atomic", resolveResourceId: () => ITEM_ID },
       ...(commit === "transaction" ? {
@@ -208,13 +203,12 @@ function renameHandler(world: ItemWorld, commit: Commit, over: object = {}): () 
         },
       }),
     } as never,
-    validation: { body: { parse: (value: unknown) => value, parseAsync: (value: unknown) => Promise.resolve(value) } as never },
-    resolveInput: () => Promise.resolve({}),
-    resolveResourceIdentity: () => ({ entity: "item", id: ITEM_ID }),
-    recoverCommittedResponse: () => Promise.resolve({ renamed: ITEM_ID } as never),
+    toInput: () => ({}),
+    resource: () => ({ entity: "item", id: ITEM_ID }),
+    recover: () => Promise.resolve({ renamed: ITEM_ID } as never),
     ...over,
-  } as never)
-  return () => handler(new Request("https://faults.test/items/rename", { method: "POST", body: "{}", headers: { "content-type": "application/json", "idempotency-key": "rename-1" } }))
+  } as never))
+  return () => handler(new Request(`https://faults.test/items/${ITEM_ID}/rename`, { method: "POST", body: "{}", headers: { "content-type": "application/json", "idempotency-key": "rename-1" } }), { params: Promise.resolve({ id: ITEM_ID }) })
 }
 
 export const crudFlows: readonly Flow[] = [

@@ -5,7 +5,7 @@ import { type } from "arktype"
 import type { EntityValidationSchemaInputs } from "@xonava/core/entity"
 import type { ValidationSchemaInput } from "@xonava/core/kernel"
 import { createFetchCrudRouter } from "../../fetch"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { parseJsonBodySafely } from "../requestBody"
 import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
 import { ConflictError } from "@xonava/core/domain"
@@ -119,7 +119,7 @@ describe("validators agree", () => {
  */
 function writeHandler(validation: { params?: ValidationSchemaInput; query?: ValidationSchemaInput; body?: ValidationSchemaInput }) {
   const seen: unknown[] = []
-  const handler = createFrameworkWriteHandler({
+  const handler = createWriteRoute({
     adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(undefined, "http.custom"),
     moduleKey: "http.custom", action: "create", skipCapabilityCheck: true,
@@ -136,7 +136,7 @@ function writeHandler(validation: { params?: ValidationSchemaInput; query?: Vali
   return { route, seen }
 }
 
-describe("createFrameworkWriteHandler with Standard Schema", () => {
+describe("createWriteRoute with Standard Schema", () => {
   it("validates params, query and body with Valibot, including an asynchronous body check", async () => {
     const { route, seen } = writeHandler({
       params: v.object({ id: v.string() }),

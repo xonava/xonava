@@ -3,6 +3,8 @@ import { z } from "zod"
 import type { RequestContext } from "@xonava/core/domain"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import type { CrudOptions, CrudShared } from "../types"
+import { resolvePublicReadAccess } from "../publicRead"
+import type { AdmitRead } from "../readAdmission"
 import { normalizeCrudRequest } from "../shared"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 
@@ -144,9 +146,20 @@ export function sharedOf(options: CrudOptions<Row>, over: Record<string, unknown
   } as never
 }
 
+/** The admission of a read, for tests of what a handler does after it: the context is real, the decision is the given one. */
+export function admitReadStub(options: CrudOptions<any, any, any, any, any>, access: () => Promise<unknown>, rateLimit: () => unknown = () => undefined) {
+  return vi.fn(async (route: "list" | "detail", { request, metadata, publicRoute, pathParameters }: Parameters<AdmitRead>[1]) => {
+    const context = await normalizeCrudRequest({ request, routeKey: route, normalization: options.requestNormalization, requestId: metadata.requestId, correlationId: metadata.correlationId, metadata: { requestId: metadata.requestId, ipAddress: metadata.ipAddress, userAgent: metadata.userAgent }, expectPublic: publicRoute, ...(pathParameters ? { pathParameters } : {}) })
+    const publicAccess = publicRoute ? await resolvePublicReadAccess(options, route) : undefined
+    const bundle = await access()
+    await rateLimit()
+    return { context, bundle: bundle as never, publicAccess, cacheAdapter: null }
+  })
+}
+
 type Callback<R = unknown> = (arg: never) => Promise<R>
 
-/** What a CRUD handler factory passed to createFrameworkWriteHandler. */
+/** What a CRUD handler factory passed to createWriteRoute. */
 export interface WriteCapture {
   adapterDeps: unknown
   requestNormalization: unknown
@@ -158,7 +171,7 @@ export interface WriteCapture {
   validation?: { params?: unknown; body?: unknown }
   rateLimit?: Record<string, unknown>
   getCacheAdapter: unknown
-  getRateLimitStore?: unknown
+  gates?: unknown
   runtimeCapabilities: unknown
   auditSinkFactory?: unknown
   outboxSinkFactory?: unknown
@@ -189,7 +202,7 @@ export interface WriteCapture {
 
 export function lastCapture(calls: unknown[]): WriteCapture {
   const capture = calls.at(-1)
-  if (!capture) throw new Error("createFrameworkWriteHandler was not called")
+  if (!capture) throw new Error("createWriteRoute was not called")
   return capture as WriteCapture
 }
 

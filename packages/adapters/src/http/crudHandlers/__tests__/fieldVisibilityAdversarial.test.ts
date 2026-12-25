@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
+import { admitReadStub } from "./crudUnitHarness"
 import { describe, expect, it } from "vitest"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import {
@@ -119,9 +120,8 @@ function makeShared(config: {
     entity,
     deps: options.adapterDeps,
     routes: { list: true, detail: true, create: false, update: false, delete: false },
-    enforceReadAccess: async () => abacBundle,
+    admitRead: admitReadStub(options, async () => abacBundle),
     buildReadScope: () => ({ filter: undefined }),
-    enforceReadRateLimit: async () => undefined,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
   } as unknown as TestShared

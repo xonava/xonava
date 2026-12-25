@@ -5,7 +5,7 @@ import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import type { EntityReadConsistencyConfig } from "@xonava/core/entity"
 import { createDetailHandler } from "../detail"
 import { createListHandler } from "../list"
-import { MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, widgetEntity, type Row } from "./crudUnitHarness"
+import { admitReadStub, MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, widgetEntity, type Row } from "./crudUnitHarness"
 import { allowAllAbacBundle, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 import { hmacSha256 } from "@xonava/core/serialization"
 import type { CursorIntegrityPort } from "@xonava/core/query"
@@ -34,9 +34,8 @@ function listSetup(stubs: Stubs = {}) {
   })
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => stubs.bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => stubs.bundle)),
     buildReadScope: vi.fn(() => ({ filter: undefined, ...(stubs.bundle ? { cacheScopeKey: "scope-k" } : {}) })),
-    enforceReadRateLimit: vi.fn(async () => undefined),
     buildReadTags: vi.fn(() => ["tag"]),
     resolveDefaultSort: () => (stubs.options?.pagination ? [{ field: "id", direction: "asc" as const }] : undefined),
   })
@@ -50,9 +49,8 @@ function detailSetup(stubs: Stubs & { findOneWhere?: ReturnType<typeof vi.fn> } 
   const options = baseOptions({ createPersistence: () => persistenceOf(repo), ...(stubs.readConsistency ? { readConsistency: stubs.readConsistency } : {}), ...stubs.options })
   const shared = sharedOf(options, {
     routes: { list: false, detail: true, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => stubs.bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => stubs.bundle)),
     buildReadScope: vi.fn(() => ({ filter: undefined, ...(stubs.bundle ? { cacheScopeKey: "scope-k" } : {}) })),
-    enforceReadRateLimit: vi.fn(async () => undefined),
     buildReadTags: vi.fn(() => ["tag"]),
   })
   return { handler: createDetailHandler(shared), findMany, repo }
