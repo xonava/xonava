@@ -16,6 +16,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 ## Project documents
 
 - [Known limitations](KNOWN-LIMITATIONS.md): current limits of the framework
+- [Choose your level](guides/choose-your-level.md): the whole framework in one call, one endpoint, or one domain
 - [Use one domain on its own](guides/use-one-domain.md): rate limit, cache, rules and the others without the rest of the framework
 - [Permissions on their own](guides/permissions-on-their-own.md): `@xonava/core/abac` in any program
 - [Custom endpoints](guides/custom-endpoints.md): your own read and write routes, with the permission, field-rule, cache and live handling of `CRUD()`

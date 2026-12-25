@@ -850,8 +850,15 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 
 **Custom endpoints**
 
-- **A declared read has no public form.** `createFrameworkReadHandler` refuses anonymous callers, and a public contract is refused at
+- **A declared read has no public form.** `createReadHandler` refuses anonymous callers, and a public contract is refused at
   startup. Use an entity with `publicRead`, or a route of your own.
+- **A flag closes routes, not records.** An include, a custom read, a live topic and a bulk route of the same entity stay open unless
+  they declare their own flag.
+- **A failed request keeps its quota unit.** A mutation that fails after it was counted is not given back; a retry with the same key
+  costs nothing more. Without a key every try counts. Bulk routes do not count the quota or the rate limit of their entity.
+- **Quota records must live as long as idempotency receipts.** If they are pruned earlier, an old retry is counted again.
+- **`createApplication` takes one entity for each `moduleKey`,** as the API document does.
+- **A mutation answers with JSON or nothing,** and cannot send response headers of its own.
 - **A declared read answers with JSON.** Text, binary and streamed answers need a route of your own.
 - **A write to an entity that `cache.reads` does not name leaves the cached answer in place** until its `ttlMs`. The framework cannot see
   what `load` reads. The same holds for `changes`, raw SQL and other systems.

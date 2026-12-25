@@ -199,6 +199,14 @@ describe("what a request costs", () => {
     expect(await units()).toBe(0)
   })
 
+  it("charges a wrong body when the client owns the key, and not when the key is derived from the body", async () => {
+    const wrong = () => send("POST", "/orders/1/rename", { body: { title: 1 }, key: "w" })
+    expect((await app(quota())(wrong())).status).toBe(400)
+    expect(await units()).toBe(1)
+    expect((await app(quota(), "derived")(send("POST", "/orders/1/rename", { body: { title: 1 }, key: null }))).status).toBe(400)
+    expect(await units()).toBe(1)
+  })
+
   it("lets a refused request through once there is room again, with the same key", async () => {
     const handle = app(quota({ amount: 2 }))
     await handle(rename("a"))
