@@ -29,21 +29,17 @@ export interface CompiledChanges {
 interface ChangesArgs {
   readonly moduleKey: string
   readonly changes?: WriteHandlerChanges
-  readonly liveBus?: LiveBus
-  readonly live?: unknown
+  readonly live?: { readonly bus: LiveBus; readonly changed?: unknown }
   readonly invalidateTags?: unknown
   readonly getCacheAdapter?: () => Promise<CacheAdapter>
 }
 
 /** Checks `changes` when the handler is built, and turns it into the cache tags to clear and the live signals to send. */
 export function compileDeclaredChanges(args: ChangesArgs, binding: CompiledRouteBinding, idempotent: boolean): CompiledChanges | undefined {
-  const { changes, liveBus } = args
+  const { changes, live } = args
   const where = `Write handler for "${args.moduleKey}"`
-  if (changes === undefined) {
-    if (liveBus !== undefined) throw new ConfigurationError(`${where} has a liveBus but no changes, so nothing would ever be signalled. Fix: declare changes: [entity], or remove liveBus.`)
-    return undefined
-  }
-  for (const [name, value] of [["invalidateTags", args.invalidateTags], ["live", args.live]] as const) {
+  if (changes === undefined) return undefined
+  for (const [name, value] of [["invalidateTags", args.invalidateTags], ["live.changed", live?.changed]] as const) {
     if (value !== undefined) throw new ConfigurationError(`${where} declares both changes and ${name}, so one write would be announced twice or in the wrong order. Fix: remove ${name}; changes clears the cache and then signals.`)
   }
   const check = (entity: AnyEntityDefinition): void => {
@@ -55,7 +51,7 @@ export function compileDeclaredChanges(args: ChangesArgs, binding: CompiledRoute
     for (const entity of changes) {
       check(entity)
       // A name no live topic can hold is refused now, not after the first write.
-      if (liveBus) liveEntityMessages({ entity })
+      if (live) liveEntityMessages({ entity })
     }
     if (new Set(changes).size !== changes.length) throw new ConfigurationError(`${where} lists an entity twice in changes. Fix: list each entity once.`)
   }

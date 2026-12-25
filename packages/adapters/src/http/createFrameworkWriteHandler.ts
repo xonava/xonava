@@ -191,6 +191,11 @@ function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: 
   return key
 }
 
+/** Only the bus, as `CrudRuntime.live` has it: what to signal comes from `changes`. */
+export interface WriteHandlerLiveBus {
+  readonly bus: LiveBus
+}
+
 /**
  * The live signal of a write. It is sent after the commit and after the cache invalidation, so a client that reads at once does not
  * get the old answer, and again when a retry finds the write committed but not completed. It cannot fail the write.
@@ -259,14 +264,13 @@ export function createFrameworkWriteHandler<
   }) => Promise<TResult | null>
   toResponse?: (result: TResult) => Response
   /** Opt-in: tell live clients what a committed write changed. See {@link WriteHandlerLive}. */
-  live?: WriteHandlerLive<TResult>
+  live?: WriteHandlerLive<TResult> | WriteHandlerLiveBus
   /**
    * The entities this write changes. After the commit their cached answers are cleared, and then their live topics are signalled on
-   * `liveBus`; a retry after a crash does both again. Use it instead of `invalidateTags` and `live`. See {@link WriteHandlerChanges}.
+   * `live.bus` when there is one; a retry after a crash does both again. It replaces `invalidateTags` and `live.changed`, and is
+   * refused next to them. See {@link WriteHandlerChanges}.
    */
   changes?: WriteHandlerChanges
-  /** Where `changes` are signalled. Without it nothing is signalled. */
-  liveBus?: LiveBus
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
@@ -463,10 +467,10 @@ export function createFrameworkWriteHandler<
           const { live } = args
           const publish = (bus: LiveBus, change: LiveEntityChange & Pick<PublishLiveChangeOptions, "invalidate">) =>
             publishLiveChange(bus, requestContext.scopeId, change, { ...(change.invalidate ? { invalidate: change.invalidate } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) })
-          if (changes && args.liveBus) await Promise.all(changes.signals.map((change) => publish(args.liveBus!, change)))
           if (!live) return
+          if (changes) return void await Promise.all(changes.signals.map((change) => publish(live.bus, change)))
           try {
-            const change = live.changed({ result, ...(resource ? { resource } : {}), context: requestContext })
+            const change = (live as WriteHandlerLive<TResult>).changed({ result, ...(resource ? { resource } : {}), context: requestContext })
             if (change) await publish(live.bus, change)
           } catch (error) {
             // The write is committed: an application callback that throws must not turn it into an error.
@@ -582,6 +586,8 @@ export function createFrameworkWriteHandler<
               await signalled
               return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
             }
+            // The response cannot be rebuilt, but the write did happen: what it changed is still announced.
+            if (changes) await signalChange(null, resource)
             throw new ConflictError(IDEMPOTENCY_UNREPLAYABLE_MESSAGE)
           }
           if (acquired.outcome === "conflict") throw new ConflictError(IDEMPOTENCY_REUSED_MESSAGE)

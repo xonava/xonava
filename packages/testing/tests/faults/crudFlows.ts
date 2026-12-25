@@ -3,6 +3,8 @@ import { createDurableOutboxRecord } from "@xonava/core/events"
 import { updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
 import type { RequestContext } from "@xonava/core/domain"
 import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler"
+import { createFrameworkReadHandler, defineRead } from "@xonava/adapters/http"
+import { contractSchema, defineRouteContract } from "@xonava/adapters/openapi"
 import { canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest"
 import { allowUnrestricted } from "../../integration/shared/allowUnrestricted"
 import { provenanceFor } from "../../integration/shared/executionAuthority"
@@ -112,9 +114,64 @@ const custom = (commit: Commit): Flow => ({
   },
 })
 
+/** The runtime of the world with one more route binding, on the scope of the entity's routes. */
+const bound = (world: ItemWorld, routeKey: string, binding: object) => {
+  const base = canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: TENANT }), MODULE)
+  return { ...world.runtime, requestNormalization: { ...base, routeBindings: Object.freeze({ ...base.routeBindings, [routeKey]: Object.freeze({ ...base.routeBindings.list, routeKey, ...binding }) }) } }
+}
+
+/** A read declared with `defineRead`, by a caller who may not see one of the rows. */
+const customRead = (variant: "live" | "cached" | "audited"): Flow => ({
+  name: `custom read (${variant})`,
+  world: async (recorder) => {
+    const world = await itemWorld(recorder)
+    await world.insertItem()
+    await world.insertItem({ id: "00000000-0000-7000-8000-000000000002", owner: "locked" })
+    const contract = defineRouteContract({ operationId: "itemNames", method: "GET", path: "/item-names", rateLimited: true, output: contractSchema.object({ items: contractSchema.array(contractSchema.object({ id: contractSchema.string(), name: contractSchema.string() })) }) })
+    const handler = createFrameworkReadHandler(bound(world, "names", { pathTemplate: "/item-names", operationKey: `${MODULE}.names` }), defineRead({
+      contract, routeKey: "names", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: world.entity, at: "items" },
+      rateLimit: { max: 100, timeWindow: "1 minute", consistency: "atomic" },
+      ...(variant === "audited" ? { audit: { resource: "item" } } : { cache: { reads: [world.entity] } }),
+      load: async ({ persistence, readScope }) => ({ items: (await persistence.repository(ITEM).findMany({ filter: readScope! })).rows }),
+    }))
+    const ask = () => handler(new Request("https://faults.test/item-names"))
+    if (variant === "cached") {
+      const response = await ask()
+      if (!response.ok) throw new Error(`the read before the flow failed: ${await response.text()}`)
+    }
+    return { act: async () => httpOutcome(await ask()), state: nothing, crash: world.crash }
+  },
+})
+
+/** A custom write that declares what it changes. No signal goes out before the write and its invalidation are there. */
+const declaredChanges = (commit: Commit): Flow => ({
+  name: `custom operation, changes (${commit})`,
+  world: async (recorder) => {
+    let early = 0
+    let generations = ""
+    const generationsOf = (database: Database) => JSON.stringify(database.rows(`SELECT * FROM ${getTableName(tables.tagGenerations)}`))
+    const world = await itemWorld(recorder, { commit, audit: ATOMIC_AUDIT, live: (database) => ({
+      publish: () => {
+        if (generationsOf(database) === generations || database.rows("SELECT name FROM items WHERE name = 'two'").length === 0) early += 1
+        return Promise.resolve()
+      },
+      subscribe: () => Promise.reject(new Error("unused")),
+    }) })
+    await world.insertItem()
+    await world.warm("list", "/items")
+    generations = generationsOf(world.database)
+    const send = renameHandler(world, commit, { changes: [world.entity] })
+    return {
+      act: async () => httpOutcome(await send()),
+      state: () => Promise.resolve([["work", world.committed()], ["signals sent too early", early]]),
+      crash: world.crash,
+    }
+  },
+})
+
 type Operation = { readonly persistence: PersistenceProvider; readonly request?: RequestContext; addDurableEffect(entry: object): void }
 
-function renameHandler(world: ItemWorld, commit: Commit): () => Promise<Response> {
+function renameHandler(world: ItemWorld, commit: Commit, over: object = {}): () => Promise<Response> {
   const slowly = () => new Promise((resolve) => { setTimeout(resolve, 15_000) })
   const announce = (operation: Operation) => {
     const scope = { kind: "tenant", tenantId: TENANT } as const
@@ -155,12 +212,14 @@ function renameHandler(world: ItemWorld, commit: Commit): () => Promise<Response
     resolveInput: () => Promise.resolve({}),
     resolveResourceIdentity: () => ({ entity: "item", id: ITEM_ID }),
     recoverCommittedResponse: () => Promise.resolve({ renamed: ITEM_ID } as never),
+    ...over,
   } as never)
   return () => handler(new Request("https://faults.test/items/rename", { method: "POST", body: "{}", headers: { "content-type": "application/json", "idempotency-key": "rename-1" } }))
 }
 
 export const crudFlows: readonly Flow[] = [
   ...(["list", "detail"] as const).flatMap((route) => [read(route), read(route, "cached"), read(route, "audited"), read(route, "rate limit fails open")]),
-  ...COMMITS.flatMap((commit) => [write("create", commit), write("update", commit), write("delete", commit), custom(commit), signalled(commit)]),
+  ...COMMITS.flatMap((commit) => [write("create", commit), write("update", commit), write("delete", commit), custom(commit), signalled(commit), declaredChanges(commit)]),
+  customRead("live"), customRead("cached"), customRead("audited"),
   refused, write("update", "transaction", "durable"), write("update", "transaction", "best-effort"), write("update", "batch", "best-effort"),
 ]

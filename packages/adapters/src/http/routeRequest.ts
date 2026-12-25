@@ -2,7 +2,7 @@ import { z } from "zod"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { mediaTypeAllowed, scalarFromText, validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
 import { compileContractSchema, type InferContractSchema } from "../openapi/contractSchema"
-import { isRouteContract, type ContentOutput, type RouteContract, type RouteQuery } from "../openapi/routeContract"
+import { isRouteContract, type ContentOutput, type RouteContract, type RouteParams, type RouteQuery } from "../openapi/routeContract"
 import {
   assertBodyUnread,
   assertDeclaredLength,
@@ -64,6 +64,22 @@ export function readRouteQuery<TContract extends RouteContract>(contract: TContr
     result[name] = value
   }
   return result as RouteQuery<TContract>
+}
+
+/** The path parameters a contract declares, typed and validated as {@link readRouteQuery} does it. Every one is required. */
+export function readRouteParams<TContract extends RouteContract>(contract: TContract, params: unknown): RouteParams<TContract> {
+  assertContract(contract)
+  const given = typeof params === "object" && params !== null ? params as Record<string, unknown> : {}
+  const result: Record<string, unknown> = {}
+  for (const [name, schema] of Object.entries(contract.params)) {
+    const raw = Object.hasOwn(given, name) ? given[name] : undefined
+    if (typeof raw !== "string") throw new ValidationError(`The path parameter "${name}" is required`)
+    const compiled = compileContractSchema(schema, contract.operationId, `params.${name}`) as JsonSchema
+    const value = scalarFromText(compiled, raw)
+    assertMatches(compiled, value, name)
+    result[name] = value
+  }
+  return result as RouteParams<TContract>
 }
 
 /**
