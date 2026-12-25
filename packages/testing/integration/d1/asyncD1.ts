@@ -58,6 +58,8 @@ function encodeParameter(value: unknown): Json {
   if (typeof value === "bigint") return { $bigint: value.toString() }
   if (value instanceof ArrayBuffer) return { $bytes: Array.from(new Uint8Array(value)) }
   if (ArrayBuffer.isView(value)) return { $bytes: Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) }
+  // JSON would turn a Date into text, which hides that D1 refuses to bind it.
+  if (value !== null && typeof value === "object") throw new Error(`D1_TYPE_ERROR: Type 'object' not supported for value '${String(value)}'`)
   return value as Json
 }
 

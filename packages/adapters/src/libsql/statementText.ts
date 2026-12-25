@@ -5,6 +5,8 @@ import { lexSql, SqlLexError, type SqlToken } from "../query-monitor/lexer"
 export interface StatementShape {
   /** The statement changes no row; it may run outside a write transaction. */
   readonly readOnly: boolean
+  /** `EXPLAIN` or `EXPLAIN QUERY PLAN`. */
+  readonly explains: boolean
   /** How many values it needs. libSQL binds NULL for a missing value and ignores a surplus one, so the count is checked here. */
   readonly parameters: number
 }
@@ -54,7 +56,7 @@ function analyse(sql: string): StatementShape {
   if (!trigger && tokens.some((token) => token.kind === "punct" && token.text === ";")) refuse("The text holds more than one statement, and libSQL would run only the first. Fix: prepare each statement and pass them to batch().")
   if (first === "PRAGMA" && (!CATALOG_PRAGMAS.has(word(1)) || tokens.some((token) => token.text === "="))) refuse("This PRAGMA is not supported: it can change one connection, and the client picks a connection per call. Fix: set it when the database or the client is created; only the pragmas that read the catalog run here.")
   const readOnly = first === "SELECT" || first === "VALUES" || first === "EXPLAIN" || first === "PRAGMA" || (first === "WITH" && !writesAfterWith(tokens))
-  return { readOnly, parameters: parameterCount(tokens) }
+  return { readOnly, explains: first === "EXPLAIN", parameters: parameterCount(tokens) }
 }
 
 const MAX_REMEMBERED = 1_000

@@ -12,11 +12,31 @@ export const convertV4MiniflareOptions = (options) => options
 /** Another process or client may hold the file: wait for it as a deployment would, instead of failing at once. */
 const BUSY_TIMEOUT_MS = 5_000
 
-/** The database shape under test, plus the `exec` the fixtures use for DDL. The adapter refuses `exec`, so it goes to the client. */
+/**
+ * The database shape under test, with the two things the suites do that an application does on a client: DDL through `exec` goes to
+ * `executeMultiple`, and `EXPLAIN` runs on a client of its own that is then closed, because
+ * the adapter refuses to write after one.
+ */
 function openBinding(file) {
-  const client = createClient({ url: `file:${file}`, timeout: BUSY_TIMEOUT_MS })
+  const connect = () => createClient({ url: `file:${file}`, timeout: BUSY_TIMEOUT_MS })
+  const client = connect()
   const database = createLibsqlDatabase(client)
-  return { client, binding: { ...database, exec: async (sql) => { await client.executeMultiple(sql) } } }
+  /** `prepare` for an EXPLAIN: a client is opened for the one call and closed after it. */
+  const explained = (sql, values = []) => ({
+    bind: (...bound) => explained(sql, bound),
+    all: async () => {
+      const own = connect()
+      try { return await createLibsqlDatabase(own).prepare(sql).bind(...values).all() } finally { own.close() }
+    },
+  })
+  return {
+    close: () => client.close(),
+    binding: {
+      ...database,
+      prepare: (sql) => (/^\s*EXPLAIN\b/i.test(sql) ? explained(sql) : database.prepare(sql)),
+      exec: async (sql) => { await client.executeMultiple(sql) },
+    },
+  }
 }
 
 export class Miniflare {
@@ -47,7 +67,7 @@ export class Miniflare {
   async getD1Database(name) { return this.directBinding(name) }
 
   async dispose() {
-    for (const { client } of this.#open.values()) client.close()
+    for (const { close } of this.#open.values()) close()
     this.#open.clear()
     if (this.#temporary) rmSync(this.#directory, { recursive: true, force: true })
   }

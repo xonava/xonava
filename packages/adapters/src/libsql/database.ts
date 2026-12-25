@@ -18,6 +18,7 @@ export interface LibsqlClient {
   execute(statement: { sql: string; args: (null | string | number | boolean | ArrayBuffer)[] }): Promise<LibsqlResultSet>
   batch(statements: { sql: string; args: (null | string | number | boolean | ArrayBuffer)[] }[], mode: "write"): Promise<LibsqlResultSet[]>
   sync(): Promise<unknown>
+  reconnect(): unknown
 }
 
 export interface LibsqlDatabaseOptions {
@@ -119,13 +120,46 @@ async function isPlainFile(client: LibsqlClient): Promise<boolean> {
   }
 }
 
-async function check(client: LibsqlClient): Promise<void> {
-  if (client.protocol === "file" && !(await isPlainFile(client))) {
+interface LocalFile {
+  /** An in-memory database exists only on its connection, so it must not be opened again. */
+  readonly inMemory: boolean
+}
+
+async function check(client: LibsqlClient): Promise<LocalFile> {
+  const local = client.protocol === "file"
+  if (local && !(await isPlainFile(client))) {
     throw new ConfigurationError("This libSQL client is an embedded replica (syncUrl), whose reads can be behind the primary, so it cannot carry the framework's strong reads. Fix: connect to the primary with its libsql: or https: URL, or use a plain file: database without syncUrl.")
   }
-  const row = (await client.batch([{ sql: "SELECT foreign_keys, 1 AS one FROM pragma_foreign_keys", args: [] }], "write"))[0]?.rows[0]
+  const row = (await client.execute({ sql: "SELECT foreign_keys, 1 AS one FROM pragma_foreign_keys", args: [] })).rows[0]
   if (typeof row?.[1] !== "number") throw new ConfigurationError("The libSQL client does not return integers as numbers, which the D1 stores need. Fix: create the client with intMode \"number\" (the default); it refuses an integer above 2^53 instead of rounding it.")
   if (row[0] !== 1) throw new ConfigurationError("Foreign keys are not enforced on this libSQL connection, and the framework's tables rely on them as they do on D1. Fix: use a server or client build that enforces foreign keys by default.")
+  return { inMemory: local && (await client.execute({ sql: "SELECT file FROM pragma_database_list WHERE name = 'main'", args: [] })).rows[0]?.[0] === "" }
+}
+
+const LOCK_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED"])
+const isLockFailure = (error: unknown): boolean => LOCK_CODES.has(String((error as { code?: unknown } | null)?.code))
+
+/** The calls of one local client, in turn. They block the process while they run, so waiting for each other costs nothing. */
+const turns = new WeakMap<LibsqlClient, Promise<unknown>>()
+function inTurn<T>(client: LibsqlClient, work: () => Promise<T>): Promise<T> {
+  const turn = (turns.get(client) ?? Promise.resolve()).then(work)
+  turns.set(client, turn.catch(() => undefined))
+  return turn
+}
+
+/**
+ * Runs a call on a local client. A statement that failed on a lock stays open on its connection until the garbage collector finds it,
+ * and until then every commit on that connection fails. So the connections are opened again after such a failure, before the next call.
+ */
+function onLocalClient<T>(client: LibsqlClient, inMemory: boolean, work: () => Promise<T>): Promise<T> {
+  return inTurn(client, async () => {
+    try {
+      return await work()
+    } catch (error) {
+      if (!inMemory && isLockFailure(error)) await client.reconnect()
+      throw error
+    }
+  })
 }
 
 /**
@@ -134,16 +168,19 @@ async function check(client: LibsqlClient): Promise<void> {
  *
  * The first statement also checks the client: an embedded replica, a client that does not return integers as numbers, and a
  * connection that does not enforce foreign keys are refused.
+ *
+ * Give the adapter a client of its own: after a lock failure on a local file it opens the client's connections again, which ends an
+ * interactive transaction the application holds on the same client.
  */
 export function createLibsqlDatabase(client: LibsqlClient, options: LibsqlDatabaseOptions = {}): LibsqlDatabase {
-  if (typeof client?.execute !== "function" || typeof client.batch !== "function" || typeof client.sync !== "function" || typeof client.protocol !== "string") {
+  if (typeof client?.execute !== "function" || typeof client.batch !== "function" || typeof client.sync !== "function" || typeof client.reconnect !== "function" || typeof client.protocol !== "string") {
     throw new ConfigurationError("createLibsqlDatabase needs a libSQL client. Fix: pass the result of createClient() from @libsql/client.")
   }
   const readsOnPrimary = client.protocol === "file" || options.singleNode === true
   const own = new WeakMap<object, Prepared>()
 
-  let checked: Promise<void> | undefined
-  const ready = (): Promise<void> => {
+  let checked: Promise<LocalFile> | undefined
+  const ready = (): Promise<LocalFile> => {
     checked ??= check(client).catch((error: unknown) => {
       // A database that could not be reached is asked again by the next statement.
       checked = undefined
@@ -152,16 +189,23 @@ export function createLibsqlDatabase(client: LibsqlClient, options: LibsqlDataba
     return checked
   }
 
+  let explained = false
+
   const send = async (statements: readonly Prepared[], plainRead: boolean): Promise<LibsqlResultSet[]> => {
     for (const { sql, args } of statements) {
-      const { parameters } = statementShape(sql)
+      const { parameters, readOnly } = statementShape(sql)
       if (parameters !== args.length) throw new ValidationError(`The statement needs ${parameters} values and ${args.length} were bound. Fix: bind exactly one value for each parameter.`)
+      if (!readOnly && args.some((value) => typeof value === "string" && value.includes("\u0000"))) throw new ValidationError("A value holds the character U+0000. libSQL clients return text only up to that character, so the value would come back cut short. Fix: remove U+0000 from the input, or store the value as bytes.")
     }
-    await ready()
+    if (client.protocol === "file") {
+      if (explained && statements.some(({ sql }) => !statementShape(sql).readOnly)) throw new ConfigurationError("This libSQL database has run an EXPLAIN. The local client leaves an explained statement open, and no write can commit until it is collected. Fix: explain statements on a client of their own and close it afterwards.")
+      explained ||= statements.some(({ sql }) => statementShape(sql).explains)
+    }
+    const { inMemory } = await ready()
     const calls = statements.map(({ sql, args }) => ({ sql, args: [...args] }))
+    const call = async (): Promise<LibsqlResultSet[]> => (plainRead ? [await client.execute(calls[0]!)] : client.batch(calls, "write"))
     try {
-      if (plainRead) return [await client.execute(calls[0]!)]
-      const sets = await client.batch(calls, "write")
+      const sets = await (client.protocol === "file" ? onLocalClient(client, inMemory, call) : call())
       if (sets.length !== calls.length) throw new PersistenceError("The libSQL client did not return one result for each statement of the batch, so the results cannot be matched.")
       return sets
     } catch (error) {

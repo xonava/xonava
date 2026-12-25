@@ -11,9 +11,9 @@ const libsql = sqliteEngine === "libsql"
 
 export const engineAlias: Record<string, string> = libsql ? { miniflare: path.resolve(import.meta.dirname, "fixtures/libsql/engine.mjs") } : {}
 
-/** The crash suites start plain Node processes, which inherit this. */
+/** The crash suites start plain Node processes, which inherit NODE_OPTIONS. The phase keeps this run's evidence apart: it never certifies D1. */
 export const engineEnv: Record<string, string> = libsql
-  ? { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(path.resolve(import.meta.dirname, "fixtures/libsql/registerEngine.mjs")).href}`.trim() }
+  ? { FRAMEWORK_CONFORMANCE_PHASE: "libsql", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(path.resolve(import.meta.dirname, "fixtures/libsql/registerEngine.mjs")).href}`.trim() }
   : {}
 
 /** Suites of the Workers runtime itself: no D1 database is involved, so there is nothing to run on libSQL. */
