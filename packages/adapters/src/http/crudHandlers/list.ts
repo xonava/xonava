@@ -1,6 +1,6 @@
 import type { SpanHandle } from "@xonava/core/telemetry"
 import { observeHttpRequest, operationTracing } from "../httpTelemetry"
-import { buildBoundedKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildBoundedKey, securityCacheScope } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -30,6 +30,7 @@ import { validateSearchRequest, validateSearchResult, type ReadSourceReport } fr
 import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { projectRecordFor } from "./projectRecord"
 import { resolveListAbacProjection } from "./listAbacProjection"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
@@ -87,18 +88,8 @@ class StaleCursorError extends ValidationError {
   }
 }
 
-/**
- * The scope segment of a list cache key: security partition, request scope and
- * read-scope key. Encoded as a canonical cache key part (a JSON array), so it is
- * injective even when tenant ids, partitions or scope keys contain ":" — the
- * former `${partition}:${tenantId}:${cacheScopeKey}` concatenation let tenant
- * "a" with scope key "a:a" share a key with tenant "a:a:a" with scope key "a".
- * An absent scope key (null) is distinct from every string, including "global".
- */
-export function listCacheScope(args: { partition: string; scope: { kind: string; tenantId?: string }; scopeId: string; cacheScopeKey?: string | undefined }): string {
-  const owner = args.scope.kind === "tenant" ? ["tenant", args.scope.tenantId ?? null] : ["scope", args.scopeId]
-  return serializeCacheKeyPart(["list-scope:v2", args.partition, ...owner, args.cacheScopeKey ?? null])
-}
+/** The scope segment of a list or detail cache key. */
+export const listCacheScope = securityCacheScope
 
 export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor", refuseOffsetParameters = false): void {
   const hasCursor = raw.cursor !== undefined || raw.before !== undefined || raw.limit !== undefined
@@ -461,20 +452,8 @@ export function createListHandler<
           // whether the ABAC plan happens to leave the primary key visible.
           const durableKeys = durableRows.map((row) => String(row[primaryKey]))
           const projectedRows = durableRows.map((durableRow) => {
-            const projected = projectResponseRecord({
-              entity,
-              record: durableRow,
-              // The visibility plan is decided against the trusted durable row.
-              ...(abacBundle
-                ? {
-                    overrides: resolveFieldReadOverrides({
-                      policies: abacBundle.policies,
-                      moduleKey: options.moduleKey,
-                      record: durableRow,
-                    }),
-                  }
-                : {}),
-            })
+            // The visibility plan is decided against the trusted durable row.
+            const projected = projectRecordFor({ entity, moduleKey: options.moduleKey, record: durableRow, bundle: abacBundle })
             // A public route returns the declared projection and nothing else.
             return publicAccess ? pickPublicFields(projected, publicAccess) : projected
           })

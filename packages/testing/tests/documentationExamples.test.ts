@@ -492,7 +492,7 @@ describe("canonical documentation examples", () => {
       })
       const normalization = shopRequestNormalization(async () => login ?? undefined)
       const args = { adapterDeps: deps, requestNormalization: normalization, createPersistence: shop.createPersistence }
-      return { policies, entitlements, shop, options: createWarehouseOptionsHandler(args), assign: createAssignWarehouseHandler(args) }
+      return { policies, entitlements, shop, options: createWarehouseOptionsHandler({ ...args, scope: { scope: "tenant" }, getCacheAdapter: () => Promise.reject(new Error("no cache is configured")) }), assign: createAssignWarehouseHandler(args) }
     }
     const optionsRequest = (query = "") => new Request(`https://shop.test/orders/warehouse-options${query}`)
     const assignRequest = (orderId: string, warehouseId: string) => new Request(`https://shop.test/orders/${orderId}/assign-warehouse`, {

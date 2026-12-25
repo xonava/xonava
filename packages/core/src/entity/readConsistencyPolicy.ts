@@ -39,8 +39,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null
 }
 
-function assertRoute(entityName: string, route: string, value: unknown): void {
-  const where = `Entity "${entityName}" readConsistency.${route}`
+/** Checks one route's policy. `where` names the declaration, as in `Entity "order" readConsistency.list`. */
+export function assertReadConsistencyRoute(where: string, value: unknown): void {
   if (!isPlainObject(value)) throw new ConfigurationError(`${where} must be an object.`)
   for (const key of Object.keys(value)) {
     if (key !== "allow" && key !== "minLagMs" && key !== "fallbackToPrimary") throw new ConfigurationError(`${where} declares unknown key "${key}". Fix: use only allow, minLagMs and fallbackToPrimary.`)
@@ -72,7 +72,7 @@ export function assertEntityReadConsistency(entityName: string, config: unknown)
   if (!isPlainObject(config)) throw new ConfigurationError(`Entity "${entityName}" has a readConsistency that is not an object. Fix: declare readConsistency as { list?: policy, detail?: policy }.`)
   for (const [route, value] of Object.entries(config)) {
     if (route !== "list" && route !== "detail") throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for unknown route "${route}". Fix: use only list and detail.`)
-    if (value !== undefined) assertRoute(entityName, route, value)
+    if (value !== undefined) assertReadConsistencyRoute(`Entity "${entityName}" readConsistency.${route}`, value)
   }
 }
 

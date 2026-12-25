@@ -841,3 +841,16 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The client cannot tell a refused connection from a network failure** in a browser, and goes on trying at its longest wait. Call
   `close()` when the user signs out.
 - Calling `service.apply` of an approval directly does not signal. The HTTP handler with `liveEntities` does.
+
+**Custom endpoints**
+
+- **A declared read has no public form.** `createFrameworkReadHandler` refuses anonymous callers, and a public contract is refused at
+  startup. Use an entity with `publicRead`, or a route of your own.
+- **A declared read answers with JSON.** Text, binary and streamed answers need a route of your own.
+- **A write to an entity that `cache.reads` does not name leaves the cached answer in place** until its `ttlMs`. The framework cannot see
+  what `load` reads. The same holds for `changes`, raw SQL and other systems.
+- **Cached answers are kept per caller** unless the declaration sets `shareAcrossCallers`. The framework cannot check that a shared
+  `load` ignores who asks.
+- **`returns` applies the field rules of one entity.** Values of a second entity in the same answer are limited by the output contract
+  only.
+- **The records of a returned entity must be whole rows.** A narrower projection is refused, because the rules could not be decided.

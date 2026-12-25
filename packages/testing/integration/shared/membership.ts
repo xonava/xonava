@@ -1,11 +1,13 @@
 import { expect } from "vitest"
 import { z } from "zod"
-import { CRUD } from "@xonava/adapters/http"
+import { createFrameworkReadHandler, CRUD, defineRead, type CrudRuntime } from "@xonava/adapters/http"
+import { contractSchema as s, defineRouteContract } from "@xonava/adapters/openapi"
 import { createAbacBundle, defineAbacModule, Predicate, type AbacPolicy, type PredicateNode } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { checkCommand, deleteCommand, updateCommand, type AtomicBatchCommand, type EntityDescriptor, type InteractiveTransactionProvider, type PersistenceProvider, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
 import { constrainSemanticCommands } from "../../../core/src/operation/authorizationPlanEnforcement.js"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
+import { withRoute } from "../../../adapters/src/http/__tests__/customReadFixture.js"
 import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
 export type Appointment = { id: string; tenantId: string; version: number; title: string; note: string }
@@ -99,7 +101,7 @@ export interface MembershipStore {
 }
 
 function handlers(provider: PersistenceProvider, variant: Variant, me: string) {
-  return CRUD(appointments, {
+  const runtime: CrudRuntime = {
     adapterDeps: {
       assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts,
       resolveAbacBundle: () => createAbacBundle({ provider: { resolve: async () => [...variant.policies] }, mode: "tenant", moduleKey: MODULE, catalog, context: { userId: me, tenantId: "t-a" } }),
@@ -108,8 +110,16 @@ function handlers(provider: PersistenceProvider, variant: Variant, me: string) {
     scope: { scope: "tenant" },
     createPersistence: () => provider,
     getCacheAdapter: async () => ({}) as never,
-  })
+  }
+  return { ...CRUD(appointments, runtime), custom: createFrameworkReadHandler(withRoute(runtime, "custom"), customList) }
 }
+
+/** The whole rows, as a declared read hands them over; which rows and fields the caller sees is decided through the link table. */
+const customList = defineRead({
+  contract: defineRouteContract({ operationId: "customAppointments", method: "GET", path: "/custom/custom", output: s.object({ rows: s.array(s.object({ id: s.string(), tenantId: s.string(), version: s.integer(), title: s.string(), note: s.string() })) }) }),
+  routeKey: "custom", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: appointments, at: "rows" },
+  load: async ({ persistence, readScope }) => ({ rows: (await persistence.repository<Appointment>(appointments.entity as never).findMany({ filter: readScope!, pagination: { kind: "offset", page: 1, pageSize: 100 } })).rows }),
+})
 
 let key = 0
 const request = (method: string, path: string, data?: unknown, version?: number) => new Request(`https://test.local${path}`, {
@@ -144,6 +154,12 @@ export async function assertMembershipDifferential(store: MembershipStore): Prom
         const hidden = variant.noteHidden?.(modelOf(rows.find((r) => r.id === row.id)!, links), me) === true
         expect(Object.hasOwn(row, "note"), `${label} list note ${row.id}`).toBe(!hidden)
       }
+
+      const custom = await api.custom(request("GET", "/custom/custom"))
+      const customText = await custom.text()
+      expect(custom.status, `${label} custom: ${customText}`).toBe(200)
+      const byId = (a: Appointment, b: Appointment) => (a.id < b.id ? -1 : 1)
+      expect((JSON.parse(customText) as { rows: Appointment[] }).rows.sort(byId), `${label} custom`).toEqual([...listRows].sort(byId))
 
       for (const row of rows) {
         const allowed = expected.includes(row.id)

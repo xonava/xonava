@@ -4,11 +4,11 @@ import { observeHttpRequest, operationTracing } from "./httpTelemetry"
 import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
 import { createOperationContext, guardIo, IO_PORT_SPECS } from "@xonava/core/operation"
 import { CanonicalJsonError } from "@xonava/core/serialization"
-import { enforceRateLimit, type RateLimitConfig, type RateLimitStore } from "@xonava/core/rate-limit"
+import type { RateLimitConfig, RateLimitStore } from "@xonava/core/rate-limit"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
-import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { toValidationSchemas, ConfigurationError, ConflictError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, ValidationError, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { waitForBestEffort } from "@xonava/core/resilience"
 import { redactPhiDeep } from "./redact"
 import { revealingAuditSanitizer } from "@xonava/core/events"
@@ -22,7 +22,6 @@ import type { CapabilityCheckConfig } from "@xonava/core/entity"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
 import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
-import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { writeRunners } from "./writeRunners"
@@ -31,8 +30,10 @@ import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parse
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
-import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
-import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
+import { IdempotencyPayloadTooLargeError, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
+import { tenantIdFromContext } from "./crudHandlers/shared"
+import { admitRequest } from "./requestAdmission"
+import { compileDeclaredChanges, type WriteHandlerChanges } from "./declaredChanges"
 import { definitionForProvider } from "./crudHandlers/durableAudit"
 
 /** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
@@ -190,6 +191,11 @@ function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: 
   return key
 }
 
+/** Only the bus, as `CrudRuntime.live` has it: what to signal comes from `changes`. */
+export interface WriteHandlerLiveBus {
+  readonly bus: LiveBus
+}
+
 /**
  * The live signal of a write. It is sent after the commit and after the cache invalidation, so a client that reads at once does not
  * get the old answer, and again when a retry finds the write committed but not completed. It cannot fail the write.
@@ -258,7 +264,13 @@ export function createFrameworkWriteHandler<
   }) => Promise<TResult | null>
   toResponse?: (result: TResult) => Response
   /** Opt-in: tell live clients what a committed write changed. See {@link WriteHandlerLive}. */
-  live?: WriteHandlerLive<TResult>
+  live?: WriteHandlerLive<TResult> | WriteHandlerLiveBus
+  /**
+   * The entities this write changes. After the commit their cached answers are cleared, and then their live topics are signalled on
+   * `live.bus` when there is one; a retry after a crash does both again. It replaces `invalidateTags` and `live.changed`, and is
+   * refused next to them. See {@link WriteHandlerChanges}.
+   */
+  changes?: WriteHandlerChanges
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
@@ -282,6 +294,9 @@ export function createFrameworkWriteHandler<
       `Write handler for "${args.moduleKey}" action "${args.action}" has no route binding "${routeKey}", so no request can reach it. Fix: add a route binding with that key to the normalization.`,
     )
   }
+
+  const declaredChanges = compileDeclaredChanges(args, args.requestNormalization.routeBindings[routeKey]!, idempotentOperation)
+  const clearsCache = args.invalidateTags !== undefined || declaredChanges?.clearsCache === true
 
   // Correctness-critical cache invalidation requires a durable obligation, which
   // is only available when the mutation participates in idempotency.
@@ -343,87 +358,35 @@ export function createFrameworkWriteHandler<
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
         : undefined
-      const requestContext = await normalizeCrudRequest({
-        request,
-        routeKey,
+      const { context: requestContext, bundle: abacBundle, cacheAdapter } = await admitRequest({
+        deps,
         normalization: args.requestNormalization,
-        requestId: requestMetadata.requestId,
-        correlationId: requestMetadata.correlationId,
-        ...(validatedParams === undefined ? {} : { pathParameters: validatedParams }),
-        metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
+        routeKey,
+        moduleKey: args.moduleKey,
+        action: args.action,
+        capabilityKey: capabilityMode.key,
+        request,
+        metadata: requestMetadata,
+        pathParameters: validatedParams,
+        afterSession: async () => {
+          if (!resolveCsrfRequired(args.scope)) return
+          if (deps.csrfReadsRequestBody === true) await readBody()
+          // Awaited, so a check that answers with a promise refuses by rejecting instead of being ignored.
+          await deps.assertValidCsrf(request)
+        },
+        clearsCache: clearsCache,
+        getCacheAdapter: args.getCacheAdapter,
+        rateLimit: args.rateLimit,
+        getRateLimitStore: args.getRateLimitStore,
+        rateLimitName: `${args.moduleKey}:${args.action}`,
       })
-      if (resolveCsrfRequired(args.scope)) {
-        if (deps.csrfReadsRequestBody === true) await readBody()
-        // Awaited, so a check that answers with a promise refuses by rejecting instead of being ignored.
-        await deps.assertValidCsrf(request)
-      }
-      if (requestContext.identity.actor.kind === "anonymous") throw new UnauthorizedError()
-
-      let abacBundle = null
-
-       {
-         abacBundle = await deps.resolveAbacBundle({
-          moduleKey: args.moduleKey,
-          context: requestContext,
-        })
-
-        if (!abacBundle) {
-          throw new ForbiddenError("ABAC authorization bundle unavailable")
-        }
-        assertVerifiedAbacBundle(abacBundle)
-       }
-
-       authorizeFrameworkModule({
-         deps,
-         moduleKey: args.moduleKey,
-         action: args.action,
-         ...(capabilityMode.enabled ? { capabilityKey: capabilityMode.key } : {}),
-         context: requestContext,
-         bundle: abacBundle,
-       })
-
-        const rateLimitConsistency = args.rateLimit?.consistency ?? args.rateLimit?.config.consistency ?? "atomic"
-        const needsCache = Boolean(args.invalidateTags || (args.rateLimit && rateLimitConsistency !== "atomic"))
-        const cacheAdapter = needsCache && args.getCacheAdapter ? await args.getCacheAdapter() : null
-        if (args.invalidateTags && !cacheAdapter) {
-          throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
-        }
-
-       if (args.rateLimit) {
-         if (rateLimitConsistency !== "atomic" && !cacheAdapter) {
-           throw new ConfigurationError(
-             `Rate limit configured for "${args.moduleKey}" but no cache adapter is available, so the limit could not be counted. Fix: pass a cache adapter provider, or remove the rate limit.`,
-           )
-         }
-
-          const consistency = rateLimitConsistency
-          const rateLimitStore = consistency === "atomic"
-            ? args.getRateLimitStore ? await args.getRateLimitStore() : null
-             : new CacheBackedRateLimitStore(cacheAdapter!)
-          if (!rateLimitStore) {
-            throw new ConfigurationError(`Atomic rate limit for "${args.moduleKey}" requires an atomic rate-limit store`)
-          }
-         const customKey = args.rateLimit.key?.(request, requestContext)
-         const customMaterial = customKey !== undefined ? await boundRateLimitKeyMaterial(customKey) : undefined
-         // Always namespace by module and action so a custom key cannot collide
-         // across endpoints; the bounded custom segment is appended last.
-         const rateKey = `${requestContext.scopeId}:${args.moduleKey}:${args.action}:${customMaterial ?? `${requestContext.identity.actor.id}:${requestMetadata.ipAddress}`}`
-         await enforceRateLimit({
-           store: rateLimitStore,
-           key: rateKey,
-           config: args.rateLimit.config,
-             consistency,
-            ...(args.rateLimit.failureMode !== undefined ? { failureMode: args.rateLimit.failureMode } : {}),
-            io: requestIo(requestContext),
-         })
-      }
 
       validated.validatedBody = await validateRequestBody(request, await readBody(), validation?.body, rawClientMutation)
 
-      const authorizer = abacBundle ? createAbacAuthorizer(abacBundle) : null
-      const enforceAbac: AbacWriteEnforcer | undefined = authorizer
-         ? { enforce: (action: string, record: Record<string, unknown>, changedFields?: string[]) => authorizer.assertWrite({ action, record, ...(changedFields ? { changedFields } : {}) }) }
-        : undefined
+      const authorizer = createAbacAuthorizer(abacBundle)
+      const enforceAbac: AbacWriteEnforcer = {
+        enforce: (action: string, record: Record<string, unknown>, changedFields?: string[]) => authorizer.assertWrite({ action, record, ...(changedFields ? { changedFields } : {}) }),
+      }
 
        const basePersistence = args.createPersistence(requestContext)
         const operationPersistence = requestContext.scope.kind === "tenant"
@@ -476,9 +439,10 @@ export function createFrameworkWriteHandler<
         // The invalidation obligation is computed once and persisted with the
         // durable idempotency marker, so physical cache invalidation is retried
         // (replay + finalizer) even if the original request never returns.
+        const changes = declaredChanges ? await declaredChanges.resolve(validated, requestContext) : undefined
         const invalidationTags: string[] | undefined = args.invalidateTags
           ? await args.invalidateTags(validated, requestContext, abacBundle)
-          : undefined
+          : changes && declaredChanges!.clearsCache ? changes.tags : undefined
         const atomicCacheGeneration = invalidationTags !== undefined && operationPersistence.capabilities.atomicBatchCacheGeneration === true
         if (invalidationTags) {
           const MAX_INVALIDATION_TAGS = 50
@@ -501,10 +465,13 @@ export function createFrameworkWriteHandler<
         /** Resolves when the bus has the signal or is given up on; never rejects. */
         const signalChange = async (result: TResult | null, resource: IdempotencyResourceIdentity | undefined): Promise<void> => {
           const { live } = args
+          const publish = (bus: LiveBus, change: LiveEntityChange & Pick<PublishLiveChangeOptions, "invalidate">) =>
+            publishLiveChange(bus, requestContext.scopeId, change, { ...(change.invalidate ? { invalidate: change.invalidate } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) })
           if (!live) return
+          if (changes) return void await Promise.all(changes.signals.map((change) => publish(live.bus, change)))
           try {
-            const change = live.changed({ result, ...(resource ? { resource } : {}), context: requestContext })
-            if (change) await publishLiveChange(live.bus, requestContext.scopeId, change, { ...(change.invalidate ? { invalidate: change.invalidate } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) })
+            const change = (live as WriteHandlerLive<TResult>).changed({ result, ...(resource ? { resource } : {}), context: requestContext })
+            if (change) await publish(live.bus, change)
           } catch (error) {
             // The write is committed: an application callback that throws must not turn it into an error.
             if (deps.telemetry) emitTelemetry(deps.telemetry, { name: "live.publish.failed", severity: "warn", timestamp: new Date(), attributes: explicitlySafeTelemetryAttributes({ errorType: error instanceof Error ? error.name : "unknown" }) })
@@ -542,7 +509,7 @@ export function createFrameworkWriteHandler<
               },
               // A replay is only valid under the exact policy bundle that
               // authorized the original mutation.
-              abacSecurityDigest: abacBundle?.securityDigest ?? null,
+              abacSecurityDigest: abacBundle.securityDigest,
             }
            sealing = idempotencySealing(operationPersistence?.capabilities?.fieldEncryption, tenantId ?? null, scope, idempotencyKey)
            const idempotencyRequest = {
@@ -619,6 +586,8 @@ export function createFrameworkWriteHandler<
               await signalled
               return responseWithMetadata(deserializeResponse(serialized), requestMetadata)
             }
+            // The response cannot be rebuilt, but the write did happen: what it changed is still announced.
+            if (changes) await signalChange(null, resource)
             throw new ConflictError(IDEMPOTENCY_UNREPLAYABLE_MESSAGE)
           }
           if (acquired.outcome === "conflict") throw new ConflictError(IDEMPOTENCY_REUSED_MESSAGE)
@@ -715,7 +684,7 @@ export function createFrameworkWriteHandler<
           ...(deps.telemetry ? { telemetry: deps.telemetry } : {}),
           ...operationTracing(deps, traceParent),
          auditSanitizer: auditSanitizer,
-         ...(enforceAbac ? { enforceAbac } : {}),
+         enforceAbac,
       })
 
           let serializedResponse: SerializedResponse | undefined

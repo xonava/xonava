@@ -2,14 +2,8 @@
 // documentationExamples.test.ts compiles and runs this module and checks that
 // every ```ts block in the guide appears here verbatim.
 import { z } from "zod"
-import {
-  createFrameworkErrorHandler,
-  createFrameworkWriteHandler,
-  admitModuleAction,
-  parseUniqueQueryParameters,
-  resolveEndpointRequestContext,
-  resolveRequestMetadata,
-} from "@xonava/adapters/http"
+import { createFrameworkReadHandler, createFrameworkWriteHandler, defineRead, type CrudRuntime } from "@xonava/adapters/http"
+import { contractSchema, defineRouteContract, type RouteOutput } from "@xonava/adapters/openapi"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
 import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 import {
@@ -21,18 +15,13 @@ import {
   NotFoundError,
   Predicate,
   PublicBusinessError,
-  ValidationError,
   type AbacPolicy,
   type PredicateNode,
   type Principal,
   type RequestContext,
 } from "@xonava/core/domain"
 import { createOperation, type MutationOperationContext, type OperationAuthorizationPort } from "@xonava/core/operation"
-import {
-  createTenantScopedPersistenceProvider,
-  type PersistenceProvider,
-  type UnversionedEntityDescriptor,
-} from "@xonava/core/persistence"
+import type { PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution, type AbacPolicyProvider, type ScopeResolver } from "@xonava/core/security"
 
 // --8<-- model
@@ -273,78 +262,52 @@ export function ordersRequestNormalization(
 }
 // --8<-- end
 
-// --8<-- admission
-/**
- * Admits a supporting read with the PARENT action. It resolves a fresh bundle for the
- * parent module and asks the same question the save will ask: may this caller run
- * "assignWarehouse"? A deny, a missing grant, a disabled module or a missing bundle
- * all refuse. A conditional grant admits the read, because some order may qualify;
- * the save re-checks the actual order.
- */
-export async function admitParentAction(deps: FrameworkAdapterDeps, context: RequestContext, action: string): Promise<void> {
-  const bundle = await deps.resolveAbacBundle({ moduleKey: ORDERS, context })
-  admitModuleAction({ adapterDeps: deps, moduleKey: ORDERS, action, context, bundle })
-}
-// --8<-- end
-
 // --8<-- read
 /** At most this many options are returned. */
 export const WAREHOUSE_OPTION_LIMIT = 25
 
-export type WarehouseOption = { id: string; label: string }
-export type WarehouseOptions = { items: WarehouseOption[]; truncated: boolean }
+export const warehouseOptionsContract = defineRouteContract({
+  operationId: "warehouseOptions",
+  method: "GET",
+  path: "/orders/warehouse-options",
+  query: { q: contractSchema.string({ maxLength: 50 }).optional() },
+  // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
+  output: contractSchema.object({
+    items: contractSchema.array(contractSchema.object({ id: contractSchema.uuid(), label: contractSchema.string() })),
+    truncated: contractSchema.boolean(),
+  }),
+})
+export type WarehouseOptions = RouteOutput<typeof warehouseOptionsContract>
 
-const errorHandler = createFrameworkErrorHandler()
-
-export function createWarehouseOptionsHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return async (request: Request): Promise<Response> => {
-    const metadata = resolveRequestMetadata(request)
-    // Every outcome, including errors, must stay out of shared caches.
-    const respond = (response: Response): Response => {
-      response.headers.set("cache-control", "no-store")
-      response.headers.set("x-request-id", metadata.requestId)
-      return response
+export const warehouseOptions = defineRead({
+  contract: warehouseOptionsContract,
+  routeKey: "warehouseOptions",
+  // The PARENT module and action: may this caller assign a warehouse to an order?
+  moduleKey: ORDERS,
+  action: "assignWarehouse",
+  skipCapabilityCheck: true,
+  // The labels are shown on purpose to people who may not read warehouses, so no warehouse rules apply.
+  returns: "plain",
+  maxRows: WAREHOUSE_OPTION_LIMIT,
+  async load({ input, persistence }) {
+    const q = input.query.q?.trim() ?? ""
+    const { rows } = await persistence.repository<Warehouse>(warehouseEntity).findMany({
+      filter: q === ""
+        ? Predicate.eq("active", true)
+        : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
+      sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
+      // One more than the limit, to learn whether the list was cut.
+      pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
+    })
+    return {
+      items: rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
+      truncated: rows.length > WAREHOUSE_OPTION_LIMIT,
     }
-    try {
-      const context = await resolveEndpointRequestContext({
-        request,
-        routeKey: "warehouseOptions",
-        normalization: args.requestNormalization,
-        requestMetadata: metadata,
-      })
-      if (context.scope.kind !== "tenant") throw new ForbiddenError("A tenant-scoped session is required")
-      await admitParentAction(args.adapterDeps, context, "assignWarehouse")
+  },
+})
 
-      const query = parseUniqueQueryParameters(request)
-      for (const key of Object.keys(query)) if (key !== "q") throw new ValidationError(`Unknown query parameter: ${key}`)
-      const q = query.q?.trim() ?? ""
-      if (q.length > 50) throw new ValidationError("q must be at most 50 characters")
-
-      // Tenant scope is structural: this provider cannot reach another tenant's rows.
-      const persistence = createTenantScopedPersistenceProvider(args.createPersistence(context), context.scope.tenantId)
-      const result = await persistence.repository<Warehouse>(warehouseEntity).findMany({
-        filter: q === ""
-          ? Predicate.eq("active", true)
-          : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
-        sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
-        // One more than the limit, to learn whether the list was cut.
-        pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
-      })
-      const body: WarehouseOptions = {
-        // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
-        items: result.rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
-        truncated: result.rows.length > WAREHOUSE_OPTION_LIMIT,
-      }
-      return respond(Response.json(body))
-    } catch (error) {
-      return respond(errorHandler(error, metadata))
-    }
-  }
-}
+/** `runtime` is the object you also give to `CRUD()`. */
+export const createWarehouseOptionsHandler = (runtime: CrudRuntime) => createFrameworkReadHandler(runtime, warehouseOptions)
 // --8<-- end
 
 // --8<-- save

@@ -2,7 +2,7 @@
 
 A form often needs data from another module to be filled in. Assigning an order to a warehouse needs warehouse labels, but the dispatcher who assigns orders is not a warehouse administrator and should not be handed the warehouse module. This guide shows an application pattern for that case: a **supporting read**, a small read-only endpoint that belongs to the parent module and is admitted by the parent action.
 
-This is a pattern in your application code, not a framework feature. It uses only public APIs: `createFrameworkWriteHandler` for the business action, `resolveEndpointRequestContext` and `admitModuleAction` for the hand-written read, `createAbacBundle` for policies, and `createTenantScopedPersistenceProvider` for scope.
+This is a pattern in your application code, not a framework feature. It uses only public APIs: `defineRead` and `createFrameworkReadHandler` for the read, `createFrameworkWriteHandler` for the business action ([custom endpoints](custom-endpoints.md) explains both), and `createAbacBundle` for policies.
 
 Every `ts` block below is compiled and executed by the documentation-example test (`packages/testing/tests/documentationExamples.test.ts`, source in `packages/testing/tests/supportingReadsExample.ts`), and that test fails if a block here drifts from the compiled source. Imports use only public paths from [`package-exports.md`](../reference/package-exports.md). The trusted session, tenant scope and policy provider follow [Ownership for non-staff users](ownership.md); read that guide first for what each layer does.
 
@@ -10,9 +10,9 @@ Every `ts` block below is compiled and executed by the documentation-example tes
 
 1. **The parent action admits the read.** The endpoint is owned by the orders module and is allowed exactly when the caller may run `assignWarehouse` on orders. It does not need, and does not grant, any access to the warehouses module.
 2. **The bundle is fresh on every request.** Nothing about the decision is copied into the session or cached, so revoking the parent action revokes the read on the next call.
-3. **The response is a fixed allowlist.** The endpoint returns `{ id, label }` and nothing else, built field by field, so a new column on the warehouse row can never leak through it.
+3. **The response is a fixed allowlist.** The contract's output names `id` and `label`, and whatever else `load` returns is removed, so a new column on the warehouse row can never leak through it.
 4. **The result is bounded, and a cut list says so.** The response carries `truncated: true` when more rows exist; it never silently drops rows.
-5. **The response is never cached.** Every outcome carries `cache-control: no-store`.
+5. **The response is never cached.** Every outcome carries `cache-control: no-store`, and the read declares no `cache`.
 6. **Choosing an option grants nothing.** The save treats the chosen id as untrusted input and re-checks the full order and the full warehouse record.
 
 ## 1. The records
@@ -269,99 +269,73 @@ export function ordersRequestNormalization(
 }
 ```
 
-## 5. Admit the read with the parent action
+## 5. The supporting read
 
-`admitParentAction` is the whole authorization step of the supporting read. It asks the question the save will ask, "may this caller run `assignWarehouse` on orders?", and nothing about warehouses.
+The endpoint lists active warehouses of the caller's tenant. Its `moduleKey` and `action` are those of the save: it asks "may this caller run `assignWarehouse` on orders?", and nothing about warehouses.
+
+```ts
+/** At most this many options are returned. */
+export const WAREHOUSE_OPTION_LIMIT = 25
+
+export const warehouseOptionsContract = defineRouteContract({
+  operationId: "warehouseOptions",
+  method: "GET",
+  path: "/orders/warehouse-options",
+  query: { q: contractSchema.string({ maxLength: 50 }).optional() },
+  // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
+  output: contractSchema.object({
+    items: contractSchema.array(contractSchema.object({ id: contractSchema.uuid(), label: contractSchema.string() })),
+    truncated: contractSchema.boolean(),
+  }),
+})
+export type WarehouseOptions = RouteOutput<typeof warehouseOptionsContract>
+
+export const warehouseOptions = defineRead({
+  contract: warehouseOptionsContract,
+  routeKey: "warehouseOptions",
+  // The PARENT module and action: may this caller assign a warehouse to an order?
+  moduleKey: ORDERS,
+  action: "assignWarehouse",
+  skipCapabilityCheck: true,
+  // The labels are shown on purpose to people who may not read warehouses, so no warehouse rules apply.
+  returns: "plain",
+  maxRows: WAREHOUSE_OPTION_LIMIT,
+  async load({ input, persistence }) {
+    const q = input.query.q?.trim() ?? ""
+    const { rows } = await persistence.repository<Warehouse>(warehouseEntity).findMany({
+      filter: q === ""
+        ? Predicate.eq("active", true)
+        : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
+      sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
+      // One more than the limit, to learn whether the list was cut.
+      pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
+    })
+    return {
+      items: rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
+      truncated: rows.length > WAREHOUSE_OPTION_LIMIT,
+    }
+  },
+})
+
+/** `runtime` is the object you also give to `CRUD()`. */
+export const createWarehouseOptionsHandler = (runtime: CrudRuntime) => createFrameworkReadHandler(runtime, warehouseOptions)
+```
+
+Who is admitted:
 
 - A missing bundle, a disabled module or a module without the action is refused (403).
 - A missing allow, or an unconditional deny, is refused. Holding `read` on orders, or read on warehouses, does not count: the action must be `assignWarehouse`.
 - A **conditional grant admits the read**. The read has no order in hand, so the question is whether the action can be granted at all. The condition (`status` equals `open`) is enforced when an order is actually saved.
 - A **conditional deny does not refuse the read** either; it narrows which orders qualify and is enforced by the save.
 
-```ts
-/**
- * Admits a supporting read with the PARENT action. It resolves a fresh bundle for the
- * parent module and asks the same question the save will ask: may this caller run
- * "assignWarehouse"? A deny, a missing grant, a disabled module or a missing bundle
- * all refuse. A conditional grant admits the read, because some order may qualify;
- * the save re-checks the actual order.
- */
-export async function admitParentAction(deps: FrameworkAdapterDeps, context: RequestContext, action: string): Promise<void> {
-  const bundle = await deps.resolveAbacBundle({ moduleKey: ORDERS, context })
-  admitModuleAction({ adapterDeps: deps, moduleKey: ORDERS, action, context, bundle })
-}
-```
+What the handler does for you:
 
-## 6. The supporting read endpoint
+- **Allowlist.** Only what `output` declares is sent. `internalCostCentre`, `region`, `active` and `tenantId` never are.
+- **Bound and overflow.** The query asks for one row more than the limit to learn whether the list was cut, and sets `truncated`. The client should then ask the user to type a few letters and call again with `q`. `maxRows` is the safety net: a longer list is an error, never a shortened answer.
+- **Input.** Only `q` is accepted, at most 50 characters; unknown or repeated parameters are a 400.
+- **Tenant scope.** `persistence` can only read, and only the caller's tenant, so the query cannot reach another tenant's warehouses even by mistake.
 
-The endpoint lists active warehouses of the caller's tenant. It is a plain handler over `Request` and `Response`, so mount it with any adapter. The details that matter:
-
-- **Allowlist.** The row is mapped to `{ id, label }` explicitly. `internalCostCentre`, `region`, `active` and `tenantId` are never serialized.
-- **Bound and overflow.** The query asks for one row more than the limit to learn whether the list was cut, returns at most `WAREHOUSE_OPTION_LIMIT` items, and sets `truncated`. The client should then ask the user to type a few letters and call again with `q`. Only `q` is accepted, at most 50 characters; unknown or repeated parameters are a 400.
-- **Tenant scope is structural.** The persistence is wrapped with `createTenantScopedPersistenceProvider`, so the query cannot reach another tenant's warehouses even by mistake.
-- **No cache.** Every response, errors included, is `cache-control: no-store`: the answer depends on a policy decision that may change a second later.
-
-```ts
-/** At most this many options are returned. */
-export const WAREHOUSE_OPTION_LIMIT = 25
-
-export type WarehouseOption = { id: string; label: string }
-export type WarehouseOptions = { items: WarehouseOption[]; truncated: boolean }
-
-const errorHandler = createFrameworkErrorHandler()
-
-export function createWarehouseOptionsHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return async (request: Request): Promise<Response> => {
-    const metadata = resolveRequestMetadata(request)
-    // Every outcome, including errors, must stay out of shared caches.
-    const respond = (response: Response): Response => {
-      response.headers.set("cache-control", "no-store")
-      response.headers.set("x-request-id", metadata.requestId)
-      return response
-    }
-    try {
-      const context = await resolveEndpointRequestContext({
-        request,
-        routeKey: "warehouseOptions",
-        normalization: args.requestNormalization,
-        requestMetadata: metadata,
-      })
-      if (context.scope.kind !== "tenant") throw new ForbiddenError("A tenant-scoped session is required")
-      await admitParentAction(args.adapterDeps, context, "assignWarehouse")
-
-      const query = parseUniqueQueryParameters(request)
-      for (const key of Object.keys(query)) if (key !== "q") throw new ValidationError(`Unknown query parameter: ${key}`)
-      const q = query.q?.trim() ?? ""
-      if (q.length > 50) throw new ValidationError("q must be at most 50 characters")
-
-      // Tenant scope is structural: this provider cannot reach another tenant's rows.
-      const persistence = createTenantScopedPersistenceProvider(args.createPersistence(context), context.scope.tenantId)
-      const result = await persistence.repository<Warehouse>(warehouseEntity).findMany({
-        filter: q === ""
-          ? Predicate.eq("active", true)
-          : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
-        sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
-        // One more than the limit, to learn whether the list was cut.
-        pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
-      })
-      const body: WarehouseOptions = {
-        // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
-        items: result.rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
-        truncated: result.rows.length > WAREHOUSE_OPTION_LIMIT,
-      }
-      return respond(Response.json(body))
-    } catch (error) {
-      return respond(errorHandler(error, metadata))
-    }
-  }
-}
-```
-
-## 7. The save re-checks everything
+## 6. The save re-checks everything
 
 The business action is the only thing that changes data. The id the user picked is untrusted input, exactly like any other body field; it proves nothing about access to the warehouse. The operation therefore:
 
@@ -467,6 +441,6 @@ The sample's operation declares `idempotency: { mode: "forbidden" }` to stay sho
 
 - **The labels are a deliberate disclosure.** Everyone who may run `assignWarehouse` can see the id and label of every active warehouse in the tenant, including warehouses they cannot read in the warehouses module. If a label is sensitive, filter the query or do not use this pattern for it.
 - **A list is not a permission.** Never skip the re-check on save because "the client could only have picked a listed id". Ids can be forged, replayed, or stale.
-- **Keep the allowlist small.** Add fields to the mapping deliberately. Do not return the row and strip fields.
+- **Keep the allowlist small.** Add fields to the contract's output deliberately.
 - **Persistence.** The documentation test runs against an in-memory stand-in. Run your own database through the persistence conformance suites in `@xonava/testing` before relying on these queries in SQL.
-- **Hand-written endpoints.** `resolveEndpointRequestContext` and `admitModuleAction` run the same request-context and module-admission steps as the built-in handlers. `routeBindings` needs only the keys you use; the five CRUD keys are required only by CRUD handlers that are enabled.
+- **Route bindings.** `routeBindings` needs only the keys you use; the five CRUD keys are required only by CRUD handlers that are enabled.

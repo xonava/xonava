@@ -288,7 +288,7 @@ export function validateEntity<
     if (!["list", "detail", "create", "update", "delete"].includes(route)) {
       throw new ConfigurationError(`Entity "${entityName}" configures a rate limit for an unknown route. Fix: use list, detail, create, update or delete.`)
     }
-    validateRateLimit(config, entityName, route)
+    assertRateLimitSetting(`Entity "${entityName}"`, route, config)
   }
 
   if (input.entity.tenantField && input.entityScope.kind !== "tenant") {
@@ -446,27 +446,28 @@ function validateCrudLifecycle(
   }
 }
 
-function validateRateLimit(config: RateLimitConfig, entityName: string, route: string): void {
+/** Checks one route's rate limit. `subject` names who declares it, as in `Entity "order"`. */
+export function assertRateLimitSetting(subject: string, route: string, config: RateLimitConfig): void {
   if (!config || !Number.isInteger(config.max) || config.max <= 0) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid max. Fix: set max to a positive integer.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid max. Fix: set max to a positive integer.`)
   }
   const consistency = (config as RateLimitPolicy).consistency
   if (consistency !== "atomic" && consistency !== "best-effort") {
-    throw new ConfigurationError(`Entity "${entityName}" must declare rate-limit consistency for ${route}.`)
+    throw new ConfigurationError(`${subject} must declare rate-limit consistency for ${route}.`)
   }
   if (config.algorithm !== undefined && !(["fixed-window", "sliding-window", "token-bucket"] as const).includes(config.algorithm)) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.`)
   }
   if (config.cost !== undefined && (!Number.isSafeInteger(config.cost) || config.cost <= 0)) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid cost. Fix: set cost to a positive safe integer.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid cost. Fix: set cost to a positive safe integer.`)
   }
   if (typeof config.timeWindow === "number") {
     if (!Number.isFinite(config.timeWindow) || config.timeWindow <= 0) {
-      throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
+      throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
     }
     return
   }
   if (typeof config.timeWindow !== "string" || !/^[1-9]\d*\s*(second|seconds|minute|minutes|hour|hours)$/.test(config.timeWindow.trim().toLowerCase())) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
   }
 }

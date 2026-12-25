@@ -1,4 +1,4 @@
-import type { GetOrSetOptions } from "@xonava/core/cache"
+import { securityCachePartition, type GetOrSetOptions } from "@xonava/core/cache"
 import { liveEntityMessages, type LiveBus, type LiveEntityRef } from "@xonava/core/live"
 import { requestIo } from "../requestIo"
 import type { WriteHandlerLive } from "../createFrameworkWriteHandler"
@@ -151,25 +151,15 @@ export function deriveSecurityCachePartition(args: {
   /** The partition of a public read (policies and projection); present exactly when the route is public. */
   publicPartition?: string | undefined
 }): { canCache: boolean; partition: string } {
-  // Representation hook output is request-dependent. Until a reviewed
-  // variance contract exists, never share a representation-hook execution.
-  if (args.hasRepresentationHook) {
-    return { canCache: false, partition: "" }
-  }
-  // An anonymous result is shared only under a public read's own partition, which binds its policies and projection; an
-  // anonymous caller of any other route (which is refused before it reads) and an authenticated caller of a public one share nothing.
-  if ((args.context.identity.actor.kind === "anonymous") !== (args.publicPartition !== undefined)) return { canCache: false, partition: "" }
-  if (args.publicPartition !== undefined) return { canCache: true, partition: args.publicPartition }
-  const digest = args.bundle?.securityDigest
-  if (!digest || digest.trim().length === 0) {
-    return { canCache: false, partition: "" }
-  }
-  const scopeKey = args.cacheScopeKey
-  const hasScopeKey = Boolean(scopeKey && scopeKey.trim().length > 0)
-  return {
-    canCache: hasScopeKey,
-    partition: `abac:${digest}:${hasScopeKey ? scopeKey : "default"}`,
-  }
+  return securityCachePartition({
+    anonymous: args.context.identity.actor.kind === "anonymous",
+    securityDigest: args.bundle?.securityDigest,
+    cacheScopeKey: args.cacheScopeKey,
+    // Representation hook output is request-dependent. Until a reviewed
+    // variance contract exists, never share a representation-hook execution.
+    requestDependent: args.hasRepresentationHook,
+    publicPartition: args.publicPartition,
+  })
 }
 
 export function canUseOwnerBypass(

@@ -4,6 +4,7 @@ import mysql from "mysql2/promise"
 import { drizzle } from "drizzle-orm/mysql2"
 import { createDrizzleMySqlIdempotencyStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, type MySqlDatabaseLike } from "@xonava/adapters/drizzle-mysql"
 import { defineCrudClientSuite } from "../shared/crudClientSuite.js"
+import { defineCustomEndpointsSuite } from "../shared/customEndpoints.js"
 import { widgetDescriptor } from "../shared/crudOpenApi.js"
 import { crudIdempotencyDdl, crudIdempotencyTable } from "./crudIdempotencyTable.js"
 import { mysqlCertificationUrl } from "./database.js"
@@ -31,3 +32,4 @@ afterAll(async () => {
 // The real idempotency store: the replay checks run against receipts committed in the operation's transaction.
 const idempotencyStore = createDrizzleMySqlIdempotencyStore<unknown>(drizzle(pool) as unknown as MySqlDatabaseLike, idempotency)
 defineCrudClientSuite("MySQL", { provider: () => provider, idempotencyPort: () => idempotencyStore })
+defineCustomEndpointsSuite("MySQL", { provider: () => provider, idempotencyPort: () => idempotencyStore })
