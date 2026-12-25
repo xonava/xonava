@@ -5,7 +5,11 @@ import { createEnvelopeFromOutboxRecord, createDurableOutboxRecord, deliverOutbo
 import { collectQueueMetrics, createJobRegistry, createScheduleFromOperation, dispatchDueJobs, materializeDueSchedules, type JobExecutionContext, type JobStore, type ScheduleStore, type ScheduleWriteStore } from "@xonava/core/execution"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, workflowChildSignalName, type WorkflowStepContext, type WorkflowStore } from "@xonava/core/workflow"
-import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler.js"
+import { createMutationHandler } from "../../../adapters/src/http/createMutationHandler.js"
+import { defineMutation } from "../../../adapters/src/http/defineMutation.js"
+import { contractSchema as s } from "../../../adapters/src/openapi/contractSchema.js"
+import { defineRouteContract } from "../../../adapters/src/openapi/routeContract.js"
+import { withRoute } from "../../../adapters/src/http/__tests__/customReadFixture.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { allowUnrestricted } from "./allowUnrestricted.js"
 
@@ -63,20 +67,17 @@ export async function assertTraceFromRequestToScheduledChildJob(harness: TraceEn
   const definition = harness.shape === "transaction"
     ? { key: "test.create", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted("id"), atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }: { operation: Parameters<typeof work>[0] & { addDurableEffect: (entry: unknown) => void } }) => { await work(operation, (record) => operation.addDurableEffect({ name: "placed", outbox: record })); return { ok: true } } }
     : { key: "test.create", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted("id"), atomicity: { kind: "atomic-batch" }, commands: "semantic", prepare: async ({ operation }: { operation: Parameters<typeof work>[0] & { addOutboxRecord: (record: unknown) => void } }) => { await work(operation, (record) => operation.addOutboxRecord(record)); return { commands: [], result: { ok: true } } } }
-  const handler = createFrameworkWriteHandler({
+  const contract = defineRouteContract({ operationId: "createItem", method: "POST", path: "/items", body: s.object({}), output: s.object({ ok: s.boolean() }), successStatus: 200, idempotency: "forbidden" })
+  const mutation = defineMutation({ contract, moduleKey: prefix, action: "create", skipCapabilityCheck: true, operation: definition as never, toInput: () => ({}) })
+  const handler = createMutationHandler(withRoute({
     adapterDeps: { tracing, trustIncomingTrace: () => true, assertValidCsrf: () => undefined, resolveAbacBundle: async () => allowAllAbacBundle(prefix), resolveModuleAuthorizationFacts: allowAllModuleFacts },
     requestNormalization: canonicalRequestNormalization(),
     scope: { scope: "platform" },
-    moduleKey: prefix,
-    action: "create",
-    skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: false, cache: false },
     createPersistence: () => harness.persistence,
     ...(harness.shape === "transaction" ? { outboxSinkFactory: () => ({ append: async (record: OutboxRecord) => { harness.committed.push(record) } }) as never } : {}),
-    definition: definition as never,
-    validation: { body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value } as never },
-    resolveInput: async () => ({}),
-  })
+    getCacheAdapter: () => Promise.reject(new Error("no cache is configured")),
+  }, contract, { operationKey: "test.create", mutation: { allowed: true } }), mutation)
   const response = await handler(new Request("https://trace.test/items", { method: "POST", body: "{}", headers: { "content-type": "application/json", traceparent: `00-${INCOMING_TRACE}-${INCOMING_SPAN}-01` } }))
   expect(response.status, await response.clone().text()).toBe(200)
 

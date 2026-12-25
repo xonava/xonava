@@ -1,6 +1,6 @@
 import { expect } from "vitest"
 import { z } from "zod"
-import { createFrameworkReadHandler, CRUD, defineRead, type CrudRuntime } from "@xonava/adapters/http"
+import { createReadHandler, CRUD, defineRead, type CrudRuntime } from "@xonava/adapters/http"
 import { contractSchema as s, defineRouteContract } from "@xonava/adapters/openapi"
 import { createAbacBundle, defineAbacModule, Predicate, type AbacPolicy, type PredicateNode } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
@@ -111,13 +111,13 @@ function handlers(provider: PersistenceProvider, variant: Variant, me: string) {
     createPersistence: () => provider,
     getCacheAdapter: async () => ({}) as never,
   }
-  return { ...CRUD(appointments, runtime), custom: createFrameworkReadHandler(withRoute(runtime, "custom"), customList) }
+  return { ...CRUD(appointments, runtime), custom: createReadHandler(withRoute(runtime, customList.contract), customList) }
 }
 
 /** The whole rows, as a declared read hands them over; which rows and fields the caller sees is decided through the link table. */
 const customList = defineRead({
   contract: defineRouteContract({ operationId: "customAppointments", method: "GET", path: "/custom/custom", output: s.object({ rows: s.array(s.object({ id: s.string(), tenantId: s.string(), version: s.integer(), title: s.string(), note: s.string() })) }) }),
-  routeKey: "custom", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: appointments, at: "rows" },
+  moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: appointments, at: "rows" },
   load: async ({ persistence, readScope }) => ({ rows: (await persistence.repository<Appointment>(appointments.entity as never).findMany({ filter: readScope!, pagination: { kind: "offset", page: 1, pageSize: 100 } })).rows }),
 })
 
