@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { validateBackoffPolicy, type BackoffPolicy } from "../resilience/backoff"
 
 export interface ConsumerDefinition {

@@ -1,7 +1,7 @@
 import type { ClassifiedNewOutboxRecord, OutboxRecord } from "../events/durability/outbox"
 import type { PersistenceProvider } from "../persistence/provider"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
-import type { RequestContext } from "../domain"
+import type { RequestContext } from "../domain/requestContext"
 import type { OperationServices } from "./operationServices"
 import type { PostCommitContext } from "./operationContext"
 import type { OperationEffectCollector } from "./operationEffectCollector"

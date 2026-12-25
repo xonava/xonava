@@ -1,5 +1,5 @@
 import { ConfigurationError } from "../../domain/errors"
-import { encodeExecutionScopeId } from "../../domain"
+import { encodeExecutionScopeId } from "../../domain/executionScope"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { hmacSha256Hex } from "../../serialization/hmac"
 import type { EventEnvelope } from "../eventEnvelope"

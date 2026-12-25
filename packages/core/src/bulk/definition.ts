@@ -1,7 +1,8 @@
-import { ConfigurationError, toValidationSchemas } from "../domain"
-import type { ValidationSchema, ValidationSchemaInput } from "../kernel"
+import { ConfigurationError } from "../domain/errors"
+import { toValidationSchemas } from "../domain/schemaValidation"
+import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
 import { isApprovalProtectedEntity } from "../operation/approvalEntities"
-import type { EntityDescriptor } from "../persistence"
+import type { EntityDescriptor } from "../persistence/provider"
 
 export type BulkImportMode = "create" | "update" | "upsert"
 

@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { parseIsoInstant } from "../kernel/isoInstant"
 export interface ScheduleLifecycle { readonly paused: boolean; readonly effectiveFrom?: string; readonly effectiveUntil?: string; readonly remainingOccurrences?: number; readonly calendarExclusionKey?: string; readonly owner?: string; readonly description?: string }
 

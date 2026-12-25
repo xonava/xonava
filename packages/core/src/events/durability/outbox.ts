@@ -1,7 +1,9 @@
 import type { IoContext } from "../../operation/deadline"
 import type { PersistenceProvider } from "../../persistence/provider"
 import type { EventEnvelope } from "../eventEnvelope"
-import { ConfigurationError, assertDurableAuthorityProvenance, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../domain"
+import { ConfigurationError } from "../../domain/errors"
+import { assertDurableAuthorityProvenance, type DurableAuthorityProvenanceV1 } from "../../domain/authority"
+import { encodeExecutionScopeId, type ExecutionScope, type ExecutionScopeId } from "../../domain/executionScope"
 import { createEventEnvelope } from "../eventEnvelope"
 import { parseTraceContext, type TraceContext } from "../../telemetry/tracing"
 

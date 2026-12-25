@@ -1,4 +1,4 @@
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import { assertAuditReasonConfig } from "../events/durability/auditReason"
 import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOperationDefinition } from "./operationDefinition"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"

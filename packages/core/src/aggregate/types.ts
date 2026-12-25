@@ -1,4 +1,4 @@
-import type { PersistenceProvider, TransactionOptions } from "../persistence"
+import type { PersistenceProvider, TransactionOptions } from "../persistence/provider"
 
 export type AggregateSnapshot = Readonly<Record<string, unknown>>
 export type AggregateInvariantPhase = "before" | "after" | "both"

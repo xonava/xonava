@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { abortableSleep } from "./abortableSleep"
 
 export interface DispatchLoopOptions {

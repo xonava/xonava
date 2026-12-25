@@ -1,4 +1,6 @@
-import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError, type ExecutionIdentity, type RequestContext } from "../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../domain/errors"
+import type { ExecutionIdentity } from "../domain/principal"
+import type { RequestContext } from "../domain/requestContext"
 import { freezeRequestContext } from "../domain/requestContext"
 import type { AbacWriteEnforcer } from "../security/abac"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"

@@ -1,4 +1,4 @@
-import { BusinessRuleError, ConflictError, NotFoundError, ValidationError } from "../domain"
+import { BusinessRuleError, ConflictError, NotFoundError, ValidationError } from "../domain/errors"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { EntityDescriptor, PersistenceProvider } from "../persistence/provider"
 import type { EntityGovernance, PersonalFieldAction } from "./declaration"

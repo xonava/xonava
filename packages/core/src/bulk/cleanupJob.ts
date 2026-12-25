@@ -1,6 +1,6 @@
 import type { TraceContext } from "../telemetry/tracing"
-import { JobIdempotencyConflictError, type JobDefinition, type JobExecutionScope, type JobRequester, type JobResult, type JobScope, type JobStore } from "../execution"
-import type { ObjectStore } from "../object-store"
+import { JobIdempotencyConflictError, type JobDefinition, type JobExecutionScope, type JobRequester, type JobResult, type JobScope, type JobStore } from "../execution/types"
+import type { ObjectStore } from "../object-store/objectStore"
 import { deriveDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 import { sha256Hex } from "../serialization/sha256"
 import { MAX_BULK_PARTS, type BulkDefinition } from "./definition"

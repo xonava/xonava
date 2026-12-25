@@ -1,5 +1,5 @@
 import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import type { EntityIncludeAllowlist, EntityRelations, NoIncludes, NoRelations, RELATION_TYPES } from "./relations"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import type { RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"

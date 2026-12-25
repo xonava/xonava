@@ -1,7 +1,7 @@
 import type { AtomicBatchItem, PersistenceProvider } from "../persistence/provider"
 import type { OutboxRecord } from "../events/durability/outbox"
 import type { PostCommitContext } from "./operationContext"
-import { ConfigurationError, EffectCollectorDisposedError, EffectCollectorDrainedError } from "../domain"
+import { ConfigurationError, EffectCollectorDisposedError, EffectCollectorDrainedError } from "../domain/errors"
 
 /** A durable commit obligation that must participate in the business commit boundary. */
 export interface CommitMarkerEntry {

@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 
 export interface EventVersionDefinition<T = unknown> {

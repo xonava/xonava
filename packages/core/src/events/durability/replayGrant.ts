@@ -1,4 +1,7 @@
-import { ConfigurationError, ForbiddenError, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type Principal } from "../../domain"
+import { ConfigurationError, ForbiddenError } from "../../domain/errors"
+import { encodeExecutionScopeId } from "../../domain/executionScope"
+import type { DurableAuthorityProvenanceV1 } from "../../domain/authority"
+import type { Principal } from "../../domain/principal"
 import { isAuthorizedExecutionPlan, type AuthorizedExecutionPlan } from "../../security/authorizedExecutionPlan"
 import type { InboxKey } from "./inbox"
 

@@ -1,4 +1,4 @@
-import { ValidationError } from "../domain"
+import { ValidationError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { RetentionPrune } from "../execution/retentionRunner"
 import { pruneCountOf } from "../operation/pruneCount"

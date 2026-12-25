@@ -1,4 +1,4 @@
-import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from "../domain"
+import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { ObjectStore } from "../object-store/objectStore"
 import { exportObjectKeys, type ExportProgress } from "./export"

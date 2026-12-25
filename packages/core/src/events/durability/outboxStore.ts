@@ -1,6 +1,6 @@
 import type { IoContext } from "../../operation/deadline"
 import type { EventEnvelope } from "../eventEnvelope"
-import type { ExecutionScopeId } from "../../domain"
+import type { ExecutionScopeId } from "../../domain/executionScope"
 import type { FencingToken } from "../../domain/fencing"
 import type { ListDueDeliveriesArgs } from "./delivery"
 

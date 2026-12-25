@@ -1,5 +1,5 @@
-import { ConfigurationError, ConflictError } from "../domain"
-import { supportsInteractiveTransactions } from "../persistence"
+import { ConfigurationError, ConflictError } from "../domain/errors"
+import { supportsInteractiveTransactions } from "../persistence/provider"
 import type { AggregateDefinition, AggregateInvariantPhase, AggregateSnapshot, AggregateTransactionOptions, AggregateTransactionResult, CompiledAggregateDefinition } from "./types"
 
 const compiledAggregates = new WeakSet<object>()

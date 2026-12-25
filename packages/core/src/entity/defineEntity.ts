@@ -8,13 +8,9 @@ import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validati
 import { toValidationSchemas } from "../domain/schemaValidation"
 import { resolveCapabilityKey, type CapabilityCheckConfig } from "./capabilityCheck"
 import type { EntityScopeDefinition } from "./entityScope"
-import type { FilterFieldMeta } from "../domain"
-import type {
-  MutationOperationContext,
-  PostCommitContext,
-  RepresentationContext,
-} from "../operation"
-import { ConfigurationError } from "../domain"
+import type { FilterFieldMeta } from "../domain/filterFieldMeta"
+import type { MutationOperationContext, PostCommitContext, RepresentationContext } from "../operation/operationContext"
+import { ConfigurationError } from "../domain/errors"
 import { EXECUTION_SCOPE_ID_PREFIX } from "../spec/authority"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
