@@ -99,29 +99,19 @@ Put the user or tenant in the key when the answer depends on them. The cache can
 
 ## Quota
 
-A quota counts use over a longer time, for example API calls per month. This domain has the contract and the checks; you supply the store.
+A quota counts use over a longer time, for example API calls per month.
 
 ```ts
-import { encodeQuotaSubject, validateQuotaDecision, validateQuotaRequest, type QuotaPort } from "@xonava/core/quota"
+import { createInMemoryQuotaStore, createQuota } from "@xonava/core/quota"
 
-// One process only. In production, count in your database.
-const used = new Map<string, number>()
-const quota: QuotaPort = {
-  async consume(input) {
-    const request = validateQuotaRequest(input)
-    const key = `${request.quotaKey}:${encodeQuotaSubject(request.subject)}`
-    const before = used.get(key) ?? 0
-    const allowed = before + request.amount <= request.limit
-    const total = allowed ? before + request.amount : before
-    used.set(key, total)
-    return validateQuotaDecision(request, { allowed, used: total, remaining: Math.max(request.limit - total, 0), resetAt: Date.now() + request.windowMs })
-  },
-}
+const quota = createQuota({ port: createInMemoryQuotaStore(), quotas: { rows: { limit: 100, windowMs: 86_400_000 } } })
+const customer = { scope: { kind: "tenant", tenantId: "t1" } } as const
 
-const exportRows = (amount: number) => quota.consume({ quotaKey: "rows", subject: { scope: { kind: "tenant", tenantId: "t1" } }, amount, limit: 100, windowMs: 86_400_000 })
-console.log((await exportRows(80)).remaining) // 20
-console.log((await exportRows(30)).allowed) // false
+console.log((await quota.consume("rows", customer, { amount: 80 })).remaining) // 20
+console.log((await quota.tryConsume("rows", customer, { amount: 30 })).allowed) // false
 ```
+
+With more than one process, use the store of your database: see [quotas](quotas.md).
 
 ## Resilience
 
@@ -346,7 +336,7 @@ The same check bundles one small program per domain and fails when code of anoth
 
 ### More than one process
 
-The in-memory stores of this page count and remember in one process. With two processes, a limit of 100 becomes 200, and clearing a tag clears it in one of them. Use a shared store then: see [scaling](scaling.md). The quota example also has a race between processes, because it reads and then writes. A real store does both in one database statement.
+The in-memory stores of this page count and remember in one process. With two processes, a limit of 100 becomes 200, and clearing a tag clears it in one of them. Use a shared store then: see [scaling](scaling.md).
 
 ### Circuit breaker and bulkhead
 

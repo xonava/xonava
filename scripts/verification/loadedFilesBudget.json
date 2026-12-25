@@ -25,7 +25,7 @@
   "./operation": 78,
   "./persistence": 32,
   "./query": 23,
-  "./quota": 9,
+  "./quota": 17,
   "./rate-limit": 6,
   "./read-model": 21,
   "./resilience": 7,
