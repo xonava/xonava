@@ -3,7 +3,7 @@ import { join, relative, sep } from "node:path"
 import ts from "typescript"
 
 /** Names that mark an exported interface as a call out of the framework. */
-const PORT_NAME = /(?:Port|Store|Provider|Adapter|Sink|Backend|Writer|Reader|Publisher|Transport|Repository)$|^(?:SpanHandle|LiveBus)$/
+const PORT_NAME = /(?:Port|Store|Provider|Adapter|Sink|Backend|Writer|Reader|Publisher|Transport|Repository|Bus)$|^SpanHandle$/
 export const PORT_CLASSES = Object.freeze(["extra", "safety", "data"])
 
 async function sources(directory) {
