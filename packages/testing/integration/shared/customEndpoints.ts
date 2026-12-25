@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest"
+import { z } from "zod"
+import { bindAbacSecurityDigest, Predicate } from "@xonava/core/domain"
+import { defineEntity } from "@xonava/core/entity"
+import { updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
+import { contractSchema as s } from "../../../adapters/src/openapi/contractSchema.js"
+import { defineRouteContract } from "../../../adapters/src/openapi/routeContract.js"
+import { createFrameworkReadHandler } from "../../../adapters/src/http/createFrameworkReadHandler.js"
+import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler.js"
+import { CRUD, type CrudRuntime } from "../../../adapters/src/http/crud.js"
+import { defineRead } from "../../../adapters/src/http/defineRead.js"
+import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
+import { SharedCache, withRoute } from "../../../adapters/src/http/__tests__/customReadFixture.js"
+import { allowUnrestricted } from "./allowUnrestricted.js"
+import { widgetDescriptor, type CrudOpenApiDriver } from "./crudOpenApi.js"
+
+const MODULE = "ce.widgets"
+type WidgetRow = { id: string; tenantId: string; name: string; status: string; quantity: number; active: boolean; note: string | null; version: number }
+
+/** Everyone reads rows that are not held; the note is masked while a widget is closed, and always when `strict`. */
+const bundle = (strict: boolean) => {
+  const conditions = { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } }
+  const actions = ["read", "create", "update", "delete", "close"]
+  const others = Object.fromEntries(Object.keys(widgetDescriptor.fields).map((name) => [name, "allow"]))
+  return bindAbacSecurityDigest({
+    mode: "tenant", moduleKey: MODULE, context: {}, defaultEffect: "deny", fieldCatalog: {}, cacheScopeKey: "widgets",
+    policies: [
+      { source: { policyId: "rows", scopeType: "tenant_default" }, moduleKey: MODULE, effect: "allow", priority: 100, payload: { actions, capabilities: [], conditions }, compiledConditions: Predicate.neq("status", "held") },
+      { source: { policyId: "note", scopeType: "tenant_default" }, moduleKey: MODULE, effect: "allow", priority: 10, payload: { actions: ["read"], capabilities: [], conditions, fieldAccess: { read: { ...others, note: "mask" } } }, compiledConditions: strict ? Predicate.alwaysTrue() : Predicate.eq("status", "closed") },
+    ],
+  } as never)
+}
+
+/**
+ * The custom endpoints on a real database and its real idempotency store: a declared read gives what the entity's own list gives,
+ * its cached answer is retired by generated and custom writes, and a write that stops after its commit still clears it when retried.
+ */
+export function defineCustomEndpointsSuite(label: string, driver: CrudOpenApiDriver): void {
+  describe(`${label}: custom endpoints`, () => {
+    const cache = new SharedCache()
+    let strict = false
+    let loads = 0
+    let failCache = false
+    const advance = cache.advanceTagGeneration!.bind(cache)
+    cache.advanceTagGeneration = (tag: string) => failCache ? Promise.reject(new Error("the cache is down")) : advance(tag)
+
+    const widgets = defineEntity<WidgetRow, { name: string; status: string }, { name: string }>({
+      moduleKey: MODULE, entity: widgetDescriptor as never, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, audit: false, cache: { tag: "ce-widgets", keyPrefix: "ce-widgets" },
+      filterableColumns: [], sortableColumns: ["id", "name"], listDefaults: { sortColumn: "id" },
+      validation: { createBody: z.object({ name: z.string(), status: z.string(), quantity: z.number(), active: z.boolean() }) as never, updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
+    })
+    const record = s.object({ id: s.string(), name: s.string(), status: s.string(), quantity: s.integer(), active: s.boolean(), note: s.string().nullable(), version: s.integer(), tenantId: s.string() })
+    const read = defineRead({
+      contract: defineRouteContract({ operationId: "widgetsByStatus", method: "GET", path: "/custom/byStatus", query: { status: s.string().optional() }, output: s.object({ items: s.array(record) }) }),
+      routeKey: "byStatus", moduleKey: MODULE, action: "read", skipCapabilityCheck: true, returns: { entity: widgets, at: "items" }, cache: { reads: [widgets] },
+      load: async ({ input, persistence, readScope }) => {
+        loads += 1
+        const { rows } = await persistence.repository(widgetDescriptor as never).findMany({
+          filter: input.query.status === undefined ? readScope! : Predicate.and(readScope!, Predicate.eq("status", input.query.status)),
+          sort: [{ field: "id", direction: "asc" }], pagination: { kind: "offset", page: 1, pageSize: 50 },
+        } as never)
+        return { items: rows }
+      },
+    })
+
+    const app = (tenantId: string) => {
+      const runtime = withRoute({
+        adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: driver.idempotencyPort as never, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: () => bundle(strict) },
+        requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId }), MODULE),
+        scope: { scope: "tenant" }, createPersistence: () => driver.provider(), getCacheAdapter: () => Promise.resolve(cache), runtimeCapabilities: { deferredExecution: false, cache: true },
+      } as CrudRuntime, "byStatus")
+      const batch = !driver.provider().capabilities.interactiveTransactions
+      const closing = { id: "", version: 0 }
+      const close = createFrameworkWriteHandler({
+        ...withRoute(runtime, "close", { method: "POST", pathTemplate: "/widgets/:id/close", operationKey: `${MODULE}.close`, mutation: { allowed: true } } as never),
+        routeKey: "close", moduleKey: MODULE, action: "close", skipCapabilityCheck: true, changes: [widgets],
+        definition: {
+          key: `${MODULE}.close`, kind: "mutation", idempotency: { mode: "required" }, authorization: allowUnrestricted("status", "version"),
+          ...(batch
+            ? { atomicity: { kind: "atomic-batch" }, commands: "semantic", prepare: () => Promise.resolve({ commands: [updateCommand({ entity: widgetDescriptor as never, id: closing.id as never, values: { status: "closed" } as never, expectedVersion: closing.version })], result: { id: closing.id } }) }
+            : { atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }: { operation: { persistence: PersistenceProvider } }) => {
+                await operation.persistence.repository(widgetDescriptor as never).update(closing.id as never, { status: "closed" } as never, { optimisticConcurrency: { expectedVersion: closing.version } } as never)
+                return { id: closing.id }
+              } }),
+        },
+        resolveInput: () => Promise.resolve({}),
+        resolveResourceIdentity: () => ({ entity: "widget", id: closing.id }),
+        recoverCommittedResponse: () => Promise.resolve({ id: closing.id }),
+      } as never)
+      const crud = CRUD(widgets as never, runtime)
+      const custom = createFrameworkReadHandler(runtime, read)
+      const json = (method: string, body?: unknown, headers: Record<string, string> = {}) => new Request("https://ce.test/widgets", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID(), ...headers } })
+      return {
+        crud, json,
+        items: async (status?: string) => {
+          const response = await custom(new Request(`https://ce.test/custom/byStatus${status === undefined ? "" : `?status=${status}`}`))
+          if (response.status !== 200) throw new Error(`custom read: ${response.status} ${await response.text()}`)
+          return (await response.json() as { items: WidgetRow[] }).items
+        },
+        list: async () => (await (await crud.list(new Request("https://ce.test/widgets?pageSize=50"))).json() as { rows: WidgetRow[] }).rows,
+        close: async (row: { id: string; version: number }, key: string) => {
+          Object.assign(closing, row)
+          return (await close(new Request("https://ce.test/widgets/close", { method: "POST", headers: { "idempotency-key": key } }))).status
+        },
+      }
+    }
+    const [tenantA, tenantB] = [`ce-a-${crypto.randomUUID()}`, `ce-b-${crypto.randomUUID()}`]
+    const seed = async (tenantId: string, rows: readonly Partial<WidgetRow>[]) => {
+      for (const [index, row] of rows.entries()) await driver.provider().repository(widgetDescriptor as never).insert({ id: `${tenantId}-${index}`, tenantId, name: `w${index}`, status: "open", quantity: index, active: true, note: `note ${tenantId} ${index}`, version: 1, ...row } as never)
+    }
+
+    it("gives the rows and masking of the entity's list, in each tenant, and never another tenant's answer from the cache", async () => {
+      await seed(tenantA, [{}, { status: "closed" }, { status: "held" }, { note: null }])
+      await seed(tenantB, [{ status: "closed" }, {}])
+      for (const tenant of [tenantA, tenantB]) {
+        const { items, list } = app(tenant)
+        const rows = await items()
+        expect(rows).toEqual(await list())
+        expect(rows.every((row) => row.tenantId === tenant && row.status !== "held")).toBe(true)
+        expect(rows.find((row) => row.status === "closed")!.note).toBe("[REDACTED]")
+        expect((await items("closed")).map((row) => row.id)).toEqual(rows.filter((row) => row.status === "closed").map((row) => row.id))
+        const before = loads
+        expect(await items()).toEqual(rows)
+        expect(loads).toBe(before)
+      }
+    })
+
+    it("follows a policy change at once", async () => {
+      const { items, list } = app(tenantA)
+      await items()
+      strict = true
+      const masked = await items()
+      expect(masked.every((row) => row.note === "[REDACTED]" || row.note === null)).toBe(true)
+      expect(masked).toEqual(await list())
+      strict = false
+    })
+
+    it("is retired by a generated write and by a custom write that declares what it changes", async () => {
+      const { items, list, crud, json, close } = app(tenantA)
+      const [first] = await items()
+      const updated = await crud.update(json("PATCH", { name: "renamed" }, { "if-match": `"${first!.version}"` }), { params: Promise.resolve({ id: first!.id }) })
+      expect(updated.status).toBe(200)
+      const [renamed] = await items()
+      expect(renamed!.name).toBe("renamed")
+      await list()
+      expect(await close(renamed!, crypto.randomUUID())).toBe(200)
+      expect((await items())[0]).toMatchObject({ status: "closed", note: "[REDACTED]", version: renamed!.version + 1 })
+      expect(await items()).toEqual(await list())
+    })
+
+    it("clears the cache when a write that stopped after its commit is retried, and does not write twice", async () => {
+      const { items, close } = app(tenantB)
+      const open = (await items()).find((row) => row.status === "open")!
+      const key = crypto.randomUUID()
+      failCache = true
+      expect(await close(open, key)).toBe(500)
+      failCache = false
+      expect((await items()).find((row) => row.id === open.id)!.status).toBe("open")
+      expect(await close(open, key)).toBe(200)
+      expect((await items()).find((row) => row.id === open.id)).toMatchObject({ status: "closed", version: open.version + 1 })
+    })
+  })
+}
