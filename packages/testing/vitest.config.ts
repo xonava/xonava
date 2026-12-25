@@ -45,6 +45,7 @@ export default defineConfig({
     "@xonava/adapters/http": path.resolve(import.meta.dirname, "../adapters/src/http/index.ts"),
     "@xonava/adapters/server": path.resolve(import.meta.dirname, "../adapters/src/server/index.ts"),
     "@xonava/adapters/drizzle-d1/schema": path.resolve(import.meta.dirname, "../adapters/src/drizzle-d1/schema/index.ts"),
+    "@xonava/adapters/libsql": path.resolve(import.meta.dirname, "../adapters/src/libsql/index.ts"),
     "@xonava/adapters/drizzle-pg/schema": path.resolve(import.meta.dirname, "../adapters/src/drizzle-pg/schema/index.ts"),
     "@xonava/adapters/drizzle-mysql/schema": path.resolve(import.meta.dirname, "../adapters/src/drizzle-mysql/schema/index.ts"),
     "@xonava/adapters/drizzle-d1": path.resolve(import.meta.dirname, "../adapters/src/drizzle-d1/index.ts"),

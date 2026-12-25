@@ -78,6 +78,8 @@ interface Statement {
 
 /** Returns the Miniflare D1 binding `binding` as an object with the `D1Database` surface the fixtures and adapters use. */
 export function asyncD1Binding(mf: Miniflare, binding = "DB"): Awaited<ReturnType<Miniflare["getD1Database"]>> {
+  // On libSQL (fixtures/libsql/engine.mjs) the database is in this process: there is no transport to work around.
+  if ("directBinding" in mf) return (mf.directBinding as (name: string) => never)(binding)
   const send = async (body: Record<string, unknown>): Promise<unknown> => {
     const response = await mf.dispatchFetch("http://d1-fixture.invalid/", { method: "POST", body: JSON.stringify({ binding, ...body }) })
     const reply = (await response.json()) as { result?: unknown; error?: { message: string; cause?: string } }

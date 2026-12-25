@@ -9,6 +9,7 @@
     "postgresql",
     "mysql",
     "cloudflare-d1",
+    "libsql",
     "drizzle",
     "express",
     "fastify",
@@ -114,6 +115,10 @@
       "types": "./dist/drizzle-d1/schema/index.d.ts",
       "default": "./dist/drizzle-d1/schema/index.js"
     },
+    "./libsql": {
+      "types": "./dist/libsql/index.d.ts",
+      "default": "./dist/libsql/index.js"
+    },
     "./drizzle-pg": {
       "types": "./dist/drizzle-pg/index.d.ts",
       "default": "./dist/drizzle-pg/index.js"
@@ -196,6 +201,7 @@
     }
   },
   "peerDependencies": {
+    "@libsql/client": "^0.18.0",
     "@openfeature/server-sdk": "^1.23.0",
     "@opentelemetry/api": "^1.9.0",
     "@types/express": "^5.0.0",
@@ -208,6 +214,9 @@
     "pg": "^8.16.3"
   },
   "peerDependenciesMeta": {
+    "@libsql/client": {
+      "optional": true
+    },
     "@openfeature/server-sdk": {
       "optional": true
     },
@@ -242,6 +251,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@libsql/client": "0.18.0",
     "@openfeature/core": "1.12.0",
     "@openfeature/server-sdk": "1.23.0",
     "@opentelemetry/api": "1.10.0",
