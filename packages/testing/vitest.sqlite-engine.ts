@@ -17,4 +17,4 @@ export const engineEnv: Record<string, string> = libsql
   : {}
 
 /** Suites of the Workers runtime itself: no D1 database is involved, so there is nothing to run on libSQL. */
-export const engineExclude: string[] = libsql ? ["integration/d1/r2ObjectStore.integration.test.ts", "integration/d1/fieldEncryptionWorker.integration.test.ts"] : []
+export const engineExclude: string[] = libsql ? ["integration/d1/r2ObjectStore.integration.test.ts", "integration/d1/fieldEncryptionWorker.integration.test.ts", "integration/d1/liveDurableObject.integration.test.ts"] : []
