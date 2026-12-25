@@ -24,6 +24,16 @@ function templated(pathTemplate: string): string {
   return pathTemplate.replaceAll(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}")
 }
 
+/** Requires a compiled route binding to serve exactly what the contract says. */
+export function assertContractBinding(contract: RouteContract, binding: NonNullable<Exclude<OpenApiOperationInput, RouteContract>["binding"]>): void {
+  const { routeKey } = contract
+  if (binding.transport !== "http") fail(contract, `route binding "${binding.routeKey}" is not an HTTP route.`)
+  if (binding.method.toUpperCase() !== contract.method) fail(contract, `route binding "${binding.routeKey}" uses ${binding.method.toUpperCase()}, but the contract declares ${contract.method}.`)
+  if (templated(binding.pathTemplate) !== contract.path) fail(contract, `route binding "${binding.routeKey}" serves "${binding.pathTemplate}", but the contract declares "${contract.path}".`)
+  if (binding.exposure !== contract.exposure) fail(contract, `route binding "${binding.routeKey}" is ${binding.exposure}, but the contract declares ${contract.exposure}.`)
+  if (routeKey !== undefined && routeKey !== binding.routeKey) fail(contract, `routeKey "${routeKey}" is not the key of its route binding "${binding.routeKey}".`)
+}
+
 /**
  * Plans a declared route: only a contract made by `defineRouteContract` is documented, and when the route's compiled binding is
  * given it must serve exactly what the contract says (an HTTP route with the contract's method, path and exposure).
@@ -34,11 +44,7 @@ export function planRoute(input: OpenApiOperationInput): PlannedRoute {
   const binding = isRouteContract(input) ? undefined : input.binding
   let routeKey = contract.routeKey
   if (binding !== undefined) {
-    if (binding.transport !== "http") fail(contract, `route binding "${binding.routeKey}" is not an HTTP route.`)
-    if (binding.method.toUpperCase() !== contract.method) fail(contract, `route binding "${binding.routeKey}" uses ${binding.method.toUpperCase()}, but the contract declares ${contract.method}.`)
-    if (templated(binding.pathTemplate) !== contract.path) fail(contract, `route binding "${binding.routeKey}" serves "${binding.pathTemplate}", but the contract declares "${contract.path}".`)
-    if (binding.exposure !== contract.exposure) fail(contract, `route binding "${binding.routeKey}" is ${binding.exposure}, but the contract declares ${contract.exposure}.`)
-    if (routeKey !== undefined && routeKey !== binding.routeKey) fail(contract, `routeKey "${routeKey}" is not the key of its route binding "${binding.routeKey}".`)
+    assertContractBinding(contract, binding)
     routeKey = binding.routeKey
   }
   return { contract, routeKey, shapes: routeErrorShapes(routeErrorContext(contract)) }

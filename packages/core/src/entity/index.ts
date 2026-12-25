@@ -41,6 +41,7 @@ export type {
 } from "./defineEntity"
 export type { CompiledEntityDefinition, EntityCompilationDependencies, EntityRuntimeRequirements } from "./compileEntity"
 export { defineEntity } from "./defineEntity"
+export { assertRateLimitSetting } from "./validateEntity"
 export { compileEntity, isCompiledEntityDefinition } from "./compileEntity"
 export { assertUniqueEntityCachePrefixes, assertUniqueCacheKeyPrefixes } from "./cachePrefixes"
 export type { CacheKeyPrefixOwner } from "./cachePrefixes"
