@@ -197,6 +197,10 @@
       "types": "./dist/workflow/index.d.ts",
       "default": "./dist/workflow/index.js"
     },
+    "./live": {
+      "types": "./dist/live/index.d.ts",
+      "default": "./dist/live/index.js"
+    },
     "./machine-identity": {
       "types": "./dist/machine-identity/index.d.ts",
       "default": "./dist/machine-identity/index.js"

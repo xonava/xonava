@@ -28,6 +28,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/webhooks` | Outbound and inbound webhooks: Standard Webhooks signatures, the destination guard, delivery, management operations and the receiver |
 | `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
+| `@xonava/core/live` | Live updates: `LiveMessage`, `LiveBus`, `createInMemoryLiveBus`, and ending connections with `revokeLiveConnections` |
 | `@xonava/core/machine-identity` | Service accounts and API keys: `createMachineIdentity`, `createMachineIdentityStore`, scope catalog ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract; `createBusinessCalendar` over your own hours and holidays, the schedule exclusion provider, and calendar-date helpers for a time zone |
