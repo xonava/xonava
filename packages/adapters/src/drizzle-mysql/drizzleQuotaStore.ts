@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import {
   quotaReceiptId, quotaRefusal, quotaState, quotaWindowEnd, replayQuotaReceipt, validateQuotaPrune,
@@ -140,6 +141,8 @@ export class DrizzleMySqlQuotaStore implements Required<QuotaPort>, Required<Quo
     const rows = rowsOf(await this.pool.query(`SELECT COUNT(*) AS n FROM (${selected(this.t.quotaReceipts)} UNION ALL ${selected(this.t.quotaWindows)}) selected`, [olderThanMs, request.cap, olderThanMs, request.cap]))
     return pruneCountOf(Number(rows[0]?.n), request.cap)
   }
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 
 const SCOPE = "VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL"

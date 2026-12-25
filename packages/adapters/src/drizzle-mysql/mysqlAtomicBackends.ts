@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import type {Pool,PoolConnection} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
@@ -114,6 +115,8 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
       return Number(rows[0]?.n)
     }finally{connection.release()}
   }
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0) ON DUPLICATE KEY UPDATE resource_key=resource_key`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`);const outcome=change(parsed<StoredLease>((rows as {lease:unknown}[])[0]?.lease),databaseInstant((times as {now:unknown}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:StoredLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,${DB_NOW_MS} now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:unknown}[])[0]!;return {lease:parsed<StoredLease>(row.lease),backendNow:databaseInstant(row.now)}}finally{connection.release()}}}
 const inboxKey=(key:InboxKey)=>`${key.scopeId}:${key.consumerKey}:${key.messageId}`

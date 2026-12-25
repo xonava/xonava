@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext,encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
@@ -242,4 +243,6 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{const [rows]=await this.pool.query<Row[]>(`SELECT id,instance_id,name,payload,delivered_at FROM ${this.t.workflowSignals} WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1`,[instanceId,name]);return decodeSignal(rows[0])}
   /** The receipt with this id for this instance, pending or consumed. */
   async getSignalById(instanceId:string,signalId:string):Promise<WorkflowSignal|null>{const [rows]=await this.pool.query<Row[]>(`SELECT id,instance_id,name,payload,delivered_at FROM ${this.t.workflowSignals} WHERE instance_id=? AND id=?`,[instanceId,signalId]);return decodeSignal(rows[0])}
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }

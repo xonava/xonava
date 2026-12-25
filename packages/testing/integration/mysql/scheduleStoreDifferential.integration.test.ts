@@ -1,13 +1,10 @@
 import { defineScheduleFencing } from "../shared/fencingContracts.js"
-import { readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { assertCreatedScheduleMatchesHostWrittenRow } from "../shared/scheduleCreateScenarios.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
@@ -32,20 +29,7 @@ describe("MySQL schedule store differential", () => {
     await admin.end()
     url.pathname = `/${DATABASE}`
     pool = mysql.createPool({ uri: url.toString(), connectionLimit: 12 })
-    // The schedule, job and execution tables exactly as the fixture migration declares them.
-    const migration = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
-    for (const statement of migration.split(";").map((value) => value.trim()).filter(Boolean)) {
-      const match = /^CREATE TABLE (?:IF NOT EXISTS )?([a-z_]+)/.exec(statement)
-      if (match && TABLES.has(match[1]!)) await pool.query(statement)
-    }
-    // Later fixture migrations alter these tables (0003 makes schedules.next_run_at nullable).
-    await applyMySqlScheduleNextRunNullableMigration(pool)
-    await applyMySqlJobScopeKeyMigration(pool)
-    await applyMySqlByteExactIdentifiersMigration(pool, ["schedules", "jobs", "job_executions"])
-    await applyMySqlSchemaVersionMigration(pool)
-    await applyMySqlScheduleFailureCountMigration(pool)
-    await applyMySqlQuarantineAndRetentionMigration(pool)
-    await applyMySqlDurableExecutionAuthorityMigration(pool)
+    await applyShippedMySqlMigrations(pool, ["schedules"])
     jobStore = new DrizzleMySqlJobStore(pool)
     driver = {
       label: "mysql", store: new DrizzleMySqlScheduleStore(pool), nullableNextRunAt: true,

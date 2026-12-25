@@ -4,10 +4,10 @@ import { check, foreignKey, index, integer, primaryKey, real, sqliteTable, text,
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../../drizzle-shared/frameworkSchema"
 
 /**
- * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
- * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
+ * The migrations of D1 (`migrations/d1/<domain>/<file>.sql`), as `<domain>/<file>`, in the order they are applied. Each file
+ * records the domain first and its own id last. See `resolveFrameworkDomains` for choosing domains.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage", "0025_notifications", "0026_quotas"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline", "reference/0001_baseline"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,

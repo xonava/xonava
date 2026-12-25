@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { RetryablePersistenceError } from "@xonava/core/domain"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import {
@@ -118,6 +119,8 @@ export class DrizzlePgQuotaStore implements Required<QuotaPort>, Required<QuotaR
     const result = await this.db.query(`SELECT count(*)::int AS n FROM (${selected(this.receipts)} UNION ALL ${selected(this.windows)}) AS selected`, [olderThanMs, request.cap])
     return pruneCountOf(Number(result.rows[0]?.n), request.cap)
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 /** DDL for this store in the given schema, as the reference migration `0025_quotas` creates it. */

@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { auditNotHeld, D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
@@ -126,6 +127,8 @@ export class DrizzleOutboxSink implements OutboxSink {
       }
     }
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 /** D1 allows 100 bound parameters per statement; stay a little under it. */

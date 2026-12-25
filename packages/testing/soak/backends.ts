@@ -13,8 +13,7 @@ import type { WorkflowStore } from "@xonava/core/workflow"
 import { asyncD1Binding } from "../integration/d1/asyncD1.js"
 import { temporaryD1Fixture } from "../integration/d1/database.js"
 import { tolerateStaleConnections } from "../integration/d1/staleConnection.js"
-import { readPostgresMigration } from "../fixtures/postgres/bootstrap.js"
-import { POSTGRES_FIXTURE_MIGRATIONS } from "../fixtures/postgres/schema.js"
+import { applyShippedPgMigrations } from "../fixtures/postgres/bootstrap.js"
 import { bootstrapMySqlFixture } from "../fixtures/mysql/bootstrap.js"
 import type { ScheduleDriver } from "../integration/shared/scheduleStoreDifferential.js"
 import type { DbReceipt } from "../integration/shared/workflowSignalBuffering.js"
@@ -288,7 +287,7 @@ export async function hostSoakDatabase(adapter: SoakAdapter, runId: string): Pro
     try {
       await client.query(`CREATE SCHEMA ${schema}`)
       await client.query(pgJobDdl(schema))
-      for (const name of POSTGRES_FIXTURE_MIGRATIONS) await client.query(await readPostgresMigration(name, schema))
+      await applyShippedPgMigrations(client, schema)
       for (const statement of soakDdl((name) => `${schema}.${name}`)) await client.query(statement)
     } finally { await client.end() }
     return {

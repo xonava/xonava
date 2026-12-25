@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createDrizzleJobStore, createPgSession } from "@xonava/adapters/drizzle-pg"
-import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
+import { readShippedMigrations } from "../../fixtures/domainFiles.js"
 import { pgCertificationUrl } from "./database.js"
 
 /**
@@ -27,6 +27,10 @@ const execs = s.table("job_executions", {
   id: text("id").primaryKey(), jobId: text("job_id"), attempt: integer("attempt"), workerId: text("worker_id"), status: text("status"),
   errorMessage: text("error_message"), startedAt: ts("started_at"), finishedAt: ts("finished_at"),
 })
+
+/** The statement of the shipped jobs domain that creates an index, for this suite's schema. */
+const createIndex = async (name: string): Promise<string> =>
+  (await readShippedMigrations("postgres")).find((file) => file.name === "jobs/0001_baseline")!.sql.replaceAll("framework_test", SCHEMA).split("\n").find((line) => line.includes(`EXISTS ${name} `))!
 
 describe("PostgreSQL job partition-head index", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
@@ -53,15 +57,13 @@ ANALYZE ${SCHEMA}.jobs;`)
     return (await pool.query(`EXPLAIN ${statement!.sql}`, statement!.params)).rows.map((row) => String(row["QUERY PLAN"])).join("\n")
   }
 
-  it("migration 0003 adds the partial partition index, is idempotent, and the claim's ahead subquery uses it", async () => {
+  it("the shipped partial partition index serves the claim's ahead subquery", async () => {
     const before = await explainClaim()
     expect(before).not.toContain("jobs_partition_head_idx")
     // Without the index the partition lookup reads all of the jobs table (Seq Scan on "ahead").
     expect(before).toMatch(/Seq Scan on jobs ahead/)
 
-    const migration = await readPostgresMigration("0003_job_partition_head_index.sql", SCHEMA)
-    await pool.query(migration)
-    await pool.query(migration)
+    await pool.query(await createIndex("jobs_partition_head_idx"))
     await pool.query(`ANALYZE ${SCHEMA}.jobs`)
     const index = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'jobs_partition_head_idx'", [SCHEMA])
     expect(index.rows).toHaveLength(1)
@@ -74,11 +76,8 @@ ANALYZE ${SCHEMA}.jobs;`)
     expect(after).not.toMatch(/Seq Scan on jobs ahead/)
   }, 60_000)
 
-  it("migration 0014 adds the partial claim-order index and the claim reads only the claimable rows through it", async () => {
-    const statement = (await readPostgresMigration("0014_dispatch_indexes.sql", SCHEMA)).split("\n").find((line) => line.startsWith("CREATE INDEX IF NOT EXISTS jobs_claim_idx"))
-    expect(statement, "0014 creates jobs_claim_idx").toBeDefined()
-    await pool.query(statement!)
-    await pool.query(statement!)
+  it("the claim reads only the claimable rows through the shipped partial claim-order index", async () => {
+    await pool.query(await createIndex("jobs_claim_idx"))
     await pool.query(`ANALYZE ${SCHEMA}.jobs`)
     const index = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'jobs_claim_idx'", [SCHEMA])
     expect(index.rows).toHaveLength(1)
@@ -93,11 +92,4 @@ ANALYZE ${SCHEMA}.jobs;`)
     expect(deep).toMatch(/Index Scan using jobs_claim_idx|Bitmap Index Scan on jobs_claim_idx/)
     expect(deep).not.toMatch(/Seq Scan on jobs jobs_1/)
   }, 60_000)
-
-  it("migration 0003 leaves a schema without a jobs table alone (the fixture schema has none)", async () => {
-    const exists = await pool.query("SELECT to_regclass('framework_test.jobs') AS jobs")
-    if (exists.rows[0].jobs !== null) return
-    await pool.query(await readPostgresMigration("0003_job_partition_head_index.sql"))
-    expect((await pool.query("SELECT 1 FROM pg_indexes WHERE schemaname = 'framework_test' AND indexname = 'jobs_partition_head_idx'")).rows).toHaveLength(0)
-  })
 })

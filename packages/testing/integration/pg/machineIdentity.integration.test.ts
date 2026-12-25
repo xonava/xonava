@@ -5,8 +5,7 @@ import { DrizzleEntityRegistry, createDrizzlePersistenceProvider, registerMachin
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { createMachineIdentityStore, type MachineIdentityStore } from "@xonava/core/machine-identity"
 import { runMachineIdentityContractTests } from "../../src/index.js"
-import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
-import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
+import { applyShippedPgMigrations } from "../../fixtures/postgres/bootstrap.js"
 import { pgCertificationUrl } from "./database.js"
 
 // Own schema, built by the migration files; the tables are reached through the framework's Drizzle definitions.
@@ -17,7 +16,7 @@ let store: MachineIdentityStore
 
 beforeAll(async () => {
   await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-  for (const name of POSTGRES_FIXTURE_MIGRATIONS) await pool.query(await readPostgresMigration(name, SCHEMA))
+  await applyShippedPgMigrations(pool, SCHEMA)
   const schema = createPgFrameworkSchema({ schema: SCHEMA })
   const registry = new DrizzleEntityRegistry()
   registerMachineIdentityEntities(registry, schema)

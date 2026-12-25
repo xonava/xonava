@@ -1,7 +1,6 @@
-import { readdir, readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { expect } from "vitest"
+
+export { readShippedMigrations } from "../../fixtures/domainFiles.js"
 
 /**
  * The normalized shape of one table, read either from a database catalog (after applying the shipped reference migrations) or
@@ -40,15 +39,6 @@ export interface ColumnShape {
  */
 export function normalizeSqlExpression(value: string): string {
   return value.toLowerCase().replace(/\\/g, "").replace(/::text/g, "").replace(/_[a-z0-9]+'/g, "'").replace(/[`"()\s]/g, "")
-}
-
-const migrationsRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../adapters/migrations")
-
-/** The reference migrations shipped in `@xonava/adapters/migrations/<database>/`, in file order, with their text. */
-export async function readShippedMigrations(database: "postgres" | "mysql" | "d1"): Promise<{ readonly name: string; readonly sql: string }[]> {
-  const directory = join(migrationsRoot, database)
-  const names = (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort()
-  return Promise.all(names.map(async (name) => ({ name, sql: await readFile(join(directory, name), "utf8") })))
 }
 
 /** Asserts the catalog and the Drizzle schema hold the same tables and that every table has the same shape, table by table. */

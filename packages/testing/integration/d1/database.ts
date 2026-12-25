@@ -36,15 +36,12 @@ export async function openD1Fixture(persistPath?: string): Promise<D1Fixture> {
   return fixture
 }
 
-/**
- * A fresh local D1 database migrated with the files shipped in `@xonava/adapters/migrations/d1/` (not the fixture bootstrap), in file
- * order, as a new deployment would apply them. The statements that target the deployment-owned `jobs` and `schedules` tables are
- * the only ones skipped; the rest, including every migration's row in `xonava_schema_version`, run.
- */
-export async function openShippedD1Database(): Promise<D1Fixture & { skipped: string[] }> {
+/** A fresh local D1 database with every shipped domain. */
+export async function openShippedD1Database(): Promise<D1Fixture> {
   const fixture = await openBareD1()
   try {
-    return { ...fixture, skipped: await applyShippedD1Migrations(fixture.db as never) }
+    await applyShippedD1Migrations(fixture.db)
+    return fixture
   } catch (error) {
     await fixture.close()
     throw error

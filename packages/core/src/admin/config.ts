@@ -25,7 +25,7 @@ import type { WorkflowRegistry } from "../workflow/workflowRegistry"
 import type { IoContext } from "../operation/deadline"
 import type { PruneCount } from "../operation/pruneCount"
 import type { IoSpec } from "../operation/ioGuard"
-import type { AdminAction, SchemaApplyResult, SchemaStatusView } from "./types"
+import type { AdminAction, SchemaApplyResult, SchemaRequest, SchemaStatusView } from "./types"
 
 /**
  * How an application gives the operator tool its ports. A port is bound once per action, to the persistence the action's
@@ -139,12 +139,12 @@ export interface AdminOutboxPorts {
  * advisory lock on a session). `apply` never throws once it has changed anything: it reports the migration that failed.
  */
 export interface AdminSchemaPorts {
-  status(io?: IoContext): Promise<SchemaStatusView>
-  apply(io?: IoContext): Promise<SchemaApplyResult>
+  status(request?: SchemaRequest, io?: IoContext): Promise<SchemaStatusView>
+  apply(request?: SchemaRequest, io?: IoContext): Promise<SchemaApplyResult>
 }
 
 /** Where the schema port takes its `io`: the optional first parameter of both methods. */
-export const SCHEMA_ADMIN_IO: IoSpec<AdminSchemaPorts> = Object.freeze({ status: 0, apply: 0 })
+export const SCHEMA_ADMIN_IO: IoSpec<AdminSchemaPorts> = Object.freeze({ status: 1, apply: 1 })
 
 /**
  * What the application is asked for to run one action as its operator. The route names the operation the action runs as

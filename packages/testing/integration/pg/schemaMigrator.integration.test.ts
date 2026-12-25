@@ -5,12 +5,12 @@ import { createOperationContext } from "@xonava/core/operation"
 import { createDrizzleAuditSinkFactory, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { allowAll, requestFor } from "../../../core/src/admin/__tests__/adminFixtures.js"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it } from "vitest"
 import { PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { createPgSchemaMigrator, pgSchemaLockKey, type PgMigrationConnection, type PgMigrationPool } from "@xonava/adapters/migrate"
 import { pgCertificationUrl } from "./database.js"
-import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { defineSchemaMigratorScenarios, type MigratorScenarioFixture } from "../shared/schemaMigrator.js"
+import { readPgCatalog } from "../shared/schemaCatalog.js"
 import { readShippedMigrations } from "../shared/frameworkSchemaShape.js"
 
 // One schema per scenario: other suites use the same server concurrently.
@@ -23,8 +23,7 @@ function failingPool(schema: string, failing: string): PgMigrationPool {
   return {
     async connect(): Promise<PgMigrationConnection> {
       const connection = await pool.connect()
-      const files = await readShippedMigrations("postgres")
-      const poisoned = files.find((file) => file.name === `${failing}.sql`)!.sql.replaceAll("framework_test", schema)
+      const poisoned = (await readShippedMigrations("postgres")).find((file) => file.name === failing)!.sql.replaceAll("framework_test", schema)
       return {
         query: async (text, values) => { if (text === poisoned) throw new Error(`injected failure in ${failing}`); return connection.query(text, values) },
         release: (error) => connection.release(error),
@@ -36,51 +35,27 @@ function failingPool(schema: string, failing: string): PgMigrationPool {
 async function open(): Promise<MigratorScenarioFixture> {
   const schema = `mig_pg_${process.pid}_${++counter}`
   await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
-  const shipped = PG_FRAMEWORK_MIGRATIONS
+  const query = async (sql: string) => (await pool.query(sql.replaceAll("framework_test", schema))).rows as Record<string, unknown>[]
+  const migrator: MigratorScenarioFixture["migrator"] = (domains) => createPgSchemaMigrator({ pool, schema, ...(domains === undefined ? {} : { domains }) })
   const lockQuery = (fn: "pg_advisory_lock" | "pg_advisory_unlock", client: pg.PoolClient) => client.query(`SELECT ${fn}(hashtextextended($1::text, 0))`, [pgSchemaLockKey(schema)])
   return {
-    migrator: createPgSchemaMigrator({ pool, schema }), shipped, versionMigration: "0006_schema_version",
-    applyByHand: (count) => applyShippedPgMigrations(pool, schema, count),
-    recordFuture: async (id) => { await pool.query(`INSERT INTO ${schema}.xonava_schema_version (migration_id) VALUES ($1)`, [id]) },
-    unrecord: async (id) => { await pool.query(`DELETE FROM ${schema}.xonava_schema_version WHERE migration_id = $1`, [id]) },
+    dialect: "postgres", shipped: PG_FRAMEWORK_MIGRATIONS, migrator, another: migrator,
+    run: async (sql) => { await query(sql) },
+    rows: query,
+    record: async (id) => { await pool.query(`INSERT INTO ${schema}.xonava_schema_version (migration_id) VALUES ($1)`, [id]) },
+    catalog: () => readPgCatalog(async (sql) => (await pool.query(sql)).rows, schema),
     holdLock: async () => {
       const client = await pool.connect()
       await lockQuery("pg_advisory_lock", client)
       return async () => { await lockQuery("pg_advisory_unlock", client); client.release() }
     },
     failingAt: (id) => createPgSchemaMigrator({ pool: failingPool(schema, id), schema }),
-    recordedCount: async () => {
-      const found = await pool.query("SELECT to_regclass($1) IS NOT NULL AS present", [`${schema}.xonava_schema_version`])
-      return found.rows[0].present === true ? Number((await pool.query(`SELECT count(*) AS n FROM ${schema}.xonava_schema_version`)).rows[0].n) : null
-    },
-    hasFrameworkTables: async () => (await pool.query("SELECT to_regclass($1) IS NOT NULL AS present", [`${schema}.records`])).rows[0].present === true,
-    another: () => createPgSchemaMigrator({ pool, schema }),
     dispose: async () => { await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`) },
   }
 }
 
 describe("PostgreSQL schema migrator", () => {
-  beforeAll(() => { expect(PG_FRAMEWORK_MIGRATIONS.length).toBeGreaterThan(6) })
-  defineSchemaMigratorScenarios("postgres", open, { rerunnable: true })
-
-  it("releases the advisory lock after an apply, so the next applier is not refused", async () => {
-    const f = await open()
-    try {
-      await f.migrator.apply()
-      const release = await f.holdLock()
-      await release()
-      expect(await f.migrator.apply()).toMatchObject({ applied: true })
-    } finally { await f.dispose() }
-  })
-
-  it("creates the framework tables in the schema it was given", async () => {
-    const f = await open()
-    try {
-      await f.migrator.apply()
-      const tables = (await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = $1", [`mig_pg_${process.pid}_${counter}`])).rows.map((row: { table_name: string }) => row.table_name)
-      expect(tables).toEqual(expect.arrayContaining(["xonava_schema_version", "workflows", "jobs", "audit_records"]))
-    } finally { await f.dispose() }
-  })
+  defineSchemaMigratorScenarios(open)
 
   it("the first apply on an empty schema succeeds and writes its audit record to the table that apply created", async () => {
     const schema = `mig_pg_audit_${process.pid}`

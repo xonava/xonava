@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleD1Adapter, createDrizzleJobStore } from "@xonava/adapters/drizzle-d1"
-import { applyD1Migration } from "../../fixtures/d1/bootstrap.js"
+import { readShippedMigrations } from "../../fixtures/domainFiles.js"
 import { temporaryD1Fixture, type D1Fixture } from "./database.js"
 
 /**
@@ -21,12 +21,16 @@ const jobs = sqliteTable("jobs", {
 })
 const execs = sqliteTable("job_executions", { id: text("id").primaryKey(), jobId: text("job_id"), attempt: integer("attempt"), workerId: text("worker_id"), status: text("status"), errorMessage: text("error_message"), startedAt: ts("started_at"), finishedAt: ts("finished_at") })
 
+/** The statement of the shipped jobs domain that creates an index. */
+const createIndex = async (name: string): Promise<string> =>
+  (await readShippedMigrations("d1")).find((file) => file.name === "jobs/0001_baseline")!.sql.split("\n").find((line) => line.includes(`EXISTS ${name} `))!
+
 describe("D1 job partition-head index", () => {
   let fixture: D1Fixture & { cleanup(): Promise<void> }
   const captured: Array<{ sql: string; params: unknown[] }> = []
   beforeAll(async () => {
-    fixture = await temporaryD1Fixture() // bootstraps every fixture migration; 0003 skips its index while the fixture has no jobs table
-    await fixture.db.exec("DROP TABLE IF EXISTS jobs") // 0010 created the shipped tables; this suite measures the plan on its own shape
+    fixture = await temporaryD1Fixture()
+    await fixture.db.exec("DROP TABLE IF EXISTS jobs") // this suite measures the plan on its own shape
     await fixture.db.exec("DROP TABLE IF EXISTS job_executions")
     await fixture.db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)")
     await fixture.db.exec("CREATE TABLE job_executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)")
@@ -46,14 +50,13 @@ describe("D1 job partition-head index", () => {
     return plan.map((row) => row.detail)
   }
 
-  it("migration 0003 adds the partial partition index, is idempotent, and the claim's ahead subquery searches by it", async () => {
+  it("the shipped partial partition index serves the claim's ahead subquery", async () => {
     const before = await explainClaim()
     expect(before.join("\n")).not.toContain("jobs_partition_head_idx")
     // Without the index the partition lookup scans every job for each candidate.
     expect(before.some((detail) => /^SCAN ahead/.test(detail)), before.join("\n")).toBe(true)
 
-    expect(await applyD1Migration(fixture.db, "0003_job_partition_head_index.sql")).toBe(true)
-    expect(await applyD1Migration(fixture.db, "0003_job_partition_head_index.sql")).toBe(true)
+    await fixture.db.exec(await createIndex("jobs_partition_head_idx"))
     await fixture.db.exec("ANALYZE")
     const index = (await fixture.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_partition_head_idx'").all()).results as Array<{ sql: string }>
     expect(index).toHaveLength(1)
@@ -64,8 +67,8 @@ describe("D1 job partition-head index", () => {
     expect(after.some((detail) => /^SCAN ahead/.test(detail)), after.join("\n")).toBe(false)
   }, 60_000)
 
-  it("migration 0015 adds the partial claim-order index and the claim plan uses it", async () => {
-    expect(await applyD1Migration(fixture.db, "0015_dispatch_indexes.sql")).toBe(true)
+  it("the claim plan uses the shipped partial claim-order index", async () => {
+    await fixture.db.exec(await createIndex("jobs_claim_idx"))
     await fixture.db.exec("ANALYZE")
     const index = (await fixture.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_claim_idx'").all()).results as Array<{ sql: string }>
     expect(index).toHaveLength(1)
@@ -74,14 +77,5 @@ describe("D1 job partition-head index", () => {
     // The candidate select walks the claimable rows in claim order: the planner matches the partial index and needs no sort.
     expect(plan.some((detail) => /^(SCAN|SEARCH) jobs(_\d+)? USING (COVERING )?INDEX jobs_claim_idx/.test(detail)), plan.join("\n")).toBe(true)
     expect(plan.some((detail) => /USE TEMP B-TREE FOR ORDER BY/.test(detail)), plan.join("\n")).toBe(false)
-  }, 60_000)
-
-  it("bootstrapping a fixture without a jobs table skips the index instead of failing", async () => {
-    const empty = await temporaryD1Fixture()
-    try {
-      await empty.db.exec("DROP TABLE jobs") // 0010 created the shipped jobs table; a deployment that ran 0001 to 0009 only has none (the index goes with the table)
-      expect((await empty.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'jobs_partition_head_idx'").all()).results).toHaveLength(0)
-      expect(await applyD1Migration(empty.db, "0003_job_partition_head_index.sql")).toBe(false)
-    } finally { await empty.close(); await empty.cleanup() }
   }, 60_000)
 })

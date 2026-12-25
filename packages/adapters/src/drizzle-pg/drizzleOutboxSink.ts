@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { getTableConfig } from "drizzle-orm/pg-core"
@@ -114,6 +115,8 @@ export class DrizzleOutboxSink implements OutboxSink {
       await assertOutboxFingerprintMatches(existing?.eventFingerprint ?? existing?.event_fingerprint, entry.fingerprint, record)
     }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 const batchKey = (scope: unknown, key: unknown): string => JSON.stringify([scope ?? null, key])
