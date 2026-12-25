@@ -321,6 +321,27 @@ describe("createAbacBundleCache", () => {
     expect(cache.size).toBe(5)
   })
 
+  it("without a fixed time, stops serving a policy whose window closed and serves one whose window opened", async () => {
+    vi.useFakeTimers({ now: new Date("2026-06-01T12:00:00Z"), toFake: ["Date"] })
+    try {
+      const cache = createAbacBundleCache()
+      const ends = policy("ends", "allow", 1, "status", "open")
+      const starts = policy("starts", "allow", 1, "status", "closed")
+      const p = provider(() => [
+        { ...ends, source: { ...ends.source, endsAt: "2026-06-01T13:00:00Z" } },
+        { ...starts, source: { ...starts.source, startsAt: "2026-06-01T13:00:01Z" } },
+      ])
+      const before = await cache.create(base(p))
+      expect(before.policies.map((entry) => entry.source.policyId)).toEqual(["ends"])
+      vi.setSystemTime(new Date("2026-06-01T13:00:00Z"))
+      expect(await cache.create(base(p))).toBe(before)
+      vi.setSystemTime(new Date("2026-06-01T13:00:01Z"))
+      expect((await cache.create(base(p))).policies.map((entry) => entry.source.policyId)).toEqual(["starts"])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("matches the uncached result on random policy sets, including the decisions drawn from it", async () => {
     const next = rng(99)
     const cache = createAbacBundleCache({ maxEntries: 4 })
