@@ -1,10 +1,8 @@
-import { ConfigurationError } from "@xonava/core/domain"
-import { assertPublicReadIncludes, DEFAULT_LIST_MAX_OFFSET, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
+import { ConfigurationError, settingValues } from "@xonava/core/domain"
+import { assertPublicReadIncludes, DEFAULT_LIST_MAX_OFFSET, describeSettings, includeBudgetOf, MAX_LIST_PAGE_SIZE, isCompiledEntityDefinition, resolveIncludeAllowlist, type EntitySettings, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
 import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
-import { DEFAULT_MAX_QUERY_JSON_BYTES, DEFAULT_MAX_SORT_KEYS } from "../http/filterInterop"
-import { DEFAULT_MAX_QUERY_PARAMETER_BYTES } from "../http/requestBody"
 import { crudIdempotencyMode, crudVersionField, resolveCrudRoutes, type ResolvedCrudRoute } from "./crudRoutes"
 import { ERROR_ISSUE_SCHEMA, ERROR_SCHEMA, ERROR_SCHEMA_NAME, errorResponse, errorShapes, readSourceHeaders, successHeaders, type CrudAction, type ErrorShape } from "./errorResponses"
 import { fieldSchema } from "./fieldSchema"
@@ -60,7 +58,7 @@ function recordProperties(definition: RelationTargetDefinition, only?: readonly 
  */
 function includeSchemas(resource: OpenApiCrudResource, route: IncludeRoute, rootName: string, schemas: Record<string, OpenApiJsonObject>, isPublic = false): void {
   const { definition } = resource
-  const allowlist = resolveIncludeAllowlist(definition, route)
+  const allowlist = resolveIncludeAllowlist(definition, route, includeBudgetOf(describeSettings(definition, resource)))
   // A public route documents only the projection each entity declares for the route its relation reads through.
   const visible = (owner: RelationTargetDefinition, ownerRoute: IncludeRoute): readonly string[] | undefined => isPublic ? owner.publicRead?.[ownerRoute]?.fields : undefined
   const build = (owner: RelationTargetDefinition, ownerRoute: IncludeRoute, prefix: string | undefined, name: string, description: string): void => {
@@ -85,7 +83,7 @@ function includePaths(resource: OpenApiCrudResource, route: IncludeRoute): strin
 }
 
 function includeParameter(resource: OpenApiCrudResource, route: IncludeRoute): OpenApiJsonObject {
-  const budget = resource.definition.includeLimits ?? {}
+  const budget = settingValues(describeSettings(resource.definition, resource).includeLimits, "given")
   return {
     name: "include", in: "query", required: false,
     description: "Comma-separated relation paths to include. Each included entity is read through its own read authorization: rows the caller may not read are omitted (a missing to-one relation is null, a to-many relation an empty array) and fields it may not read are left out. A caller who may not read an included entity at all is refused with 403.",
@@ -189,9 +187,10 @@ function listPageShape(resource: OpenApiCrudResource, rows: OpenApiJson): { prop
 }
 
 /** The paging parameters of a list: `page` and `pageSize` for an offset route, `cursor`, `before` and `limit` for a cursor route. */
-function pagingParameters(definition: OpenApiCrudResource["definition"], publicLimits: { readonly maxPageSize: number; readonly maxOffset: number } | undefined): OpenApiJson[] {
-  const maximum = publicLimits === undefined ? 100 : publicLimits.maxPageSize
-  const fallback = publicLimits === undefined ? 10 : Math.min(10, publicLimits.maxPageSize)
+function pagingParameters(definition: OpenApiCrudResource["definition"], settings: EntitySettings["pagination"], publicLimits: { readonly maxPageSize: number; readonly maxOffset: number } | undefined): OpenApiJson[] {
+  const maximum = Math.min(settings.maxPageSize.value!, publicLimits?.maxPageSize ?? MAX_LIST_PAGE_SIZE)
+  const fallback = Math.min(settings.pageSize.value!, maximum)
+  const depth = "maxOffset" in settings && settings.maxOffset.origin !== "default" ? `${settings.maxOffset.value} rows` : `the route's \`maxOffset\` rows (${DEFAULT_LIST_MAX_OFFSET} unless the entity or the application sets another)`
   if (definition.pagination?.strategy === "cursor") {
     const ttl = definition.pagination.cursorTtlMs === undefined ? "" : ` A cursor expires ${definition.pagination.cursorTtlMs} ms after it was issued.`
     const bound = "An opaque token from `pageInfo`: it is signed and bound to the route, the filters, the fields, the sort order and the caller's scope, so it is valid only for the request that would have produced it; a malformed, altered, expired or foreign cursor is refused with 400 (restart from the first page)."
@@ -216,7 +215,7 @@ function pagingParameters(definition: OpenApiCrudResource["definition"], publicL
   return [
     {
       name: "page", in: "query", required: false,
-      description: `The 1-based page number. A page starting deeper than ${publicLimits === undefined ? `the route's \`maxOffset\` rows (${DEFAULT_LIST_MAX_OFFSET} unless the entity or the application sets another)` : `${publicLimits.maxOffset} rows`} is refused with 400; read deeper with a cursor route.`,
+      description: `The 1-based page number. A page starting deeper than ${publicLimits === undefined ? depth : `${publicLimits.maxOffset} rows`} is refused with 400; read deeper with a cursor route.`,
       schema: { type: "integer", minimum: 1, maximum: MAX_LIST_PAGE, default: 1 },
     },
     {
@@ -235,6 +234,7 @@ function pagingParameters(definition: OpenApiCrudResource["definition"], publicL
 function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): OpenApiJson[] {
   const { definition } = resource
   const { compiledQuery } = definition
+  const { queryLimits, pagination } = describeSettings(definition, resource)
   // A public list can be filtered, searched and sorted only by its projected fields.
   const publicFields = isPublic ? definition.publicRead!.list!.fields : undefined
   const within = (field: string): boolean => publicFields === undefined || publicFields.includes(field)
@@ -255,8 +255,6 @@ function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): 
     logic: { enum: ["AND", "OR"] },
     conditions: { type: "array" },
   }
-  // The JSON limits (64 KiB) equal the query parameter limit, and an entity cannot lower them.
-  const jsonLimit = Math.min(DEFAULT_MAX_QUERY_JSON_BYTES, DEFAULT_MAX_QUERY_PARAMETER_BYTES)
   const filtersSchema: OpenApiJsonObject = {
     type: "object",
     properties: {
@@ -276,17 +274,17 @@ function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): 
     {
       name: "filters", in: "query", required: false,
       description: "A JSON object with `logic`, `conditions` and `search`.",
-      schema: { type: "string", maxLength: jsonLimit, contentMediaType: "application/json", contentSchema: filtersSchema },
+      schema: { type: "string", maxLength: queryLimits.maxFilterJsonBytes.value!, contentMediaType: "application/json", contentSchema: filtersSchema },
     },
-    ...pagingParameters(definition, publicLimits),
+    ...pagingParameters(definition, pagination, publicLimits),
     {
       name: "sorting", in: "query", required: false,
       description: definition.pagination?.strategy === "cursor" ? `A JSON array of \`{ id, desc? }\` sort keys; the last key must be one of ${definition.pagination.uniqueFields.join(", ")}, which identifies a row. Default: ${definition.listDefaults!.sortColumn!}${definition.listDefaults!.sortDesc === true ? " descending" : ""}.` : "A JSON array of `{ id, desc? }` sort keys.",
       schema: {
-        type: "string", maxLength: jsonLimit, contentMediaType: "application/json",
+        type: "string", maxLength: queryLimits.maxSortJsonBytes.value!, contentMediaType: "application/json",
         contentSchema: {
           type: "array",
-          maxItems: sortable.length === 0 ? 0 : DEFAULT_MAX_SORT_KEYS,
+          maxItems: sortable.length === 0 ? 0 : Math.min(queryLimits.maxSortFields.value!, publicLimits?.maxSortFields ?? queryLimits.maxSortFields.value!),
           items: { type: "object", properties: { id: sortable.length === 0 ? { type: "string" } : { type: "string", enum: sortable }, desc: { type: "boolean" } }, required: ["id"] },
         },
       },
@@ -385,7 +383,7 @@ function planOperation(resource: OpenApiCrudResource, route: ResolvedCrudRoute):
   return {
     resource,
     route,
-    shapes: errorShapes({ action: route.action, idempotencyRequired: crudIdempotencyMode(route.action) === "required", versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined, boundedStale: (route.action === "list" || route.action === "detail") && readConsistencyRouteFor(resource.definition.readConsistency, route.action, route.exposure === "public").allow.includes("bounded-stale"), public: route.exposure === "public" }),
+    shapes: errorShapes({ action: route.action, idempotencyRequired: crudIdempotencyMode(route.action) === "required", versioned: versionFieldOf(resource) !== undefined, rateLimited: describeSettings(resource.definition, resource).rateLimit[route.action]?.value !== undefined, boundedStale: (route.action === "list" || route.action === "detail") && readConsistencyRouteFor(resource.definition.readConsistency, route.action, route.exposure === "public").allow.includes("bounded-stale"), public: route.exposure === "public" }),
   }
 }
 
@@ -510,7 +508,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
   }
   // A public route may include only entities that declare a public read for the relation: refused here, as CRUD() refuses it.
   compiled.resources.forEach((resource, index) => {
-    for (const route of routesByResource[index]!) if (route.exposure === "public") assertPublicReadIncludes(resource.definition, route.action as IncludeRoute)
+    for (const route of routesByResource[index]!) if (route.exposure === "public") assertPublicReadIncludes(resource.definition, route.action as IncludeRoute, includeBudgetOf(describeSettings(resource.definition, resource)))
   })
   const planned = compiled.resources.map((resource, index) => routesByResource[index]!.map((route) => planOperation(resource, route)))
   const responses: Record<string, OpenApiJsonObject> = {}

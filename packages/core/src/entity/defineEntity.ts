@@ -1,3 +1,5 @@
+import { assertSettings } from "../domain/settings"
+import { CACHE_SETTING_RULES } from "./cacheSettingRules"
 import { protectApprovalEntity } from "../operation/approvalEntities"
 import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
 import { assertEntityMemberships } from "./memberships"
@@ -85,7 +87,10 @@ export interface EntityQueryLimits {
   maxSearchableColumns?: number
   /** The shortest search text a list accepts, in characters (default 2). */
   minSearchChars?: number
-  maxOffset?: number
+  /** The longest `filters` parameter, in UTF-8 bytes (default and maximum 65536). */
+  maxFilterJsonBytes?: number
+  /** The longest `sorting` parameter, in UTF-8 bytes (default and maximum 65536). */
+  maxSortJsonBytes?: number
   maxCount?: number
 }
 export interface EntitySearchStrategy {
@@ -105,6 +110,8 @@ export interface EntityCacheConfig {
    * entities that this entity's writes cannot see.
    */
   invalidation?: "entity" | "entity+scope"
+  /** How long an answer of either route is served. Default: the runtime's `defaults.cache.ttlMs`, then the cache service's `ttlMs`. */
+  ttlMs?: number
   /** The list route's answers: `false` reads fresh data every time and never touches the cache; `ttlMs` sets their expiry. */
   list?: EntityRouteCacheSetting
   /** The detail route's answers, as `list`. */
@@ -116,7 +123,7 @@ export interface EntityCacheConfig {
   maxEntryBytes?: number
 }
 
-/** How one read route is cached. `false`: not at all. Without `ttlMs` the cache service's default expiry applies. */
+/** How one read route is cached. `false`: not at all. Without `ttlMs` the entity's `cache.ttlMs` applies. */
 export type EntityRouteCacheSetting = false | { ttlMs?: number }
 
 export interface EntityIdempotencyConfig {
@@ -396,7 +403,7 @@ const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", 
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
 const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "link", "requiredStateSemantics", "resolveReason", "reasonRequired"] as const
-const CACHE_KEYS = ["tag", "keyPrefix", "invalidation", "list", "detail", "maxEntryBytes"] as const
+const CACHE_KEYS = ["tag", "keyPrefix", "invalidation", "ttlMs", "list", "detail", "maxEntryBytes"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -460,15 +467,10 @@ function assertCacheChoice(entityName: string, cache: Partial<EntityCacheConfig>
     const setting = cache[route] as unknown
     if (setting === undefined || setting === false) continue
     if (setting === null || typeof setting !== "object" || Array.isArray(setting)) throw new ConfigurationError(`Entity "${entityName}" cache.${route} must be false or an object. Fix: use false to always read fresh data, { ttlMs } to set an expiry, or omit it.`)
-    assertKnownKeys(entityName, `cache.${route}`, setting, ["ttlMs"])
-    assertPositiveInteger(entityName, `cache.${route}.ttlMs`, (setting as { ttlMs?: unknown }).ttlMs, "milliseconds")
+    assertSettings(`Entity "${entityName}" cache.${route}`, { ttlMs: CACHE_SETTING_RULES.ttlMs }, setting)
   }
-  assertPositiveInteger(entityName, "cache.maxEntryBytes", cache.maxEntryBytes, "bytes")
+  assertSettings(`Entity "${entityName}" cache`, CACHE_SETTING_RULES, { ttlMs: cache.ttlMs, maxEntryBytes: cache.maxEntryBytes })
   if (cache.list === false && cache.detail === false) throw new ConfigurationError(`Entity "${entityName}" turns the cache off for both list and detail, so nothing would be cached. Fix: use cache: false.`)
-}
-
-function assertPositiveInteger(entityName: string, setting: string, value: unknown, unit: string): void {
-  if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) <= 0)) throw new ConfigurationError(`Entity "${entityName}" ${setting} must be a positive safe integer of ${unit}. Fix: set a whole number of at least 1, or omit it.`)
 }
 
 export function defineEntity<
@@ -550,6 +552,7 @@ export function defineEntity<
       ...(input.cache?.invalidation !== undefined ? { invalidation: input.cache.invalidation } : {}),
       ...(input.cache?.list !== undefined ? { list: cloneAndFreezeDefinition(input.cache.list) } : {}),
       ...(input.cache?.detail !== undefined ? { detail: cloneAndFreezeDefinition(input.cache.detail) } : {}),
+      ...(input.cache?.ttlMs !== undefined ? { ttlMs: input.cache.ttlMs } : {}),
       ...(input.cache?.maxEntryBytes !== undefined ? { maxEntryBytes: input.cache.maxEntryBytes } : {}),
     },
     idempotency: input.idempotency === false ? false : cloneAndFreezeDefinition(input.idempotency ?? {}),

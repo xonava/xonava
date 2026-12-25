@@ -32,6 +32,7 @@ import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAME
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { projectRecordFor } from "./projectRecord"
 import { resolveListAbacProjection } from "./listAbacProjection"
+import { DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE } from "@xonava/core/entity"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
@@ -117,7 +118,6 @@ export function createListHandler<
   const publicLimits = publicRoute ? options.publicRead!.list!.limits : undefined
   const queryLimits: CrudOptions<TRow, A, B, L, D>["queryLimits"] = publicLimits === undefined ? options.queryLimits : {
     ...options.queryLimits,
-    maxOffset: Math.min(options.queryLimits?.maxOffset ?? publicLimits.maxOffset, publicLimits.maxOffset),
     maxPredicateNodes: Math.min(options.queryLimits?.maxPredicateNodes ?? publicLimits.maxPredicateNodes, publicLimits.maxPredicateNodes),
     maxSortFields: Math.min(options.queryLimits?.maxSortFields ?? publicLimits.maxSortFields, publicLimits.maxSortFields),
   }
@@ -139,7 +139,9 @@ export function createListHandler<
       throw new ConfigurationError(`SearchPort "${searchPort.capability.portKey}" may return ${searchPort.capability.maxResults} keys but one list plan allows ${queryBudget.maxInValues} values in a list. Fix: lower the port's maxResults, or raise queryLimits.maxInValues of the entity.`)
     }
   }
-  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
+  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, publicLimits?.maxOffset)
+  const maxPageSize = Math.min(options.pagination?.maxPageSize ?? MAX_LIST_PAGE_SIZE, publicLimits?.maxPageSize ?? MAX_LIST_PAGE_SIZE)
+  const defaultPageSize = Math.min(options.pagination?.pageSize ?? DEFAULT_LIST_PAGE_SIZE, maxPageSize)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   let routeHashOfHandler: Promise<string> | undefined
   const handle = async (request: Request, traceParent: SpanHandle | undefined): Promise<Response> => {
@@ -198,6 +200,7 @@ export function createListHandler<
       const resolveSort = (sorting: string | undefined) =>
         parseSortString(sorting, {
           allowedFields: effectiveSortableColumns,
+          ...(queryLimits?.maxSortFields !== undefined ? { maxKeys: queryLimits.maxSortFields } : {}),
           ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
         }) ?? shared.resolveDefaultSort()
       // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
@@ -220,7 +223,7 @@ export function createListHandler<
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
       const query: ReadQuery = {
         page: parsed.page ?? 1,
-        pageSize: parsed.pageSize ?? Math.min(10, publicLimits?.maxPageSize ?? 10),
+        pageSize: parsed.pageSize ?? defaultPageSize,
         ...(parsed.sorting !== undefined ? { sorting: parsed.sorting } : {}),
         ...(parsed.filters !== undefined ? { filters: parsed.filters } : {}),
         ...(parsed.cursor !== undefined ? { cursor: parsed.cursor } : {}),
@@ -229,9 +232,9 @@ export function createListHandler<
         ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
         ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
       }
-      // An anonymous caller never asks for more than the route allows, whichever parameter names the size.
-      if (publicLimits !== undefined && (query.pageSize > publicLimits.maxPageSize || (query.limit ?? 0) > publicLimits.maxPageSize)) {
-        throw new ValidationError(`page size exceeds the configured maximum of ${publicLimits.maxPageSize}`)
+      // A caller never asks for more than the route allows, whichever parameter names the size.
+      if (query.pageSize > maxPageSize || (query.limit ?? 0) > maxPageSize) {
+        throw new ValidationError(`page size exceeds the configured maximum of ${maxPageSize}`)
       }
       if (includePlan && query.fields !== undefined) {
         // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
@@ -531,7 +534,7 @@ export function createListHandler<
       const transformedParsed = listQuerySchema.parse(transformedWithoutConsistency) as Partial<ReadQuery>
       const validatedTransformedQuery: ReadQuery = {
         page: transformedParsed.page ?? 1,
-        pageSize: transformedParsed.pageSize ?? 10,
+        pageSize: transformedParsed.pageSize ?? defaultPageSize,
         ...(transformedParsed.sorting !== undefined ? { sorting: transformedParsed.sorting } : {}),
         ...(transformedParsed.filters !== undefined ? { filters: transformedParsed.filters } : {}),
         ...(transformedParsed.cursor !== undefined ? { cursor: transformedParsed.cursor } : {}),

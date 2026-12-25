@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "../../domain"
 import { DEFAULT_QUERY_BUDGET } from "../../query/queryBudget"
-import { assertEntityQueryLimits, validateEntity } from "../validateEntity"
+import { validateEntity } from "../validateEntity"
 
 type Loose = Record<string, unknown>
 type Routes = { list: boolean; detail: boolean; create: boolean; update: boolean; delete: boolean }
@@ -53,31 +53,6 @@ function failure(input: never, routes: Partial<Routes> = {}): string {
 }
 
 const ent = (rest: string) => `Entity "person" ${rest}`
-
-describe("assertEntityQueryLimits", () => {
-  it("accepts undefined and every declared limit key with a positive safe integer", () => {
-    expect(() => assertEntityQueryLimits("person", undefined)).not.toThrow()
-    for (const key of [...Object.keys(DEFAULT_QUERY_BUDGET), "maxSearchableColumns", "minSearchChars", "maxOffset", "maxCount"]) {
-      expect(() => assertEntityQueryLimits("person", { [key]: 1 })).not.toThrow()
-    }
-  })
-
-  it.each([[null], [0], [5], ["abc"], [true], [[]], [[1]]])("rejects the non-object limits %j", (limits) => {
-    expect(() => assertEntityQueryLimits("person", limits)).toThrowError(new ConfigurationError('Entity "person" has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }.'))
-  })
-
-  it("rejects unknown keys by name", () => {
-    expect(() => assertEntityQueryLimits("person", { bogus: 1 })).toThrowError(new ConfigurationError('Entity "person" declares unknown query limit "bogus". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).'))
-  })
-
-  it.each([[0], [-1], [1.5], [Number.NaN], ["5"], [Number.MAX_SAFE_INTEGER + 1], [null], [undefined]])("rejects the value %j for a known key", (value) => {
-    expect(() => assertEntityQueryLimits("person", { maxCount: value })).toThrowError(new ConfigurationError('Entity "person" query limit "maxCount" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
-  })
-
-  it("names the entity and the offending key", () => {
-    expect(() => assertEntityQueryLimits("order", { maxOffset: 0 })).toThrowError(new ConfigurationError('Entity "order" query limit "maxOffset" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
-  })
-})
 
 describe("validateEntity text requirements", () => {
   it("rejects empty, blank and non-string persistence sources", () => {
@@ -466,14 +441,6 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
     expect(() => run(audit(undefined))).not.toThrow()
   })
 
-  it("refuses more searchable columns than one search may fan out over, at startup", () => {
-    const wide = (extra: Loose) => make({ searchableColumns: ["a", "b", "c", "d"], ...extra }, {}, { a: { type: "string" }, b: { type: "string" }, c: { type: "string" }, d: { type: "string" } })
-    expect(failure(wide({}))).toBe(ent("declares 4 searchableColumns, more than the 3 one search may fan out over, so every search would be refused. Fix: declare at most 3 searchableColumns, raise queryLimits.maxSearchableColumns, or use a fullText searchStrategy."))
-    expect(() => run(wide({ queryLimits: { maxSearchableColumns: 4 } }))).not.toThrow()
-    expect(() => run(wide({ searchStrategy: { kind: "fullText", portKey: "search" } }))).not.toThrow()
-    expect(() => run(wide({ queryLimits: { maxSearchableColumns: 3 }, searchableColumns: ["a", "b", "c"] }))).not.toThrow()
-  })
-
   it("validates the search strategy", () => {
     expect(failure(make({ searchStrategy: { kind: "bogus" } }))).toBe(ent("has an unknown search strategy. Fix: use kind \"contains\", \"prefix\" or \"fullText\"."))
     expect(failure(make({ searchStrategy: { kind: "" } }))).toBe(ent("has an unknown search strategy. Fix: use kind \"contains\", \"prefix\" or \"fullText\"."))
@@ -508,10 +475,10 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
   })
 
   it("rejects invalid query limits and names the entity", () => {
-    expect(failure(make({ queryLimits: null }))).toBe(ent("has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }."))
-    expect(failure(make({ queryLimits: { bogus: 1 } }))).toBe(ent("declares unknown query limit \"bogus\". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset)."))
-    expect(failure(make({ queryLimits: { maxCount: 0 } }))).toBe(ent('query limit "maxCount" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
-    expect(() => run(make({ queryLimits: { maxCount: 10, maxOffset: 5, maxSearchableColumns: 2, maxPredicateDepth: 3 } }))).not.toThrow()
+    expect(failure(make({ queryLimits: null }))).toContain(ent("queryLimits must be an object of settings"))
+    expect(failure(make({ queryLimits: { bogus: 1 } }))).toContain(ent('queryLimits has the unknown setting "bogus"'))
+    expect(failure(make({ queryLimits: { maxCount: 0 } }))).toContain(ent("queryLimits.maxCount must be a whole number from 1 to 1000000000, got 0"))
+    expect(() => run(make({ queryLimits: { maxCount: 10, maxSearchableColumns: 2, maxPredicateDepth: 3 } }))).not.toThrow()
   })
 
   it("rejects duplicate field lists with their label", () => {

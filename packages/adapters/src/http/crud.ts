@@ -10,8 +10,7 @@ import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../ser
 import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
 import type { ResolveReadPersistence } from "./crudHandlers/types"
 import { crudOptionsFor } from "./crudHandlers/options"
-import { assertOffsetPaginationSettings } from "@xonava/core/entity"
-import type { ListTotalsSettings } from "./crudHandlers/listTotals"
+import { describeSettings, includeBudgetOf, type EntitySettingDefaults, type ListPaginationSettings } from "@xonava/core/entity"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import { isPublicRouteBinding } from "./crudHandlers/publicRead"
@@ -47,11 +46,16 @@ export interface CrudRuntime {
    */
   cursorIntegrity?: CursorIntegrityPort
   /**
-   * Overrides, for this deployment's list route, the `total`, `totalCap` and `maxOffset` the entity declares in its offset
+   * Settings for all entities and custom reads of the application, given once: cache expiry and size, rate limits, pagination,
+   * query limits and include limits. An entity overrides each on its own. `describeSettings()` prints what an entity runs with.
+   */
+  defaults?: EntitySettingDefaults
+  /**
+   * Overrides, for this deployment's list route, the settings the entity declares in its offset
    * `pagination` (each setting that is left out keeps the entity's). A request may still lower its own total with
    * `?total=none`. Refused for an entity that paginates by cursor.
    */
-  pagination?: ListTotalsSettings
+  pagination?: ListPaginationSettings
   /**
    * Fields reserved for business actions. A generic update that patches any
    * of them is refused with ForbiddenError; change them through a business
@@ -120,16 +124,9 @@ export function CRUD<
     )
   }
 
-  if (runtime.pagination !== undefined) {
-    if (compiled.pagination?.strategy === "cursor") {
-      throw new ConfigurationError(`Entity "${compiled.entity.name}" paginates by cursor, so CRUD() pagination settings (total, totalCap, maxOffset) do not apply. Fix: remove pagination from the CRUD() runtime, or declare offset pagination.`)
-    }
-    if (typeof runtime.pagination !== "object" || runtime.pagination === null || Array.isArray(runtime.pagination)) throw new ConfigurationError(`CRUD() pagination for "${compiled.entity.name}" must be an object. Fix: pass { total?, totalCap?, maxOffset? }.`)
-    for (const key of Object.keys(runtime.pagination)) {
-      if (!["total", "totalCap", "maxOffset"].includes(key)) throw new ConfigurationError(`CRUD() pagination for "${compiled.entity.name}" has unknown key "${key}". Allowed: total, totalCap, maxOffset. Fix: remove "${key}".`)
-    }
-    assertOffsetPaginationSettings(`CRUD() pagination for "${compiled.entity.name}"`, runtime.pagination as Record<string, unknown>)
-  }
+  const settings = describeSettings(compiled, runtime)
+  const uncounted = Object.entries(settings.rateLimit).find(([, limit]) => limit.origin === "runtime" && limit.value!.consistency === "atomic")
+  if (uncounted && !runtime.adapterDeps.getRateLimitStore) throw new ConfigurationError(`Runtime defaults.rateLimit.${uncounted[0]} is atomic, but the runtime has no rate-limit store, so requests to "${compiled.entity.name}" could not be counted. Fix: pass adapterDeps.getRateLimitStore, or use consistency "best-effort".`)
 
   const protectedFields = runtime.update?.protectedFields
   if (protectedFields !== undefined) {
@@ -152,7 +149,7 @@ export function CRUD<
 
   // A route bound public may include only entities that declare a public read (checked here, at startup, not on a request).
   const publicRoutes = (["list", "detail"] as const).filter((route) => compiled.routes[route] !== false && isPublicRouteBinding(runtime.requestNormalization, route))
-  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined), publicRoutes)
+  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined), publicRoutes, includeBudgetOf(settings))
   const handlers = createCrudHandlersInternal({
     ...crudOptionsFor(compiled, runtime, protectedFields),
     ...(includes ? { includes } : {}),

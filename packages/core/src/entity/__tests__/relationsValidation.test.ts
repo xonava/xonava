@@ -53,7 +53,7 @@ describe("validateRelationDeclarations messages and boundaries", () => {
     ["a path deeper than the ceiling", { includes: { list: ["owner", "owner.a", "owner.a.b", "owner.a.b.c", "owner.a.b.c.d"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
     ["a path without its ancestor", { includes: { list: ["owner.a"] } }, /without its ancestor "owner"/],
     ["a deeper path without its middle ancestor", { includes: { list: ["owner", "owner.a.b"] } }, /without its ancestor "owner.a"/],
-    ["invalid include limits", { includeLimits: { maxDepth: 0 } }, 'Entity "thing" include limit "maxDepth" is not a positive integer. Fix: set it to a whole number of at least 1.'],
+    ["invalid include limits", { includeLimits: { maxDepth: 0 } }, 'Entity "thing" includeLimits.maxDepth must be a whole number from 1 to 4 (default 2), got 0.'],
   ])("refuses %s", (_label, overrides, message) => {
     expect(() => call(overrides)).toThrow(ConfigurationError)
     expect(() => call(overrides)).toThrow(message)
@@ -74,7 +74,7 @@ describe("validateRelationDeclarations messages and boundaries", () => {
 
   it("validates include limits only when they are given", () => {
     expect(() => call({ includeLimits: { maxDepth: 1 } })).not.toThrow()
-    expect(() => call({ includeLimits: { nope: 1 } })).toThrow('Entity "thing" declares unknown include limit "nope". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).')
+    expect(() => call({ includeLimits: { nope: 1 } })).toThrow('Entity "thing" includeLimits has the unknown setting "nope"')
   })
 })
 
@@ -85,15 +85,15 @@ describe("compileIncludeBudget messages", () => {
   })
 
   it.each([[null], [[]], ["x"]])("refuses limits %j", (limits) => {
-    expect(() => compileIncludeBudget("thing", limits as never)).toThrow('Entity "thing" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.')
+    expect(() => compileIncludeBudget("thing", limits as never)).toThrow('Entity "thing" includeLimits must be an object of settings. Fix: use maxDepth,')
   })
 
   it("names the key in each refusal", () => {
-    expect(() => compileIncludeBudget("thing", { bogus: 1 } as never)).toThrow('Entity "thing" declares unknown include limit "bogus". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).')
+    expect(() => compileIncludeBudget("thing", { bogus: 1 } as never)).toThrow('Entity "thing" includeLimits has the unknown setting "bogus"')
     for (const key of Object.keys(MAX_INCLUDE_BUDGET) as Array<keyof typeof MAX_INCLUDE_BUDGET>) {
-      expect(() => compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] + 1 })).toThrow(new RegExp(`include limit ${key} exceeds the maximum of ${String(MAX_INCLUDE_BUDGET[key])}`))
-      expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(new RegExp(`include limit "${key}" is not a positive integer`))
-      expect(() => compileIncludeBudget("thing", { [key]: 1.5 })).toThrow(/include limit "\w+" is not a positive integer/)
+      expect(() => compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] + 1 })).toThrow(new RegExp(`includeLimits.${key} must be a whole number from 1 to ${String(MAX_INCLUDE_BUDGET[key])} `))
+      expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(new RegExp(`includeLimits.${key} must be a whole number from 1 .*got 0`))
+      expect(() => compileIncludeBudget("thing", { [key]: 1.5 })).toThrow(/includeLimits.\w+ must be a whole number from 1 .*got 1\.5/)
       expect(compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] })[key]).toBe(MAX_INCLUDE_BUDGET[key])
     }
   })

@@ -1,5 +1,5 @@
-import { ConfigurationError, type AbacAuthorizer, type PredicateNode, type RequestContext } from "@xonava/core/domain"
-import { assertRateLimitSetting, assertReadConsistencyRoute, type CapabilityCheckConfig, type EntityRateLimitSetting, type EntityReadConsistencyRoute } from "@xonava/core/entity"
+import { assertSettings, ConfigurationError, type AbacAuthorizer, type PredicateNode, type RequestContext } from "@xonava/core/domain"
+import { assertRateLimitSetting, assertReadConsistencyRoute, CACHE_SETTING_RULES, type CacheSettings, type CapabilityCheckConfig, type EntityRateLimitSetting, type EntityReadConsistencyRoute } from "@xonava/core/entity"
 import type { ReadOnlyPersistenceProvider } from "@xonava/core/persistence"
 import type { ReadConsistencyDeclaration } from "@xonava/core/query"
 import { isContentNode, type ContractNode, type ContractSchemaLike } from "../openapi/contractSchema"
@@ -40,11 +40,8 @@ export interface ReadLoadArgs<TContract extends RouteContract = RouteContract> {
  */
 export type ReadReturns = "plain" | { readonly entity: AnyEntityDefinition; readonly at: string }
 
-export interface ReadCacheSetting {
-  /** How long an answer may be served. Default: the cache's own. */
-  readonly ttlMs?: number
-  /** A larger answer is returned and not stored. */
-  readonly maxEntryBytes?: number
+/** `ttlMs` and `maxEntryBytes` default to the runtime's `defaults.cache`. */
+export interface ReadCacheSetting extends CacheSettings {
   /** Every entity `load` reads. A write to one of them clears the answer; a write to any other entity does not. */
   readonly reads: readonly AnyEntityDefinition[]
   /** Share an answer between callers with the same permissions. Only for a `load` that does not look at who is asking. Default `false`. */
@@ -123,8 +120,7 @@ function assertReturns(where: string, returns: unknown, output: ContractSchemaLi
 function assertCache(where: string, cache: unknown, returns: ReadReturns): void {
   if (!isObject(cache)) throw new ConfigurationError(`${where}: cache must be an object, because it names the entities whose writes clear the answer. Fix: use { reads: [entity] }, or leave cache out to read live.`)
   assertKeys(`${where}: cache`, cache, CACHE_KEYS)
-  if (cache.ttlMs !== undefined) assertWholeNumber(`${where}: cache.ttlMs`, cache.ttlMs)
-  if (cache.maxEntryBytes !== undefined) assertWholeNumber(`${where}: cache.maxEntryBytes`, cache.maxEntryBytes)
+  assertSettings(`${where}: cache`, CACHE_SETTING_RULES, { ttlMs: cache.ttlMs, maxEntryBytes: cache.maxEntryBytes })
   if (cache.shareAcrossCallers !== undefined && typeof cache.shareAcrossCallers !== "boolean") throw new ConfigurationError(`${where}: cache.shareAcrossCallers must be true or false. Fix: leave it out to keep each caller's answers apart.`)
   const { reads: entities } = cache
   if (!Array.isArray(entities) || entities.length === 0) throw new ConfigurationError(`${where}: cache.reads names no entity, so no write would ever clear the answer. Fix: list every entity that load reads.`)

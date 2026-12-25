@@ -1,10 +1,11 @@
 import { ConfigurationError } from "../domain/errors"
+import { assertSettings, type SettingRules } from "../domain/settings"
 
 /**
  * Cursor pagination of an entity's list route. The cursor integrity key is a secret and belongs to the runtime
  * (`CRUD()`'s `cursorIntegrity`); everything that can be reviewed in the definition is declared here.
  */
-export interface EntityCursorPaginationConfig {
+export interface EntityCursorPaginationConfig extends EntityPageSizeConfig {
   readonly strategy: "cursor"
   /** The fields whose combination identifies one row; every cursor ordering must end with one of them (typically the primary key). */
   readonly uniqueFields: readonly string[]
@@ -14,6 +15,19 @@ export interface EntityCursorPaginationConfig {
   readonly maxCursorBytes?: number
   /** Opt-in cursor lifetime in milliseconds: issued cursors then carry an integrity-protected expiry. */
   readonly cursorTtlMs?: number
+}
+
+/** Rows a list page holds when the request names no size. */
+export const DEFAULT_LIST_PAGE_SIZE = 10
+/** The most rows one list page may hold. The repositories read no larger page, so it can only be lowered. */
+export const MAX_LIST_PAGE_SIZE = 100
+
+/** How large the pages of a list are, whichever strategy it uses. */
+export interface EntityPageSizeConfig {
+  /** Rows of a page when the request names no size (default 10). */
+  readonly pageSize?: number
+  /** The largest page a request may ask for (default and maximum 100). A larger one is refused with 400. */
+  readonly maxPageSize?: number
 }
 
 /** How a list reports its total: `exact` counts every match, `bounded` counts up to `totalCap`, `none` runs no count. */
@@ -28,7 +42,7 @@ export const DEFAULT_LIST_MAX_OFFSET = 10_000
  * Offset pagination of an entity's list route (the default strategy). Every setting is optional and can be tightened per
  * request (`?total=none`) or overridden per route through `CRUD()`.
  */
-export interface EntityOffsetPaginationConfig {
+export interface EntityOffsetPaginationConfig extends EntityPageSizeConfig {
   readonly strategy: "offset"
   /**
    * What a page reports as its total (default `"bounded"`). `"bounded"` counts at most `totalCap` rows and sets
@@ -46,16 +60,30 @@ export type EntityPaginationConfig = EntityOffsetPaginationConfig | EntityCursor
 
 const TOTAL_MODES: readonly string[] = ["exact", "bounded", "none"]
 
+/** The settings of a list that pages by offset, as the runtime, the entity and `CRUD()` may give them. */
+export type ListPaginationSettings = Omit<EntityOffsetPaginationConfig, "strategy">
+
+/** The page sizes of `pagination`, for both strategies. */
+export const PAGE_SIZE_RULES: SettingRules<EntityPageSizeConfig> = Object.freeze({
+  pageSize: { default: DEFAULT_LIST_PAGE_SIZE, min: 1, max: MAX_LIST_PAGE_SIZE },
+  maxPageSize: { default: MAX_LIST_PAGE_SIZE, min: 1, max: MAX_LIST_PAGE_SIZE },
+})
+/** `pagination` of an offset list: the default and the range of each. */
+export const OFFSET_PAGINATION_RULES: SettingRules<ListPaginationSettings> = Object.freeze({
+  total: { default: "bounded", oneOf: TOTAL_MODES },
+  totalCap: { default: DEFAULT_LIST_TOTAL_CAP, min: 1, max: 10_000_000 },
+  maxOffset: { default: DEFAULT_LIST_MAX_OFFSET, min: 0, max: 100_000_000 },
+  ...PAGE_SIZE_RULES,
+})
+const CURSOR_NUMBER_RULES: SettingRules<EntityPageSizeConfig & Pick<EntityCursorPaginationConfig, "maxCursorBytes" | "cursorTtlMs">> = Object.freeze({
+  ...PAGE_SIZE_RULES,
+  maxCursorBytes: { default: 8192, min: 1, max: 32_768 },
+  cursorTtlMs: { min: 1, max: 31_536_000_000 },
+})
+
 /** Whether a value is one of the three total modes. */
 export function isListTotalMode(value: unknown): value is EntityListTotalMode {
   return typeof value === "string" && TOTAL_MODES.includes(value)
-}
-
-/** Validates the settings an offset pagination (an entity's or a route's) may carry; `where` names the declaration in errors. */
-export function assertOffsetPaginationSettings(where: string, settings: Record<string, unknown>): void {
-  if (settings.total !== undefined && !isListTotalMode(settings.total)) throw new ConfigurationError(`${where}.total must be "exact", "bounded" or "none". Fix: set total to one of them.`)
-  if (settings.totalCap !== undefined && !(Number.isSafeInteger(settings.totalCap) && (settings.totalCap as number) > 0)) throw new ConfigurationError(`${where}.totalCap must be a positive safe integer. Fix: set totalCap to the most rows a bounded total should count.`)
-  if (settings.maxOffset !== undefined && !(Number.isSafeInteger(settings.maxOffset) && (settings.maxOffset as number) >= 0)) throw new ConfigurationError(`${where}.maxOffset must be a non-negative safe integer. Fix: set maxOffset to the deepest offset, in rows, a page may start at.`)
 }
 
 export interface EntityPaginationValidationInput {
@@ -67,8 +95,7 @@ export interface EntityPaginationValidationInput {
   readonly publicListFields: readonly string[] | undefined
 }
 
-const OFFSET_KEYS = ["strategy", "total", "totalCap", "maxOffset"]
-const CURSOR_KEYS = ["strategy", "uniqueFields", "nullableFields", "maxCursorBytes", "cursorTtlMs"]
+const CURSOR_KEYS = ["strategy", "uniqueFields", "nullableFields", ...Object.keys(CURSOR_NUMBER_RULES)]
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false
@@ -95,8 +122,8 @@ export function assertEntityPagination(input: EntityPaginationValidationInput, p
   const where = `Entity "${input.entityName}" pagination`
   if (!isPlainObject(pagination)) throw new ConfigurationError(`${where} must be an object. Fix: declare pagination as { strategy: "offset" } or { strategy: "cursor", uniqueFields: [...] }.`)
   if (pagination.strategy === "offset") {
-    for (const key of Object.keys(pagination)) if (!OFFSET_KEYS.includes(key)) throw new ConfigurationError(`${where} has unknown key "${key}" for the offset strategy. Allowed: ${OFFSET_KEYS.join(", ")}. Fix: remove "${key}", or use strategy "cursor".`)
-    assertOffsetPaginationSettings(where, pagination)
+    const { strategy: _strategy, ...settings } = pagination
+    assertSettings(where, OFFSET_PAGINATION_RULES, settings)
     return
   }
   if (pagination.strategy !== "cursor") throw new ConfigurationError(`${where}.strategy must be "offset" or "cursor". Fix: set strategy to "offset" or "cursor".`)
@@ -105,10 +132,7 @@ export function assertEntityPagination(input: EntityPaginationValidationInput, p
   const unique = fieldList(`${where}.uniqueFields`, pagination.uniqueFields, input.fields)
   if (unique.length === 0) throw new ConfigurationError(`${where}.uniqueFields must list at least one field that identifies a row. Fix: list the primary key.`)
   const nullable = pagination.nullableFields === undefined ? [] : fieldList(`${where}.nullableFields`, pagination.nullableFields, input.fields)
-  for (const key of ["maxCursorBytes", "cursorTtlMs"] as const) {
-    const value = pagination[key]
-    if (value !== undefined && !(Number.isSafeInteger(value) && (value as number) > 0)) throw new ConfigurationError(`${where}.${key} must be a positive safe integer. Fix: set ${key} to a positive integer.`)
-  }
+  assertSettings(where, CURSOR_NUMBER_RULES, Object.fromEntries(Object.keys(CURSOR_NUMBER_RULES).map((key) => [key, pagination[key]])))
   const sortColumn = input.listDefaults?.sortColumn
   if (sortColumn === undefined || !unique.includes(sortColumn)) {
     throw new ConfigurationError(`${where} needs listDefaults.sortColumn to be one of uniqueFields (${unique.join(", ")}): a list request without \`sorting\` pages by that column, and a cursor ordering must end with a unique field. Fix: set listDefaults.sortColumn to a unique field.`)

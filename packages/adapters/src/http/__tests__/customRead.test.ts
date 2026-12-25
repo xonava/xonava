@@ -324,6 +324,14 @@ describe("the cache of a custom read", () => {
     loads.count = 0
     await small("bob"); await small("bob")
     expect(loads.count).toBe(2)
+    const defaults = { cache: { ttlMs: 4321, maxEntryBytes: 5 } }
+    await reader({ cache: { reads: [orderEntity], maxEntryBytes: 10_000 } }, (runtime) => ({ ...runtime, defaults }))("bob")
+    expect(set.mock.calls.map((call) => call[2])).toContain(4321)
+    const smallByDefault = reader({}, (runtime) => ({ ...runtime, defaults }))
+    loads.count = 0
+    await smallByDefault("dan"); await smallByDefault("dan")
+    expect(loads.count).toBe(2)
+    expect(() => reader({}, (runtime) => ({ ...runtime, defaults: { cache: { ttlMs: 0 } } }))).toThrow(/defaults\.cache\.ttlMs/)
     let calls = 0
     const failing = reader({ load: async () => { calls += 1; throw new Error("down") } })
     await failing("dan"); await failing("dan")

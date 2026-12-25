@@ -1,4 +1,4 @@
-import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import type { CompiledEntityDefinition, EntitySettingDefaults, ListPaginationSettings } from "@xonava/core/entity"
 import type { CrudScopeConfig } from "../http/createFrameworkWriteHandler"
 import type { CrudRouteBindings } from "../server"
 import type { RouteContract } from "./routeContract"
@@ -20,6 +20,9 @@ export interface OpenApiCrudResource {
   readonly scope: CrudScopeConfig
   /** The `update` runtime setting given to `CRUD()`: fields a generic update refuses. */
   readonly update?: { readonly protectedFields?: readonly string[] }
+  /** The `defaults` and `pagination` runtime settings given to `CRUD()`, so the document states the limits the routes run with. */
+  readonly defaults?: EntitySettingDefaults
+  readonly pagination?: ListPaginationSettings
   /** Named examples, emitted in the document and checked against the schemas they illustrate when it is generated. */
   readonly examples?: OpenApiCrudExamples
 }

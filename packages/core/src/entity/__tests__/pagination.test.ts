@@ -29,7 +29,7 @@ describe("assertEntityPagination", () => {
     for (const bad of [null, "cursor", [], 1, Object.create({ strategy: "cursor" }) as unknown]) refuse(bad, "pagination must be an object")
     refuse({}, 'strategy must be "offset" or "cursor"')
     refuse({ strategy: "keyset" }, 'strategy must be "offset" or "cursor"')
-    refuse({ strategy: "offset", uniqueFields: ["id"] }, 'unknown key "uniqueFields" for the offset strategy')
+    refuse({ strategy: "offset", uniqueFields: ["id"] }, 'unknown setting "uniqueFields"')
     refuse(cursor({ total: "none" }), 'unknown key "total"')
     refuse(cursor({ maxOffset: 10 }), 'unknown key "maxOffset"')
     refuse(cursor({ extra: 1 }), 'unknown key "extra"')
@@ -38,7 +38,7 @@ describe("assertEntityPagination", () => {
   it("accepts the offset total, cap and depth settings", () => {
     for (const total of ["exact", "bounded", "none"]) expect(() => assertEntityPagination(base(), { strategy: "offset", total })).not.toThrow()
     expect(() => assertEntityPagination(base(), { strategy: "offset", total: "none", totalCap: 1, maxOffset: 0 })).not.toThrow()
-    expect(() => assertEntityPagination(base(), { strategy: "offset", totalCap: 10_000, maxOffset: 2 ** 53 - 1 })).not.toThrow()
+    expect(() => assertEntityPagination(base(), { strategy: "offset", totalCap: 10_000, maxOffset: 100_000_000 })).not.toThrow()
   })
 
   it("treats a setting that is explicitly undefined as not declared", () => {
@@ -46,9 +46,9 @@ describe("assertEntityPagination", () => {
   })
 
   it("refuses an offset total that is not a mode, and a cap or depth that is not an integer in range, with a Fix", () => {
-    for (const bad of ["None", "all", "", 1, null, true]) refuse({ strategy: "offset", total: bad }, 'total must be "exact", "bounded" or "none". Fix:')
-    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", totalCap: bad }, "totalCap must be a positive safe integer. Fix:")
-    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", maxOffset: bad }, "maxOffset must be a non-negative safe integer. Fix:")
+    for (const bad of ["None", "all", "", 1, null, true]) refuse({ strategy: "offset", total: bad }, "total must be one of exact, bounded, none (default bounded), got")
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", totalCap: bad }, "totalCap must be a whole number from 1 to 10000000 (default 10000), got")
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", maxOffset: bad }, "maxOffset must be a whole number from 0 to 100000000 (default 10000), got")
   })
 
   it("refuses a cursor strategy for an entity without a list route", () => {
@@ -68,7 +68,7 @@ describe("assertEntityPagination", () => {
 
   it("refuses a byte limit or lifetime that is not a positive safe integer", () => {
     for (const key of ["maxCursorBytes", "cursorTtlMs"]) {
-      for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "1000", null]) refuse(cursor({ [key]: bad }), `${key} must be a positive safe integer`)
+      for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "1000", null]) refuse(cursor({ [key]: bad }), `${key} must be a whole number from 1 to `)
     }
   })
 
@@ -108,8 +108,8 @@ describe("pagination on a defined entity", () => {
     expect(compiled.pagination).toEqual({ strategy: "cursor", uniqueFields: ["id"], nullableFields: [] })
   })
 
-  it("keeps the offset limit beside a cursor strategy", () => {
-    expect(define({ strategy: "cursor", uniqueFields: ["id"] }, { queryLimits: { maxOffset: 40 } }).compiledPagination).toStrictEqual({ strategy: "cursor", maxOffset: 40 })
+  it("has no offset limit in a cursor strategy", () => {
+    expect(define({ strategy: "cursor", uniqueFields: ["id"] }, {}).compiledPagination).toStrictEqual({ strategy: "cursor" })
   })
 
   it("refuses an invalid declaration when the entity is defined", () => {

@@ -1,5 +1,6 @@
 import type { SpanHandle } from "@xonava/core/telemetry"
-import { ConfigurationError, createAbacAuthorizer, Predicate, ValidationError, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, createAbacAuthorizer, Predicate, resolveSettings, settingValues, ValidationError, type RequestContext } from "@xonava/core/domain"
+import { assertEntitySettingDefaults, CACHE_SETTING_RULES, type CacheSettings } from "@xonava/core/entity"
 import { buildBoundedKey, securityCachePartition, securityCacheScope, serializeCacheKeyPart } from "@xonava/core/cache"
 import { buildAuditRecord } from "@xonava/core/events"
 import { withSchemaGuard } from "@xonava/core/bootstrap"
@@ -51,6 +52,7 @@ function returnedEntityAccess(read: DefinedRead<any>, runtime: CrudRuntime): (co
 export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRead<any>): FrameworkReadHandler {
   if (!isDefinedRead(read)) throw new ConfigurationError("createFrameworkReadHandler() needs a read made by defineRead(), because a copy or a cast was never checked. Fix: pass the object defineRead() returned.")
   assertFrameworkAdapterDeps(runtime.adapterDeps)
+  assertEntitySettingDefaults(runtime.defaults)
   const contract = read.contract as RouteContract
   const { routeKey, moduleKey, returns, cache, audit } = read
   const where = `Read "${contract.operationId}"`
@@ -65,6 +67,8 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
   if (read.consistency && !runtime.resolveReadPersistence) throw new ConfigurationError(`${where} declares consistency, but the runtime has no resolveReadPersistence, so nothing could prove how fresh an answer is. Fix: pass resolveReadPersistence, or remove consistency.`)
   const limit = read.rateLimit && normalizeEntityRateLimitSetting(read.rateLimit)
   if (limit?.consistency === "atomic" && !runtime.adapterDeps.getRateLimitStore) throw new ConfigurationError(`${where} declares an atomic rate limit, but the runtime has no rate-limit store, so requests could not be counted. Fix: pass adapterDeps.getRateLimitStore, or use consistency "best-effort".`)
+
+  const cacheSettings: CacheSettings = settingValues(resolveSettings<CacheSettings>(`${where} cache`, CACHE_SETTING_RULES, { runtime: runtime.defaults?.cache, declaration: { ...(cache?.ttlMs === undefined ? {} : { ttlMs: cache.ttlMs }), ...(cache?.maxEntryBytes === undefined ? {} : { maxEntryBytes: cache.maxEntryBytes }) } }))
 
   const deps = withRequestScopedAbacBundle(runtime.adapterDeps)
   const accessOf = returnedEntityAccess(read, runtime)
@@ -154,8 +158,8 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
         cacheKey,
         load,
         [...new Set(cache!.reads.flatMap((entity) => buildCrudReadTags((entity.cache as { tag: string }).tag, context, "entity")))],
-        cache!.ttlMs,
-        { ...(cache!.maxEntryBytes !== undefined ? { maxEntryBytes: cache!.maxEntryBytes } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) },
+        cacheSettings.ttlMs,
+        { ...(cacheSettings.maxEntryBytes !== undefined ? { maxEntryBytes: cacheSettings.maxEntryBytes } : {}), ...(deps.telemetry ? { telemetry: deps.telemetry } : {}) },
       )
       if (audit) {
         const { requestId, ipAddress, userAgent } = metadata

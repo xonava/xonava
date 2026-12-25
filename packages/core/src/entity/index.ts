@@ -49,6 +49,7 @@ export {
   DEFAULT_INCLUDE_BUDGET,
   MAX_INCLUDE_BUDGET,
   INCLUDE_KEYS_PER_QUERY,
+  INCLUDE_LIMIT_RULES,
   compileIncludeBudget,
 } from "./relations"
 export type {
@@ -74,3 +75,8 @@ export {
 export type { IncludeNode, IncludePlan, IncludeRoute } from "./includePlan"
 export { INCLUDE_PAGE_SIZE, prepareIncludes } from "./includeExecutor"
 export type { AuthorizedIncludeReader, IncludeReadEntry, IncludeReadPage, IncludeReadRequest, PreparedIncludes } from "./includeExecutor"
+export { assertEntitySettingDefaults, describeSettings, includeBudgetOf } from "./entitySettings"
+export type { EntitySettingDefaults, EntitySettings } from "./entitySettings"
+export { CACHE_SETTING_RULES } from "./cacheSettingRules"
+export type { CacheSettings } from "./cacheSettingRules"
+export { DEFAULT_LIST_SORT_FIELDS, QUERY_LIMIT_RULES } from "./queryLimitRules"

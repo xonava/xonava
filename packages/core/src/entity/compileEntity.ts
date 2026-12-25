@@ -11,7 +11,9 @@ import type {
   EntityDefinitionInput,
 } from "./defineEntity"
 import { ENTITY_DEFINITION_BRAND, isEntityDefinition, registerEntityDefinition } from "./brands"
-import { assertEntityQueryLimits, validateEntity } from "./validateEntity"
+import { assertSettings } from "../domain/settings"
+import { QUERY_LIMIT_RULES } from "./queryLimitRules"
+import { validateEntity } from "./validateEntity"
 import { compileEntityLifecycle, type CompiledEntityLifecycle } from "./lifecycle"
 import { compileEntityScope, type CompiledEntityScope } from "./entityScope"
 import { compileQueryBudget, type QueryBudget } from "../query/queryBudget"
@@ -162,7 +164,7 @@ export function compileEntity<
   const requirements = requiredRuntimeRequirements(definition as unknown as EntityDefinitionInput<never>)
   assertDependencies(definition.entity.name, requirements, options?.dependencies)
   const lifecycle = compileEntityLifecycle(definition.lifecycle)
-  assertEntityQueryLimits(definition.entity.name, definition.queryLimits)
+  assertSettings(`Entity "${definition.entity.name}" queryLimits`, QUERY_LIMIT_RULES, definition.queryLimits)
   const dataClassification = entityFieldClassifications(definition.entity.fields, definition.dataClassification)
   const derivedAuditClassification: AuditFieldClassifications = Object.fromEntries(Object.entries(dataClassification).map(([field, classification]) => [field, classification === "restricted" ? "omit" : classification === "confidential" ? "mask" : "include"]))
   // An explicit audit map may tighten, but never weaken, classification-derived
@@ -220,7 +222,7 @@ export function compileEntity<
       ...(definition.queryLimits?.maxCount !== undefined ? { maxCount: definition.queryLimits.maxCount } : {}),
       ...(definition.queryLimits?.maxSearchableColumns !== undefined ? { maxSearchableColumns: definition.queryLimits.maxSearchableColumns } : {}),
     },
-    compiledPagination: { strategy: definition.pagination?.strategy ?? "offset" as const, ...(definition.queryLimits?.maxOffset !== undefined ? { maxOffset: definition.queryLimits.maxOffset } : {}) },
+    compiledPagination: { strategy: definition.pagination?.strategy ?? "offset" as const, ...(definition.pagination?.strategy === "offset" && definition.pagination.maxOffset !== undefined ? { maxOffset: definition.pagination.maxOffset } : {}) },
     compiledAudit: { enabled: definition.audit !== false, guarantee: definition.audit === false ? "best-effort" : definition.audit.auditGuarantee ?? "best-effort", fieldClassification: auditFieldClassification },
     compiledCache: { enabled: definition.cache !== false, guarantee: definition.cache !== false ? "generation-qualified" as const : "none" as const },
     compiledIdempotency: { required: definition.idempotency !== false, namespace: definition.idempotency === false ? defaultEntityNamespace(definition.moduleKey, definition.entity) : definition.idempotency.namespace ?? defaultEntityNamespace(definition.moduleKey, definition.entity) },

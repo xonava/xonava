@@ -412,7 +412,7 @@ describe("compiled cache, idempotency, pagination and rate quota", () => {
   it("compiles persistence, pagination and query limits", () => {
     expect(define({}).compiledPersistence).toStrictEqual({ source: "primary", access: "read-write" })
     expect(define({}).compiledPagination).toStrictEqual({ strategy: "offset" })
-    expect(define({ queryLimits: { maxOffset: 40 } }).compiledPagination).toStrictEqual({ strategy: "offset", maxOffset: 40 })
+    expect(define({ pagination: { strategy: "offset", maxOffset: 40 } }).compiledPagination).toStrictEqual({ strategy: "offset", maxOffset: 40 })
     const limited = define({ queryLimits: { maxCount: 9, maxSearchableColumns: 2 } })
     expect(limited.compiledQuery.maxCount).toBe(9)
     expect(limited.compiledQuery.maxSearchableColumns).toBe(2)
@@ -421,7 +421,7 @@ describe("compiled cache, idempotency, pagination and rate quota", () => {
   })
 
   it("rejects invalid query limits with a configuration error before the budget is compiled", () => {
-    expect(messageOf(() => define({ queryLimits: { maxPredicateDepth: 0 } }))).toBe('Entity "person" query limit "maxPredicateDepth" is not a positive safe integer. Fix: set it to a whole number of at least 1.')
-    expect(messageOf(() => define({ queryLimits: { unknown: 1 } }))).toBe('Entity "person" declares unknown query limit "unknown". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).')
+    expect(messageOf(() => define({ queryLimits: { maxPredicateDepth: 0 } }))).toContain('Entity "person" queryLimits.maxPredicateDepth must be a whole number from 1 to 64 (default 5), got 0.')
+    expect(messageOf(() => define({ queryLimits: { unknown: 1 } }))).toContain('Entity "person" queryLimits has the unknown setting "unknown"')
   })
 })

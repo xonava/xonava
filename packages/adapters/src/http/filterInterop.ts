@@ -1,13 +1,12 @@
 import { Predicate, type PredicateNode, type PredicateOp, type PredicatePrimitive, type PredicateRangeValue, type PredicateValue } from "@xonava/core/domain"
 import type { FilterFieldMeta, FilterFieldType } from "@xonava/core/domain"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
-import type { EntitySearchStrategy } from "@xonava/core/entity"
+import { DEFAULT_LIST_SORT_FIELDS, type EntitySearchStrategy } from "@xonava/core/entity"
 import { DEFAULT_MAX_SEARCHABLE_COLUMNS, DEFAULT_MIN_SEARCH_CHARS, DEFAULT_QUERY_BUDGET, type SortSpec } from "@xonava/core/query"
 
 export type { FilterFieldMeta, FilterFieldType }
 
 export const DEFAULT_MAX_QUERY_JSON_BYTES = 64 * 1024
-export const DEFAULT_MAX_FILTER_VALUE_BYTES = 64 * 1024
 
 function assertByteBound(value: string, maxBytes: number, message: string): void {
   if (new TextEncoder().encode(value).byteLength > maxBytes) {
@@ -389,8 +388,6 @@ export interface ParseSortOptions {
   maxBytes?: number
 }
 
-export const DEFAULT_MAX_SORT_KEYS = 3
-
 export function parseSortString(sorting?: string, options: ParseSortOptions = {}): SortSpec[] | undefined {
   if (!sorting) return undefined
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
@@ -402,7 +399,7 @@ export function parseSortString(sorting?: string, options: ParseSortOptions = {}
     throw new ValidationError("Invalid sorting JSON")
   }
   if (!Array.isArray(parsed)) throw new ValidationError("Sorting must be a JSON array")
-  const maxKeys = options.maxKeys ?? DEFAULT_MAX_SORT_KEYS
+  const maxKeys = options.maxKeys ?? DEFAULT_LIST_SORT_FIELDS
   if (parsed.length > maxKeys) throw new ValidationError(`Sorting supports at most ${maxKeys} keys`)
   return parsed.map((entry, index) => {
     if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {

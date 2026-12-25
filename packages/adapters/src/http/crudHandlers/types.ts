@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { MAX_LIST_PAGE_SIZE } from "@xonava/core/entity"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -96,8 +97,8 @@ export interface AuditConfig {
 }
 export type ListDefaults = { sortColumn?: string; sortDesc?: boolean }
 export type ListPaginationConfig =
-  | ({ strategy: "offset" } & import("./listTotals").ListTotalsSettings)
-  | { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
+  | ({ strategy: "offset" } & import("@xonava/core/entity").ListPaginationSettings)
+  | import("@xonava/core/entity").EntityPageSizeConfig & { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
 export type OptimisticConcurrencyConfig<TRow extends SelectableRow> = {
   versionField?: keyof TRow & string
 }
@@ -120,8 +121,6 @@ export type ResolveReadPersistence = (args: {
 }) => Promise<ResolvedReadPersistence>
 
 export type EntityQueryLimitsWithBytes = import("@xonava/core/entity").EntityQueryLimits & {
-  maxFilterJsonBytes?: number
-  maxSortJsonBytes?: number
   maxFilterValueBytes?: number
 }
 
@@ -191,12 +190,12 @@ export const MAX_LIST_PAGE = 1_000_000
 
 export const defaultListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_LIST_PAGE).optional(),
-  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  pageSize: z.coerce.number().int().min(1).max(MAX_LIST_PAGE_SIZE).optional(),
   sorting: z.string().max(64 * 1024).optional(),
   filters: z.string().max(64 * 1024).optional(),
   cursor: z.string().max(32 * 1024).optional(),
   before: z.string().max(32 * 1024).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIST_PAGE_SIZE).optional(),
   fields: z.string().max(16 * 1024).optional(),
 })
 export const defaultIdParams = z.object({ id: z.string().uuid() }).strict()

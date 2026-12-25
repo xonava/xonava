@@ -9,7 +9,7 @@ import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization,
 type Row = { id: string; tenantId: string; name: string; version: number }
 
 /** A 25-row table behind a read-only tenant entity, served through CRUD() with the given entity pagination and runtime override. */
-function build(entityPagination: Record<string, unknown> | undefined, runtimePagination: unknown, cursor = false) {
+function build(entityPagination: Record<string, unknown> | undefined, runtimePagination: unknown, cursor = false, defaults?: unknown, runtimeOverrides: Record<string, unknown> = {}) {
   const rows: Row[] = Array.from({ length: 25 }, (_, index) => ({ id: `r${String(index).padStart(2, "0")}`, tenantId: "tenant-1", name: `n${index}`, version: 1 }))
   const select = (filter?: PredicateNode) => rows.filter((row) => !filter || evaluatePredicate(row, filter))
   const repository = {
@@ -40,6 +40,8 @@ function build(entityPagination: Record<string, unknown> | undefined, runtimePag
     getCacheAdapter: vi.fn(),
     ...(cursor ? { cursorIntegrity: { sign: async () => new Uint8Array(32), verify: async () => true } } : {}),
     ...(runtimePagination !== undefined ? { pagination: runtimePagination } : {}),
+    ...(defaults !== undefined ? { defaults } : {}),
+    ...runtimeOverrides,
   } as unknown as CrudRuntime
   return { handlers: CRUD(entity as never, runtime), repository }
 }
@@ -77,9 +79,9 @@ describe("CRUD() list totals", () => {
 
   it("refuses runtime settings that are malformed, unknown, or meant for a cursor route, at construction", () => {
     expect(() => build(undefined, { total: "sometimes" })).toThrow(ConfigurationError)
-    expect(() => build(undefined, { totalCap: 0 })).toThrow(/totalCap must be a positive safe integer/)
-    expect(() => build(undefined, { maxOffset: -1 })).toThrow(/maxOffset must be a non-negative safe integer/)
-    expect(() => build(undefined, { total: "none", nope: 1 })).toThrow(/unknown key "nope"/)
+    expect(() => build(undefined, { totalCap: 0 })).toThrow(/totalCap must be a whole number from 1/)
+    expect(() => build(undefined, { maxOffset: -1 })).toThrow(/maxOffset must be a whole number from 0/)
+    expect(() => build(undefined, { total: "none", nope: 1 })).toThrow(/unknown setting "nope"/)
     for (const bad of [null, "none", ["none"]]) expect(() => build(undefined, bad)).toThrow(/must be an object/)
     expect(() => build({ strategy: "cursor", uniqueFields: ["id"] }, { total: "none" }, true)).toThrow(/paginates by cursor.*Fix:/)
   })
@@ -90,5 +92,49 @@ describe("CRUD() list totals", () => {
     expect(response.status).toBe(200)
     expect(await response.json()).not.toHaveProperty("rowCount")
     expect(repository.countUpTo).not.toHaveBeenCalled()
+  })
+})
+
+describe("CRUD() with runtime defaults", () => {
+  it("runs a list with the application's page sizes and totals, and the entity's over them", async () => {
+    const defaults = { pagination: { pageSize: 4, maxPageSize: 8, totalCap: 6 } }
+    const plain = build(undefined, undefined, false, defaults)
+    const { body } = await list(plain.handlers)
+    expect(body.rows).toHaveLength(4)
+    expect(body).toMatchObject({ rowCount: 6, rowCountCapped: true })
+    expect((await list(plain.handlers, "?page=1&pageSize=8")).body.rows).toHaveLength(8)
+    expect((await list(plain.handlers, "?page=1&pageSize=9")).status).toBe(400)
+    const own = build({ strategy: "offset", pageSize: 7 }, { totalCap: 3 }, false, defaults)
+    expect((await list(own.handlers)).body).toMatchObject({ rowCount: 3, rows: { length: 7 } })
+  })
+
+  it("serves 10 rows, and at most 100, when nobody chose", async () => {
+    const { handlers } = build(undefined, undefined)
+    expect((await list(handlers)).body.rows).toHaveLength(10)
+    expect((await list(handlers, "?page=1&pageSize=100")).status).toBe(200)
+    expect((await list(handlers, "?page=1&pageSize=101")).status).toBe(400)
+  })
+
+  it("applies the application's query limits to a request", async () => {
+    const filters = encodeURIComponent(JSON.stringify([{ id: "id", value: ["r00", "r01", "r02"], operator: "inArray" }]))
+    expect((await list(build(undefined, undefined, false, { queryLimits: { maxFilterJsonBytes: 10 } }).handlers, `?filters=${filters}`)).status).toBe(400)
+    expect((await list(build(undefined, undefined, false, { queryLimits: { maxSortJsonBytes: 5 } }).handlers, `?sorting=${encodeURIComponent('[{"id":"id"}]')}`)).status).toBe(400)
+    expect((await list(build(undefined, undefined, false, { queryLimits: { maxCount: 24 } }).handlers)).status).toBe(400)
+    expect((await list(build(undefined, undefined, false, { queryLimits: { maxCount: 25 } }).handlers)).status).toBe(200)
+  })
+
+  it("counts a route by the application's rate limit when the entity has none", async () => {
+    const count = vi.fn(async () => ({ count: 2, resetAt: Date.now() + 1000 }))
+    const adapterDeps = { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey), resolveClientIp: () => "7.7.7.7", getRateLimitStore: async () => ({ increment: count, incrementAtomically: count }) }
+    const defaults = { rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency: "atomic" } } }
+    expect((await list(build(undefined, undefined, false, defaults, { adapterDeps }).handlers)).status).toBe(429)
+    expect(count).toHaveBeenCalledTimes(1)
+    expect((await list(build(undefined, undefined, false, undefined, { adapterDeps }).handlers)).status).toBe(200)
+    expect(() => build(undefined, undefined, false, defaults)).toThrow(/defaults\.rateLimit\.list is atomic.*no rate-limit store.*Fix:/)
+  })
+
+  it("refuses defaults that are unknown or out of range, at construction", () => {
+    expect(() => build(undefined, undefined, false, { pagination: { maxPageSize: 101 } })).toThrow(/defaults\.pagination\.maxPageSize must be a whole number from 1 to 100/)
+    expect(() => build(undefined, undefined, false, { pagnation: {} })).toThrow(/unknown setting "pagnation"/)
   })
 })

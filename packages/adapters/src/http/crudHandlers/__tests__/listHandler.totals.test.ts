@@ -187,11 +187,10 @@ describe("maxOffset", () => {
     expect(repo.findMany).toHaveBeenCalledTimes(1)
   })
 
-  it("takes the declared depth and the tighter of it and queryLimits.maxOffset", async () => {
+  it("takes the declared depth", async () => {
     expect((await listHandler(5, { maxOffset: 10 }).get("?page=3&pageSize=10")).status).toBe(400)
     expect((await listHandler(5, { maxOffset: 10 }).get("?page=2&pageSize=10")).status).toBe(200)
-    expect((await listHandler(5, { maxOffset: 50 }, { queryLimits: { maxOffset: 10 } }).get("?page=3&pageSize=10")).status).toBe(400)
-    expect((await listHandler(5, undefined, { queryLimits: { maxOffset: 50_000 } }).get("?page=200&pageSize=100")).status).toBe(200)
+    expect((await listHandler(5, { maxOffset: 50_000 }).get("?page=200&pageSize=100")).status).toBe(200)
   })
 })
 

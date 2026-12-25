@@ -493,3 +493,20 @@ describe("several modules", () => {
     }
   })
 })
+
+describe("a document of routes with runtime settings", () => {
+  const pageSizeOf = (overrides: Parameters<typeof resource>[0]) => {
+    const document = generateOpenApiDocument(compiled(resource(overrides)), OPTIONS) as unknown as { paths: Record<string, { get: { parameters: Array<{ name: string; schema: unknown }> } }> }
+    return document.paths["/orders"]!.get.parameters.find((parameter) => parameter.name === "pageSize")!.schema
+  }
+
+  it("states the page size the routes run with: default, runtime, then declaration", () => {
+    expect(pageSizeOf({})).toMatchObject({ maximum: 100, default: 10 })
+    expect(pageSizeOf({ defaults: { pagination: { pageSize: 5, maxPageSize: 50 } } })).toMatchObject({ maximum: 50, default: 5 })
+    expect(pageSizeOf({ defaults: { pagination: { pageSize: 5, maxPageSize: 50 } }, input: { pagination: { strategy: "offset", maxPageSize: 20 } } })).toMatchObject({ maximum: 20, default: 5 })
+  })
+
+  it("refuses the settings CRUD() would refuse", () => {
+    expect(() => pageSizeOf({ defaults: { pagination: { pageSize: 0 } } })).toThrow(/defaults\.pagination\.pageSize/)
+  })
+})

@@ -216,7 +216,7 @@ describe("list query parameters", () => {
 
 describe("offset limits", () => {
   it("rejects a page whose offset exceeds the maximum, accepting the boundary", async () => {
-    const { handler } = setup({ options: { queryLimits: { maxOffset: 20 } } })
+    const { handler } = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 } } })
     expect((await get(handler, q({ page: "3", pageSize: "10" }))).status).toBe(200)
     const over = await get(handler, q({ page: "4", pageSize: "10" }))
     expect(over.status).toBe(400)
@@ -227,11 +227,11 @@ describe("offset limits", () => {
 
   it("applies the same limit after a transformQuery hook rewrote the page", async () => {
     const transformQuery = async () => ({ query: { page: 9, pageSize: 10 } })
-    const { handler } = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery } } } })
+    const { handler } = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 }, crud: { list: { transformQuery } } } })
     const response = await get(handler)
     expect(response.status).toBe(400)
     expect(lastError()).toEqual(expect.objectContaining({ message: expect.stringContaining("pagination offset exceeds the configured maximum of 20. Fix: page deeper with cursor pagination") }))
-    const ok = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery: async () => ({ query: { page: 3, pageSize: 10 } }) } } } })
+    const ok = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 }, crud: { list: { transformQuery: async () => ({ query: { page: 3, pageSize: 10 } }) } } } })
     expect((await get(ok.handler)).status).toBe(200)
   })
 
@@ -389,7 +389,7 @@ describe("filters and sorting", () => {
     const sorting = JSON.stringify([{ id: "id" }, { id: "name" }])
     const { handler } = setup({ options: { queryLimits: { maxSortFields: 1 } } })
     expect((await get(handler, q({ sorting }))).status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("query exceeds maximum sort fields"))
+    expect(lastError()).toEqual(new ValidationError("Sorting supports at most 1 keys"))
     const ok = setup({ options: { queryLimits: { maxSortFields: 2 } } })
     expect((await get(ok.handler, q({ sorting }))).status).toBe(200)
   })
