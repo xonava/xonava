@@ -54,16 +54,15 @@ describe("prune", () => {
     expect(await store.prune("2031-01-01T00:00:00.000Z", 150)).toBe(50)
   })
 
-  it("keeps the rows of a tenant under a legal hold", async () => {
+  it("keeps the rows of a tenant under a legal hold, and rows of no tenant while any hold exists", async () => {
     const { binding, db } = await sqliteDatabase()
     const store = createDrizzleD1NotificationStore(db)
     await store.insert([record("ntf_a"), record("ntf_b", { tenantId: "t2" }), record("ntf_c", { tenantId: null })])
     const columns = (binding.sqlite.prepare("PRAGMA table_info(framework_governance_holds)").all() as { name: string; type: string; notnull: number; pk: number }[]).filter((column) => column.notnull === 1 || column.pk === 1 || column.name === "tenant_id")
     const values = columns.map((column) => (column.name === "tenant_id" ? "t1" : column.name === "kind" ? "tenant" : /int/i.test(column.type) ? 1 : "x"))
     binding.sqlite.prepare(`INSERT INTO framework_governance_holds (${columns.map((column) => column.name).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...values)
-    const deleted = await store.prune("2031-01-01T00:00:00.000Z", 10)
-    expect(await store.get("fscope:v1:tenant:t1", "ntf_a")).not.toBeNull()
-    expect(deleted).toBe(2)
+    expect(await store.prune("2031-01-01T00:00:00.000Z", 10)).toBe(1)
+    expect([await store.get("fscope:v1:tenant:t1", "ntf_a"), await store.get("fscope:v1:tenant:t1", "ntf_b"), await store.get("fscope:v1:tenant:t1", "ntf_c")].map((row) => row?.id)).toEqual(["ntf_a", undefined, "ntf_c"])
   })
 })
 
