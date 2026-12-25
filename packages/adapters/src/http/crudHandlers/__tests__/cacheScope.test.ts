@@ -1,3 +1,4 @@
+import { admitReadStub } from "./crudUnitHarness"
 import { describe, expect, it } from "vitest"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
@@ -114,9 +115,8 @@ function makeShared(
     entity,
     deps: options.adapterDeps,
     routes: { list: true, detail: true, create: false, update: false, delete: false },
-    enforceReadAccess: async () => bundle,
+    admitRead: admitReadStub(options, async () => bundle),
     buildReadScope: () => ({ filter: undefined, ...(readScopeKey !== undefined ? { cacheScopeKey: readScopeKey } : {}) }),
-    enforceReadRateLimit: async () => undefined,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
   } as unknown as TestShared

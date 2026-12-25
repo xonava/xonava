@@ -1,11 +1,12 @@
 import { ConfigurationError, evaluatePredicate, resolveFieldReadOverrides, FIELD_READ_DEFAULT_KEY, type PredicateNode } from "@xonava/core/domain"
 import { carryMemberships } from "@xonava/core/entity"
 import { encodeDurableFields } from "@xonava/core/persistence"
-import { validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
+import type { JsonSchema } from "@xonava/core/serialization"
 import type { AbacBundle } from "../server"
-import { compileContractSchema, type ContractSchemaLike } from "../openapi/contractSchema"
+import { compileContractSchema } from "../openapi/contractSchema"
 import type { RouteContract } from "../openapi/routeContract"
 import { projectRecordFor } from "./crudHandlers/projectRecord"
+import { assertAnswerMatches, declaredJson } from "./declaredAnswer"
 import { DEFAULT_READ_MAX_ROWS, recordSchemaAt, WHOLE_ANSWER, type DefinedRead } from "./defineRead"
 
 type Row = Record<string, unknown>
@@ -17,21 +18,7 @@ export interface ReturnedEntityAccess {
   readonly scope: PredicateNode
 }
 
-const NO_REFS = { resolve: (): undefined => undefined }
 const isRow = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value)
-
-/** The value with only the properties its schema declares. What is wrong with it otherwise is left for the check that follows. */
-function onlyDeclared(schema: ContractSchemaLike, value: unknown): unknown {
-  const { node } = schema
-  if (node.kind === "array") return Array.isArray(value) ? value.map((item) => onlyDeclared(node.item, item)) : value
-  if (!isRow(value)) return value
-  if (node.kind === "union") {
-    const branch = node.branches.find((candidate) => candidate.node.kind === "object" && validateJsonSchema(compileContractSchema(candidate.node.properties[node.discriminator]!, "read") as JsonSchema, value[node.discriminator], NO_REFS).length === 0)
-    return branch === undefined ? value : onlyDeclared(branch, value)
-  }
-  if (node.kind !== "object") return value
-  return Object.fromEntries(Object.entries(node.properties).filter(([name]) => Object.hasOwn(value, name)).map(([name, property]) => [name, onlyDeclared(property, value[name])]))
-}
 
 /**
  * Turns what `load` returned into the answer, in this order: the row limit, the field rules of the returned entity, then the
@@ -51,11 +38,7 @@ export function compileReadAnswer(read: DefinedRead<any>): (loaded: unknown, acc
       value.forEach(assertBounded)
     } else if (isRow(value)) Object.values(value).forEach(assertBounded)
   }
-  const assertMatches = (schema: JsonSchema, value: unknown, path: string): void => {
-    // Only the places are named: the values may be what a field rule is there to hide.
-    const problems = validateJsonSchema(schema, value, NO_REFS, path)
-    if (problems.length > 0) throw new ConfigurationError(`${where} loaded an answer that does not match its contract at ${[...new Set(problems.map((problem) => problem.slice(0, problem.indexOf(": "))))].slice(0, 5).join(", ")}, so callers would get something the API document does not describe. Fix: return what the output declares, or correct the output.`)
-  }
+  const assertMatches = (schema: JsonSchema, value: unknown, path: string): void => assertAnswerMatches(where, schema, value, path)
 
   /** One record as the caller may see it, and the fields the rules took away or masked. */
   const visible = (loaded: unknown, access: ReturnedEntityAccess): { readonly record: Row; readonly hidden: ReadonlySet<string> } => {
@@ -77,7 +60,7 @@ export function compileReadAnswer(read: DefinedRead<any>): (loaded: unknown, acc
     const hiddenOf: ReadonlySet<string>[] = []
     let ruled: unknown = loaded
     if (at !== undefined) {
-      if (access === undefined) throw new ConfigurationError(`${where} has no permissions for the entity it returns, so its field rules could not be applied. Fix: build the handler with createFrameworkReadHandler().`)
+      if (access === undefined) throw new ConfigurationError(`${where} has no permissions for the entity it returns, so its field rules could not be applied. Fix: build the handler with createReadHandler().`)
       const apply = (value: unknown): unknown => {
         const { record, hidden } = visible(value, access)
         hiddenOf.push(hidden)
@@ -86,8 +69,7 @@ export function compileReadAnswer(read: DefinedRead<any>): (loaded: unknown, acc
       const place = (value: unknown): unknown => Array.isArray(value) ? value.map(apply) : value === null || value === undefined ? value : apply(value)
       ruled = at === WHOLE_ANSWER ? place(loaded) : isRow(loaded) ? { ...loaded, [at]: place(loaded[at]) } : loaded
     }
-    // As it is sent: a date is its text, an undefined property is absent.
-    const answer = onlyDeclared(contract.output, JSON.parse(JSON.stringify(ruled)))
+    const answer = declaredJson(contract.output, ruled)
     if (at === undefined) {
       assertMatches(outputSchema, answer, "$")
       return { answer, records: Array.isArray(answer) ? answer.length : 1 }

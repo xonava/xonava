@@ -26,7 +26,6 @@ import {
   getRequestIp,
   loadExistingRecord,
   normalizeCrudRequest,
-  normalizeEntityRateLimitSetting,
   resolveActionScopeForContext,
   resolveOperationRequestContext,
   sameMutationVersion,
@@ -278,7 +277,7 @@ describe("framework authorization", () => {
     expect(spy.authorization[2]?.facts).toMatchObject({ scope: "platform", impersonated: false })
   })
 
-  it("passes the optional capability, bundle and action-evaluation switches only when given", async () => {
+  it("passes the optional capability and bundle only when given", async () => {
     const bundle = await allowAllAbacBundle(MODULE_KEY)
     const facts = { enabledModuleKeys: [MODULE_KEY], enabledModuleActions: { [MODULE_KEY]: ["manage"] }, enabledModuleCapabilities: { [MODULE_KEY]: ["manage"] } }
     authorizeFrameworkModule({ deps: deps(facts), moduleKey: MODULE_KEY, action: "read", context: tenantCtx(), bundle })
@@ -286,10 +285,9 @@ describe("framework authorization", () => {
     expect("capabilityKey" in plain).toBe(false)
     expect("evaluateAbacAction" in plain).toBe(false)
     expect(plain.bundle).toBe(bundle)
-    authorizeFrameworkModule({ deps: deps(facts), moduleKey: MODULE_KEY, action: "read", context: tenantCtx(), capabilityKey: "manage", bundle, evaluateAbacAction: false })
+    authorizeFrameworkModule({ deps: deps(facts), moduleKey: MODULE_KEY, action: "read", context: tenantCtx(), capabilityKey: "manage", bundle })
     const full = spy.authorization[1] as Record<string, unknown>
     expect(full.capabilityKey).toBe("manage")
-    expect(full.evaluateAbacAction).toBe(false)
     expect(() => authorizeFrameworkModule({ deps: deps(facts), moduleKey: MODULE_KEY, action: "read", context: tenantCtx() })).toThrow()
     expect("bundle" in (spy.authorization[2] as Record<string, unknown>)).toBe(false)
     expect(() => authorizeFrameworkModule({ deps: deps(facts), moduleKey: MODULE_KEY, action: "read", context: tenantCtx(), bundle: null })).toThrow()
@@ -584,18 +582,6 @@ describe("hook contexts", () => {
   })
 })
 
-describe("rate limit settings", () => {
-  it("separates the limit from its consistency and failure policy", () => {
-    expect(normalizeEntityRateLimitSetting({ max: 5, timeWindow: "1 minute", consistency: "atomic" })).toEqual({ config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" })
-    const full = normalizeEntityRateLimitSetting({ max: 5, timeWindow: "1 minute", consistency: "best-effort", failureMode: "fail-open", algorithm: "token-bucket", cost: 2 } as never)
-    expect(full).toEqual({ config: { max: 5, timeWindow: "1 minute", algorithm: "token-bucket", cost: 2 }, consistency: "best-effort", policy: { failureMode: "fail-open" } })
-    const plain = normalizeEntityRateLimitSetting({ max: 5, timeWindow: "1 minute", consistency: "atomic" })
-    for (const key of ["algorithm", "cost"]) expect(key in plain.config).toBe(false)
-    expect("policy" in plain).toBe(false)
-    expect(normalizeEntityRateLimitSetting({ max: 5, timeWindow: "1 minute", consistency: "atomic", cost: 0 } as never).config).toMatchObject({ cost: 0 })
-  })
-})
-
 describe("existing record lookup", () => {
   const optionsFor = (repo: object, over: Record<string, unknown> = {}) => baseOptions({ createPersistence: () => persistenceOf(repo), ...over })
   const row = (): Row => ({ id: "w1", tenantId: "tenant-1", version: 3, name: "n" })
@@ -666,64 +652,18 @@ describe("existing record lookup", () => {
   })
 })
 
-describe("read access and rate limits", () => {
+describe("read access", () => {
   const optionsOf = (over: Record<string, unknown> = {}) => baseOptions(over)
   const routes = { list: true, detail: true, create: false, update: false, delete: false }
-
-  it("limits reads by scope, actor, module, route and client address", async () => {
-    const getRateLimitStore = vi.fn(async () => ({}) as never)
-    const options = optionsOf({ getRateLimitStore, adapterDeps: { ...baseOptions().adapterDeps, resolveClientIp: () => "8.8.8.8" } })
-    const { enforceReadRateLimit } = createShared(options, routes, { enabled: false, key: undefined })
-    const context = await contextFor("tenant", "list")
-    await enforceReadRateLimit("list", { max: 5, timeWindow: "1 minute", consistency: "atomic", failureMode: "fail-open" } as never, new Request("https://example.test/"), context)
-    expect(spy.rate).toHaveLength(1)
-    expect(spy.rate[0]).toEqual({
-      store: await getRateLimitStore.mock.results[0]?.value,
-      key: `${context.scopeId}:actor-1:${MODULE_KEY}:list:8.8.8.8`,
-      config: { max: 5, timeWindow: "1 minute" },
-      consistency: "atomic",
-      policy: { failureMode: "fail-open" },
-      io: { signal: expect.any(AbortSignal) },
-    })
-  })
-
-  it("skips enforcement without a setting, and uses the cache-backed store for best-effort limits", async () => {
-    const adapter = {} as never
-    const getCacheAdapter = vi.fn(async () => adapter)
-    const getRateLimitStore = vi.fn(async () => ({}) as never)
-    const { enforceReadRateLimit } = createShared(optionsOf({ getCacheAdapter, getRateLimitStore }), routes, { enabled: false, key: undefined })
-    const context = await contextFor("tenant", "detail")
-    await enforceReadRateLimit("detail", undefined, new Request("https://example.test/"), context)
-    expect(spy.rate).toHaveLength(0)
-    await enforceReadRateLimit("detail", { max: 1, timeWindow: "1 minute", consistency: "best-effort" } as never, new Request("https://example.test/"), context)
-    expect(getCacheAdapter).toHaveBeenCalledOnce()
-    expect(getRateLimitStore).not.toHaveBeenCalled()
-    expect((spy.rate[0]?.store as object).constructor.name).toBe("CacheBackedRateLimitStore")
-    expect(spy.rate[0]?.key).toBe(`${context.scopeId}:actor-1:${MODULE_KEY}:detail:unknown`)
-    expect(spy.rate[0]?.consistency).toBe("best-effort")
-  })
-
-  it("needs no atomic store for best-effort read limits", async () => {
-    const adapter = {} as never
-    const { enforceReadRateLimit } = createShared(optionsOf({ getCacheAdapter: async () => adapter }), routes, { enabled: false, key: undefined })
-    await expect(enforceReadRateLimit("list", { max: 1, timeWindow: "1 minute", consistency: "best-effort" } as never, new Request("https://example.test/"), await contextFor("tenant", "list"))).resolves.toBeUndefined()
-    expect(spy.rate).toHaveLength(1)
-  })
-
-  it("requires an atomic store for atomic read limits", async () => {
-    const { enforceReadRateLimit } = createShared(optionsOf(), routes, { enabled: false, key: undefined })
-    await expect(enforceReadRateLimit("list", { max: 1, timeWindow: "1 minute", consistency: "atomic" } as never, new Request("https://example.test/"), await contextFor("tenant", "list"))).rejects.toEqual(new ConfigurationError("Atomic rate limiting requires an atomic rate-limit store"))
-  })
 
   it("authorizes reads against the verified bundle and returns it", async () => {
     const options = optionsOf()
     const { enforceReadAccess } = createShared(options, routes, { enabled: false, key: undefined })
     const context = await contextFor("tenant", "list")
-    const bundle = await enforceReadAccess(new Request("https://example.test/"), context)
+    const bundle = await enforceReadAccess(context)
     expect(bundle?.moduleKey).toBe(MODULE_KEY)
     const input = spy.authorization[0] as Record<string, unknown>
     expect(input.action).toBe("read")
-    expect(input.evaluateAbacAction).toBe(false)
     expect(input.moduleKey).toBe(MODULE_KEY)
     expect("capabilityKey" in input).toBe(false)
   })
@@ -731,27 +671,26 @@ describe("read access and rate limits", () => {
   it("passes the capability key when capability mode is on, and fails closed without a bundle", async () => {
     const { enforceReadAccess } = createShared(optionsOf(), routes, { enabled: true, key: "manage" })
     const context = await contextFor("tenant", "list")
-    await enforceReadAccess(new Request("https://example.test/"), context)
+    await enforceReadAccess(context)
     expect(spy.authorization[0]?.capabilityKey).toBe("manage")
     const base = baseOptions()
     const missing = createShared(optionsOf({ adapterDeps: { ...base.adapterDeps, resolveAbacBundle: async () => null } }), routes, { enabled: false, key: undefined })
-    await expect(missing.enforceReadAccess(new Request("https://example.test/"), context)).rejects.toEqual(new ForbiddenError("ABAC authorization bundle unavailable"))
+    await expect(missing.enforceReadAccess(context)).rejects.toEqual(new ForbiddenError("ABAC authorization bundle unavailable"))
     const unverified = createShared(optionsOf({ adapterDeps: { ...base.adapterDeps, resolveAbacBundle: async () => ({ defaultEffect: "deny", securityDigest: "x" }) } }), routes, { enabled: false, key: undefined })
-    await expect(unverified.enforceReadAccess(new Request("https://example.test/"), context)).rejects.toThrow("ABAC bundle is not a verified production bundle")
+    await expect(unverified.enforceReadAccess(context)).rejects.toThrow("ABAC bundle is not a verified production bundle")
   })
 
-  it("refuses anonymous reads of capability-gated modules, and lets public ones through", async () => {
-    const context = asAnonymous(await contextFor("tenant", "list"))
-    const gated = createShared(optionsOf(), routes, { enabled: true, key: "manage" })
-    await expect(gated.enforceReadAccess(new Request("https://example.test/"), context)).rejects.toEqual(new ForbiddenError("This operation is not permitted"))
+  it("judges a public read by its own policies and only as the anonymous caller", async () => {
     const resolve = vi.fn()
-    const base = baseOptions()
-    const open = createShared(optionsOf({ adapterDeps: { ...base.adapterDeps, resolveAbacBundle: resolve } }), routes, { enabled: false, key: undefined })
-    await expect(open.enforceReadAccess(new Request("https://example.test/"), context)).rejects.toEqual(new ForbiddenError("An ABAC policy bundle is required for this operation"))
+    const { enforceReadAccess } = createShared(optionsOf({ adapterDeps: { ...baseOptions().adapterDeps, resolveAbacBundle: resolve } }), routes, { enabled: true, key: "manage" })
+    const bundle = await allowAllAbacBundle(MODULE_KEY)
+    const publicAccess = { bundle } as never
+    const context = await contextFor("tenant", "list")
+    expect(await enforceReadAccess(asAnonymous(context), publicAccess)).toBe(bundle)
+    // The caller's own permissions and the capability of the signed-in routes have no part in it.
     expect(resolve).not.toHaveBeenCalled()
-    const input = spy.authorization.at(-1) as Record<string, unknown>
-    expect(input.evaluateAbacAction).toBe(false)
-    expect("bundle" in input).toBe(false)
+    expect("capabilityKey" in spy.authorization.at(-1)!).toBe(false)
+    await expect(enforceReadAccess(context, publicAccess)).rejects.toThrow("runs only as the anonymous principal")
   })
 
   it("builds the read scope from the bundle, or an open scope without one", async () => {

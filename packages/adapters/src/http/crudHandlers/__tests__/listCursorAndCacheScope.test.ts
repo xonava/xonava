@@ -1,3 +1,4 @@
+import { admitReadStub } from "./crudUnitHarness"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -51,9 +52,8 @@ function shared(descriptor: EntityDescriptor<Row>): Shared {
     entity: descriptor,
     deps: options.adapterDeps,
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: async () => undefined,
+    admitRead: admitReadStub(options, async () => undefined),
     buildReadScope: () => ({ filter: undefined }),
-    enforceReadRateLimit: async () => undefined,
     buildReadTags: () => [],
     resolveDefaultSort: () => [{ field: "id", direction: "asc" }],
   } as unknown as Shared

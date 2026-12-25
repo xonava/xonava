@@ -128,7 +128,8 @@ export function deserializeResponse(serialized: SerializedResponse): Response {
   if (new TextEncoder().encode(serialized.body).byteLength > MAX_SERIALIZED_RESPONSE_BODY_BYTES) {
     throw new Error("Idempotency response body is too large")
   }
-  return new Response(serialized.body, {
+  // A status that has no body refuses even an empty one.
+  return new Response([204, 205, 304].includes(serialized.status) ? null : serialized.body, {
     status: serialized.status,
     headers,
   })

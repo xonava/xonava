@@ -1,8 +1,11 @@
-import type { CompiledEntityDefinition, EntityCursorPaginationConfig } from "@xonava/core/entity"
+import { ConfigurationError } from "@xonava/core/domain"
+import { entityGateFor, type CompiledEntityDefinition, type EntityCursorPaginationConfig } from "@xonava/core/entity"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 import { withDurableAbacGuard } from "../durableAbac"
 import { withRequestScopedAbacBundle } from "../requestScopedAbac"
 import type { CrudRuntime } from "../crud"
+import { compileRouteGates } from "../routeGates"
+import { isPublicRouteBinding } from "./publicRead"
 import type { CrudOptions } from "./types"
 import type { ListPaginationConfig } from "./types"
 import type { ListTotalsSettings } from "./listTotals"
@@ -27,9 +30,6 @@ export function crudOptionsFor(
      policy: compiled.policy,
      cache: compiled.cache === false ? { enabled: false, tag: compiled.entity.name, keyPrefix: compiled.entity.name } : { enabled: true, ...compiled.cache },
     getCacheAdapter: runtime.getCacheAdapter,
-    ...(runtime.adapterDeps.getRateLimitStore
-      ? { getRateLimitStore: runtime.adapterDeps.getRateLimitStore }
-      : {}),
      createPersistence: runtime.createPersistence,
      ...(runtime.live ? { live: runtime.live } : {}),
       ...(runtime.auditSinkFactory ? { auditSinkFactory: runtime.auditSinkFactory } : {}),
@@ -62,6 +62,19 @@ export function crudOptionsFor(
         : { pagination: offsetPaginationOf(compiled.pagination, runtime.pagination) }),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   }
+}
+
+/** The flag and quota of each enabled route. A setting without its service on the runtime is refused here, at startup. */
+export function entityGates(compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>, runtime: CrudRuntime): NonNullable<CrudOptions<any>["gates"]> {
+  const routes = ["list", "detail", "create", "update", "delete"] as const
+  return Object.fromEntries(routes.filter((route) => compiled.routes[route] !== false).map((route) => {
+    const where = `Entity "${compiled.entity.name}" route ${route}`
+    const quota = entityGateFor(compiled.quota, route)
+    if (quota?.per === "principal" && isPublicRouteBinding(runtime.requestNormalization, route)) {
+      throw new ConfigurationError(`${where} is public and counts its quota for each principal, but every anonymous caller is the same principal. Fix: use per: "scope", and a rate limit for each address.`)
+    }
+    return [route, compileRouteGates(where, { flag: entityGateFor(compiled.flag, route), quota }, runtime, runtime.adapterDeps.telemetry)]
+  }))
 }
 
 /** The handler pagination of an offset list: the entity's settings, each overridden by the runtime's when it names one. */

@@ -27,7 +27,15 @@ describe("include equals separate authorized reads", () => {
     for (const org of orgs) for (const post of posts) for (const user of users) {
       it(`${tenantId}: org(${org.label}) post(${post.label}) user(${user.label})`, async () => {
         const h = harness({ tenantId, policies: { organization: org.policy, post: post.policy, user: user.policy } })
-        const included = await json(await h.handlers.user.list(h.get("/users?include=org,posts,posts.author&pageSize=50")))
+        const response = await h.handlers.user.list(h.get("/users?include=org,posts,posts.author&pageSize=50"))
+        // A caller who may read none of an entity is refused by its own routes, and by a list that includes it.
+        if ([org, post, user].some(({ policy }) => policy.noRead)) {
+          const separate = await Promise.all([h.handlers.organization.list(h.get("/organizations")), h.handlers.post.list(h.get("/posts")), h.handlers.user.list(h.get("/users"))])
+          expect(separate.map(({ status }) => status)).toEqual([org, post, user].map(({ policy }) => policy.noRead ? 403 : 200))
+          expect(response.status).toBe(403)
+          return
+        }
+        const included = await json(response)
         const plain = await json(await h.handlers.user.list(h.get("/users?pageSize=50")))
         const separatePosts = (await json(await h.handlers.post.list(h.get("/posts?pageSize=50")))).rows as Row[]
         const readOrg = async (id: string) => { const response = await h.handlers.organization.detail(h.get(`/organizations/${id}`), { id }); return response.status === 200 ? await json(response) : null }

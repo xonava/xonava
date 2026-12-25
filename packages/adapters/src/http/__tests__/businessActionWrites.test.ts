@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { bindAbacSecurityDigest, ConfigurationError, type RequestContext } from "@xonava/core/domain"
 import type { AuditRecord, IdempotencyPort, OutboxRecord, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
@@ -120,7 +120,7 @@ function setup(options: Options = {}) {
     resolveModuleAuthorizationFacts: options.facts ?? allowAllModuleFacts,
     createIdempotencyPort: <TResult>() => idem.port as unknown as IdempotencyPort<TResult>,
   }
-  const build = () => createFrameworkWriteHandler({
+  const build = () => createWriteRoute({
     adapterDeps: deps,
     requestNormalization: options.normalization ?? bindings(options.tenant),
     scope: { scope: options.tenant ? "tenant" : "platform" },
@@ -245,8 +245,8 @@ describe("business action writes", () => {
     const bucket = async (key: string) => { increments.push(key); return { count: 1, resetAt: Date.now() + 60_000 } }
     const rateLimitStore = { increment: bucket, incrementAtomically: bucket }
     const { deps, store } = setup()
-    const handler = createFrameworkWriteHandler({
-      adapterDeps: deps,
+    const handler = createWriteRoute({
+      adapterDeps: { ...deps, getRateLimitStore: async () => rateLimitStore },
       requestNormalization: bindings(),
       scope: { scope: "platform" },
       moduleKey: MODULE,
@@ -255,7 +255,6 @@ describe("business action writes", () => {
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => store.persistence,
       rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" },
-      getRateLimitStore: async () => rateLimitStore,
       definition: { key: `${MODULE}.approve`, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
       validation: { body: passthrough },
       resolveInput: async () => ({}),
@@ -263,7 +262,7 @@ describe("business action writes", () => {
     const response = await handler(new Request("https://example.test/x", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }))
     expect(response.status, await response.clone().text()).toBe(200)
     expect(increments.length).toBeGreaterThan(0)
-    expect(increments[0]).toContain(`:${MODULE}:approve:`)
+    expect(increments[0]).toContain(`:${MODULE}:crud:approve:`)
   })
 
   it("a rollback in the business action leaves no audit or outbox rows", async () => {

@@ -1,3 +1,4 @@
+import { admitReadStub } from "./crudUnitHarness"
 import { describe, expect, it } from "vitest"
 import type { EntityDescriptor, PersistenceProvider, ReadOnlyPersistenceProvider } from "@xonava/core/persistence"
 import { createDetailHandler } from "../detail"
@@ -112,9 +113,8 @@ function makeShared(overrides: {
     entity,
     deps: options.adapterDeps,
     routes: { list: true, detail: true, create: false, update: false, delete: false },
-    enforceReadAccess: async () => abacBundle,
+    admitRead: admitReadStub(options as never, async () => abacBundle),
     buildReadScope: () => ({ filter: undefined }),
-    enforceReadRateLimit: async () => undefined,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
   } as unknown as TestShared

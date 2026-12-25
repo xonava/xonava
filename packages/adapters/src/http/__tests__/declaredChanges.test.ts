@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Predicate } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { createInMemoryLiveBus, type LiveBus } from "@xonava/core/live"
-import { createFrameworkReadHandler } from "../createFrameworkReadHandler"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createReadHandler } from "../createReadHandler"
+import { createWriteRoute } from "../writeRoute"
 import { allowUnrestricted } from "./allowUnrestricted"
-import { orderRead, reported, request, withRoute } from "./customReadFixture"
+import { orderContract, orderRead, reported, request, withRoute } from "./customReadFixture"
 import { liveWorld, orderEntity, orderInput, type Order } from "./liveQueryFixture"
 
 const noteEntity = defineEntity({ ...orderInput, entity: { ...orderInput.entity, name: "Note" }, cache: { tag: "note", keyPrefix: "note" } } as never)
@@ -32,7 +32,7 @@ beforeEach(() => {
 
 type Over = Record<string, unknown>
 const args = (over: Over = {}, tenant = "t1") => {
-  const runtime = withRoute(world.apps[tenant]!.runtime, "retitle", { method: "POST", pathTemplate: "/orders/:id/retitle", operationKey: "sales.retitle", mutation: { allowed: true } } as never)
+  const runtime = withRoute(world.apps[tenant]!.runtime, { operationId: "retitle", method: "POST", path: "/orders/{id}/retitle" }, { operationKey: "sales.retitle", mutation: { allowed: true } } as never)
   return {
     adapterDeps: runtime.adapterDeps, requestNormalization: runtime.requestNormalization, routeKey: "retitle", scope: { scope: "tenant" }, moduleKey: "sales", action: "update", skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: false, cache: true }, createPersistence: runtime.createPersistence, getCacheAdapter: runtime.getCacheAdapter,
@@ -49,7 +49,7 @@ const args = (over: Over = {}, tenant = "t1") => {
   } as never
 }
 const writer = (over: Over = {}) => {
-  const handler = createFrameworkWriteHandler(args(over))
+  const handler = createWriteRoute(args(over))
   return async (key = "k-1") => (await handler(request("/orders/1/retitle", { cookie: "user=alice", "idempotency-key": key }, { method: "POST" }))).status
 }
 const clears = () => log.filter((entry) => entry.startsWith("clear"))
@@ -57,7 +57,7 @@ const signals = () => log.filter((entry) => entry.startsWith("signal"))
 
 describe("changes on a write handler", () => {
   it("clears the cached answers, then signals, so a refetch gets the new answer", async () => {
-    const read = createFrameworkReadHandler(withRoute(world.apps.t1!.runtime, "titled"), orderRead())
+    const read = createReadHandler(withRoute(world.apps.t1!.runtime, orderContract()), orderRead())
     const titles = async () => (await (await read(request("/custom/titled", { cookie: "user=alice" }))).json() as { items: Order[] }).items.map(({ title }) => title)
     expect(await titles()).toEqual(["old"])
     expect((await world.call("alice", "GET")).body.rows![0]!.title).toBe("old")
@@ -131,7 +131,7 @@ describe("changes on a write handler", () => {
     const changes = vi.fn(async () => [{ entity: orderEntity, ids: ["1"] }, { entity: noteEntity }, { entity: uncached }])
     expect(await writer({ changes })()).toBe(200)
     expect(changes).toHaveBeenCalledTimes(1)
-    expect(changes).toHaveBeenCalledWith({ validated: expect.anything(), context: expect.objectContaining({ scopeId: expect.any(String) }) })
+    expect(changes).toHaveBeenCalledWith({ input: { params: undefined, query: undefined, body: undefined }, context: expect.objectContaining({ scopeId: expect.any(String) }) })
     expect(clears().join()).toContain("note")
     expect(signals().join()).toContain("sales%3AOrder")
     expect(signals().join()).toContain("sales%3ANote")
@@ -177,6 +177,6 @@ describe("changes on a write handler", () => {
     ["a cached entity without a cache adapter", { getCacheAdapter: undefined }, /without a cache adapter provider/],
     ["an operation that keeps no receipt", { definition: { key: "sales.retitle", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({}) }, resolveResourceIdentity: undefined, recoverCommittedResponse: undefined }, /idempotency mode "forbidden"/],
   ])("refuses %s when the handler is built", (_name, over, message) => {
-    expect(() => createFrameworkWriteHandler(args(over))).toThrow(message)
+    expect(() => createWriteRoute(args(over))).toThrow(message)
   })
 })

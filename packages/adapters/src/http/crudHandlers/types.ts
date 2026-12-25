@@ -17,7 +17,7 @@ import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../
 import type {
   CrudScopeConfig,
   ScopedFrameworkValidatedContext,
-} from "../createFrameworkWriteHandler"
+} from "../writeRoute"
 import type { FilterFieldMeta } from "@xonava/core/domain"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 
@@ -141,13 +141,14 @@ export interface CrudOptions<
   policy: CapabilityCheckConfig
   cache: { enabled?: boolean } & import("@xonava/core/entity").EntityCacheConfig
   getCacheAdapter: () => Promise<CacheAdapter>
-  getRateLimitStore?: () => Promise<import("@xonava/core/rate-limit").RateLimitStore>
   createPersistence: (context: RequestContext) => PersistenceProvider
   auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities: RuntimeCapabilities
   validation?: ValidationSchemas
   rateLimit?: RateLimitConfigs
+  /** The entity's flag and quota per enabled route, bound to the runtime's services. */
+  gates?: Partial<Record<keyof CrudRoutesConfig, import("../routeGates").RouteGates>>
   crud?: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes?: Partial<CrudRoutesConfig>
   audit?: AuditConfig
@@ -236,22 +237,17 @@ export type CrudShared<
   /** The tags a cached read depends on; a detail read passes the row id. */
   buildReadTags: (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => string[]
   /** The live signal of this entity's write handlers; present when the entity opted in. */
-  writeLive?: import("../createFrameworkWriteHandler").WriteHandlerLive<unknown>
+  writeLive?: import("../writeRoute").WriteHandlerLive<unknown>
   resolveDefaultSort: () =>
     import("@xonava/core/query").SortSpec[] | undefined
-  enforceReadRateLimit: (
-    route: "list" | "detail",
-    config:
-      import("@xonava/core/entity").EntityRateLimitSetting | undefined,
-    request: Request,
-    context: RequestContext
-  ) => Promise<void>
+  /** Admission of the list and the detail route. */
+  admitRead: import("./readAdmission").AdmitRead
+  /** The read permission of this entity for a request that reaches it through another route. */
   enforceReadAccess: (
-    request: Request | undefined,
     context: RequestContext,
     /** Present for a public route: the read runs as the anonymous principal under the declared public policies. */
     publicAccess?: import("./publicRead").PublicReadAccess,
-  ) => Promise<import("../../server").AbacBundle | undefined>
+  ) => Promise<import("../../server").AbacBundle>
   buildReadScope: (bundle: import("../../server").AbacBundle | undefined) => {
     filter:
       import("@xonava/core/domain").PredicateNode | undefined
