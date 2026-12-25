@@ -136,6 +136,25 @@ describe("live connections over ws", () => {
     expect(hub.connectionCount).toBe(1)
   })
 
+  it("counts control frames in windows of 10 seconds, 100 in each", async () => {
+    let now = 50_000
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now); cleanups.push(() => clock.mockRestore())
+    const { open } = await world()
+    const client = await open(); let pongs = 0; client.ws.on("pong", () => { pongs += 1 })
+    const burst = (count: number) => { for (let index = 0; index < count; index += 1) client.ws.ping() }
+    burst(100); await expect.poll(() => pongs).toBe(100)
+    now += 10_000; burst(100); await expect.poll(() => pongs).toBe(200)
+    now += 9_999; burst(1); await expect.poll(() => client.closed).toBe(1006); expect(pongs).toBe(200)
+  })
+
+  it("accepts the ends of the range of closeTimeoutMs, and only an absolute path", async () => {
+    const { hub } = await world()
+    const create = (given: Partial<NodeLiveOptions>) => () => createNodeLiveEndpoint({ hub, path: "/live", origin: "https://api.example.com", allowedOrigins: [ORIGIN], resolveContext: async () => contextOf("u1"), ...given })
+    for (const closeTimeoutMs of [1, 600_000]) expect(create({ closeTimeoutMs })).not.toThrow()
+    for (const closeTimeoutMs of [0, 600_001, 1.5]) expect(create({ closeTimeoutMs })).toThrow("closeTimeoutMs must be")
+    for (const path of ["live", "a/live", "/live?x", "/live#x", undefined as never]) expect(create({ path })).toThrow("path must start with /")
+  })
+
   it("closes a client that does not read, and frees what waited", async () => {
     const { open, hub, publish } = await world({ hub: { limits: { outboundBytes: 1_024 }, timings: { coalesceMs: 0 } } })
     const { ws } = await open(); send(ws, { type: "subscribe", sub: "a", topic: "orders", params: { id: "o1" } }); await new Promise((resolve) => setTimeout(resolve, 50))
