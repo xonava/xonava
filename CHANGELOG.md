@@ -7,6 +7,18 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.14.1] — 2026-12-25
+
+A permission fix. No migration and no change to your code. **Upgrade if you use `createAbacBundleCache` and any policy has a
+`startsAt` or `endsAt`.**
+
+### Fixed
+
+- `createAbacBundleCache`, called without `at`, went on using a policy after its `endsAt` had passed, and did not start using one
+  when its `startsAt` arrived, until the bundle left the cache or the process restarted. A permission that was given for a limited
+  time therefore stayed in force. The cache now notices when a policy starts or ends. `createAbacBundle` was not affected, and nor
+  were policies without dates. Present since 0.9.0.
+
 ## [0.14.0] — 2026-12-25
 
 Live updates. Clients are told when something changed, people have a notification inbox, and libSQL is a supported database
