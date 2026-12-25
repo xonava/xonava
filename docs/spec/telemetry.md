@@ -142,6 +142,9 @@ interface MetricsPort {
 | `xonava.cache.lookups` | counter, {lookup} | `xonava.cache.result` | every `get` and `getOrSet`: `hit`, `miss`, `stale` (invalidated while read), `bypass` (the backend could not be read) |
 | `xonava.queue.depth` | gauge, {item} | `xonava.queue` (`jobs`, `workflows`, `outbox`) | `collectQueueMetrics` |
 | `xonava.queue.oldest_age` | gauge, s | `xonava.queue` | `collectQueueMetrics`; 0 for an empty queue |
+| `xonava.live.connections` | gauge, {connection} | none | open live connections of this process ([live.md](live.md)) |
+| `xonava.live.connections.closed` | counter, {connection} | `xonava.outcome`: the close reason, or `client` | every closed live connection |
+| `xonava.live.signals` | counter, {signal} | none | every signal sent to a client |
 | `xonava.db.duration` | histogram, s | none | reserved; nothing records it yet |
 
 `guardMetrics` wraps every port: it drops a metric outside `METRIC_NAMES`, a label the metric does not declare, a value that is not an identifier (`A-Z a-z 0-9 _ . : / -`, at most 128 characters) and a negative or non-finite number; a label key that reaches 500 distinct values records later new ones as `_OTHER`. A port that throws, rejects or never settles changes no result. No label carries a tenant, user, record id or free text.

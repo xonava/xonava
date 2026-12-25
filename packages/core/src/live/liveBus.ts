@@ -1,6 +1,9 @@
 import type { IoContext } from "../operation/deadline"
 import { assertIoActive } from "../operation/deadline"
 import { systemClock, type Clock } from "../kernel/clock"
+import { FrameworkCoreError } from "../domain/errors"
+import { waitForBestEffort } from "../resilience/bestEffort"
+import { emitTelemetry, type TelemetryPort } from "../telemetry/telemetry"
 import { validateLiveBatch } from "./liveMessage"
 
 /** A signal that something changed. It carries no data: the client reads again through the normal, authorized route. */
@@ -44,4 +47,21 @@ export function createInMemoryLiveBus(options: { readonly clock?: Clock } = {}):
       return async () => { listeners.delete(key) }
     },
   })
+}
+
+/**
+ * Publishes after the work is done, and never fails or holds it back: a bus that fails or does not answer is reported to telemetry,
+ * and the wait is bounded. Call it after the commit.
+ */
+export async function publishLiveSignals(
+  bus: Pick<LiveBus, "publish">,
+  scopeId: string,
+  messages: readonly LiveMessage[],
+  options: { readonly telemetry?: TelemetryPort; readonly clock?: Clock } = {},
+): Promise<void> {
+  try {
+    await waitForBestEffort(bus.publish(scopeId, messages))
+  } catch (error) {
+    emitTelemetry(options.telemetry, { name: "live.publish.failed", severity: "warn", timestamp: (options.clock ?? systemClock).now(), attributes: { errorCode: error instanceof FrameworkCoreError ? error.code : "UNKNOWN" } })
+  }
 }

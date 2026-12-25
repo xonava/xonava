@@ -46,6 +46,9 @@ describe("the metric list", () => {
       "cacheLookups xonava.cache.lookups counter {lookup} xonava.cache.result",
       "queueDepth xonava.queue.depth gauge {item} xonava.queue",
       "queueOldestAge xonava.queue.oldest_age gauge s xonava.queue",
+      "liveConnections xonava.live.connections gauge {connection} ",
+      "liveConnectionsClosed xonava.live.connections.closed counter {connection} xonava.outcome",
+      "liveSignals xonava.live.signals counter {signal} ",
       "databaseDuration xonava.db.duration histogram s ",
     ])
   })

@@ -1,4 +1,5 @@
 import { ConfigurationError, ValidationError } from "../domain/errors"
+import { waitForBestEffort } from "../resilience/bestEffort"
 import type { LiveBus, LiveMessage } from "./liveBus"
 
 export const MAX_LIVE_SCOPE_ID_LENGTH = 1024
@@ -96,7 +97,7 @@ function revocationMessage(target: LiveRevocation): LiveMessage {
  */
 export async function revokeLiveConnections(bus: Pick<LiveBus, "publish">, target: LiveRevocation): Promise<void> {
   const message = revocationMessage(target)
-  await bus.publish(target.scopeId, [message])
+  await waitForBestEffort(bus.publish(target.scopeId, [message]))
 }
 
 /**
