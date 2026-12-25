@@ -505,21 +505,21 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
   ])
 
   const notifications = table(names.notifications, {
-    id: ascii("id", 64).primaryKey(),
+    id: id("id", 64).primaryKey(),
     scopeId: ascii("scope_id", 512).notNull(),
     tenantId: id("tenant_id", 255),
     recipientId: id("recipient_id", 255).notNull(),
-    type: ascii("type", 100).notNull(),
+    type: id("type", 100).notNull(),
     payloadVersion: int("payload_version").notNull(),
     payload: text("payload").notNull(),
     subjectType: id("subject_type", 128),
     subjectId: id("subject_id", 255),
     dedupeKey: id("dedupe_key", 255).notNull(),
-    folder: ascii("folder", 16).notNull(),
+    folder: id("folder", 16).notNull(),
     unread: int("unread").notNull(),
-    createdAt: ascii("created_at", 32).notNull(),
-    readAt: ascii("read_at", 32),
-    expiresAt: ascii("expires_at", 32).notNull(),
+    createdAt: id("created_at", 32).notNull(),
+    readAt: id("read_at", 32),
+    expiresAt: id("expires_at", 32).notNull(),
   }, (t) => [
     uniqueIndex(`${names.notifications}_dedupe_uq`).on(t.scopeId, t.recipientId, t.type, t.dedupeKey),
     index(`${names.notifications}_folder_idx`).on(t.scopeId, t.recipientId, t.folder, t.id),
@@ -531,10 +531,10 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     scopeId: ascii("scope_id", 512).notNull(),
     tenantId: id("tenant_id", 255),
     recipientId: id("recipient_id", 255).notNull(),
-    type: ascii("type", 100).notNull(),
-    channel: ascii("channel", 50).notNull(),
+    type: id("type", 100).notNull(),
+    channel: id("channel", 50).notNull(),
     enabled: int("enabled").notNull(),
-    updatedAt: ascii("updated_at", 32).notNull(),
+    updatedAt: id("updated_at", 32).notNull(),
   }, (t) => [primaryKey({ columns: [t.scopeId, t.recipientId, t.type, t.channel] })])
 
   const approvals = table(names.approvals, {

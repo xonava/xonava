@@ -47,7 +47,7 @@ const issued = new WeakSet<object>()
 /** True only for a value `defineNotification` returned: a copy, a cast or a JSON round trip was not validated. */
 export const isNotificationDefinition = (value: unknown): value is NotificationDefinition => issued.has(value as object)
 
-const refuse = (type: string, message: string, fix: string): never => { throw new ConfigurationError(`Notification ${type} ${message} Fix: in its definition, ${fix}.`) }
+const refuse = (type: string, message: string, fix: string): never => { throw new ConfigurationError(`The definition of notification ${type} is refused: it ${message} Fix: in its definition, ${fix}.`) }
 
 /** Whole days within the limit, for a definition or the service default. */
 export function assertRetentionDays(days: unknown, owner: string): number {
