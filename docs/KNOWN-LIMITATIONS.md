@@ -810,3 +810,21 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   close that comes from a revocation or an alarm about ten seconds late, also without this adapter. Nothing is sent on the connection
   in that time. Whether a deployed Worker behaves the same is not known.
 - There is no adapter for MySQL as a bus, and none for a message broker.
+
+**Live entities**
+
+- **Only the writes in the [guide](guides/live-updates.md#which-writes-signal) signal.** Raw SQL, other systems, migrations and restores
+  do not, and a job or workflow only with `liveChangeEffect`.
+- **A subscriber of a list learns that something in the entity changed in their scope**, also in rows they cannot read.
+- **A signal reaches the scope of the writer only.** Readers of the same rows in another scope, for example of an entity shared by all
+  tenants, are not told.
+- **A list that includes another entity does not signal when that entity changes.** The client names it with `also`.
+- **A change of more than 100 records signals only the list.** Who watches one record is not told.
+- **Signals a crash can lose.** A process that stops between the commit and the signal: a retry with the same idempotency key signals
+  again, and without a retry the background completion of receipts invalidates the cache and does not signal. A bulk import that stops
+  inside a batch loses the signal of the rows of that batch.
+- **A read replica that is behind** can answer the read after a signal with the old row.
+- **The record check reads the record** for every record subscription at every recheck. It has no rate limit and writes no read audit.
+- **The client cannot tell a refused connection from a network failure** in a browser, and goes on trying at its longest wait. Call
+  `close()` when the user signs out.
+- Calling `service.apply` of an approval directly does not signal. The HTTP handler with `liveEntities` does.

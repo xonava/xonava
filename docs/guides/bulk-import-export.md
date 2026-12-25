@@ -129,6 +129,10 @@ it nothing is removed.
 A successful import removes its data, so a second import of the same upload needs a new upload. If the cleanup cannot be
 enqueued, the upload or the export start fails.
 
+## Live clients
+
+With `live: { bus }` in the runtime, an import signals [live clients](live-updates.md#7-entities) once for each batch.
+
 ## Spreadsheet formulas
 
 A CSV export puts `'` before a text that starts with `=`, `+`, `-`, `@`, tab or carriage return (plain numbers excepted), so a

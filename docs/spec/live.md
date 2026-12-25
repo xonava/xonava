@@ -35,6 +35,47 @@ publishers use too. Two different sets of parameters MUST NOT produce the same k
 
 An unknown topic, invalid parameters and a missing permission MUST get the same answer.
 
+## Entities
+
+An entity has two topics: `entity.list` with `entity`, and `entity.record` with `entity` and `id`. An entity the application did not
+list does not exist.
+
+- Subscribing to the list MUST pass the admission of the entity's list route: its capability, its policies and its scope. Subscribing to
+  a record MUST pass the same admission and find the record through the detail route's own authorized read. A disabled route admits
+  nobody. The checks run again at every recheck.
+- `id` MUST equal the stored primary key. Signals name the stored key, whatever spelling the request used.
+- Every signal has the kind `changed`. A list signal MUST NOT carry a record id: a subscriber of the list may not be allowed to read
+  that record. A subscriber therefore learns that something in the entity changed in their scope, and not what.
+
+Signalling a write is opt-in. The order MUST be: commit, cache invalidation, signal.
+
+| Outcome | Signal |
+| --- | --- |
+| Refused, failed or rolled back | None |
+| Committed, invalidation failed | None. A client that was told now would read the old cached answer and hear nothing more. A retry invalidates and then signals |
+| Committed and invalidated | One for the list, and one for each changed record |
+| Committed, and the process stopped before the receipt was completed | A retry invalidates and signals again. A repeated signal is harmless |
+| Answered from a completed receipt | None |
+
+The signal is started before the receipt is completed and waited for after it, for a bounded time. A failing or hanging bus MUST NOT
+change the answer of the write.
+
+One change names at most 100 records. Above that only the list is signalled. A bulk import signals once for each batch, with the
+records it committed, and never more than 1,000 messages in one publish. An applied approval signals its target after it retired that
+entity's cache in the scope. A commit effect signals once, after the commit, and not after a rollback.
+
+## The client
+
+- It subscribes again after every connection, and reports `gap` to every subscription that was confirmed before.
+- The first report of a subscription is `subscribed`, once **all** its topics are confirmed. A signal before it needs no report of its
+  own, because the read that follows sees the change.
+- It stops at `accessEnded` and `protocolError` and says so. It connects again after every other close, after a random time between zero
+  and a limit that doubles up to a maximum. The limit starts small again only after a connection that lasted 10 seconds.
+- A refused or ended topic is reported and not asked for again.
+- It pings at a third of `idleMs`, and gives a connection up when nothing arrived for a whole interval after a ping.
+- It ignores frames it does not know. After `close()` it calls nothing and holds no timer.
+- It MUST NOT read by itself.
+
 ## Opening
 
 1. The transport checks the request: the `Origin` against an explicit list, no query string, and the subprotocol `xonava.live.v1`. A
