@@ -277,9 +277,9 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
       const at = clock.now().toISOString()
       let marked = 0
       for (let step = 0; step < MARK_STEPS; step++) {
-        const count = await reader.markReadUpTo(owner, upTo, at, MARK_STEP)
-        marked += count
-        if (count < MARK_STEP) return { marked, complete: true }
+        const result = await reader.markReadUpTo(owner, upTo, at, MARK_STEP)
+        marked += result.marked
+        if (!result.more) return { marked, complete: true }
       }
       return { marked, complete: false }
     },

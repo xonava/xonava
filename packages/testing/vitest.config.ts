@@ -37,6 +37,7 @@ export default defineConfig({
     "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption/index.ts"),
     "@xonava/core/governance": path.resolve(import.meta.dirname, "../core/src/governance/index.ts"),
     "@xonava/core/webhooks": path.resolve(import.meta.dirname, "../core/src/webhooks/index.ts"),
+    "@xonava/core/notifications": path.resolve(import.meta.dirname, "../core/src/notifications/index.ts"),
     "@xonava/core": path.resolve(import.meta.dirname, "../core/src/index.ts"),
     "@xonava/adapters/query-monitor": path.resolve(import.meta.dirname, "../adapters/src/query-monitor/index.ts"),
     "@xonava/adapters/client": path.resolve(import.meta.dirname, "../adapters/src/client/index.ts"),

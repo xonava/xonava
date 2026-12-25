@@ -30,6 +30,7 @@ export default defineConfig({
       "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption"),
       "@xonava/core/governance": path.resolve(import.meta.dirname, "../core/src/governance"),
       "@xonava/core/webhooks": path.resolve(import.meta.dirname, "../core/src/webhooks"),
+      "@xonava/core/notifications": path.resolve(import.meta.dirname, "../core/src/notifications"),
     },
   },
   test: {

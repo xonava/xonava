@@ -46,7 +46,7 @@ export function createInMemoryNotificationStore(): NotificationStore {
     async markReadUpTo(owner, upTo, at, limit) {
       const due = unreadOf(owner).filter((record) => record.id <= upTo).sort((left, right) => (left.id < right.id ? -1 : 1)).slice(0, limit)
       for (const record of due) change(record, { unread: false, readAt: at })
-      return due.length
+      return { marked: due.length, more: due.length === limit }
     },
     async archive(owner, id) {
       const record = records.get(id)

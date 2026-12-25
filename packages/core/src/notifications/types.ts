@@ -64,8 +64,11 @@ export interface NotificationStore {
   countUnread(owner: NotificationOwner, limit: number, io?: IoContext): Promise<number>
   /** False when the owner has no such notification. Marking a read one again changes nothing. */
   markRead(owner: NotificationOwner, id: string, at: string, io?: IoContext): Promise<boolean>
-  /** Marks at most `limit` unread notifications of the inbox up to and including `upTo`, oldest first. Returns how many. */
-  markReadUpTo(owner: NotificationOwner, upTo: string, at: string, limit: number, io?: IoContext): Promise<number>
+  /**
+   * Marks at most `limit` unread notifications of the inbox up to and including `upTo`, oldest first. `more` is true when there
+   * were at least `limit` of them, so that the caller asks again.
+   */
+  markReadUpTo(owner: NotificationOwner, upTo: string, at: string, limit: number, io?: IoContext): Promise<{ readonly marked: number; readonly more: boolean }>
   /** False when the owner has no such notification. Archiving an archived one again changes nothing. */
   archive(owner: NotificationOwner, id: string, io?: IoContext): Promise<boolean>
   /** What the owner chose. A type and channel without a row have the definition's default. */
