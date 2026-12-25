@@ -131,6 +131,21 @@ describe("refused and ended topics", () => {
 })
 
 describe("connecting again", () => {
+  it("does not call a topic confirmed that was confirmed on the lost connection only", async () => {
+    const { watch, clock } = world({ baseDelayMs: 100 }); const first = watch(); latest().ready().confirm(); await clock.advance(0)
+    latest().end(); const late = watch(); await clock.advance(1_000)
+    latest().ready(); await clock.advance(0); expect([first, late].map(({ changes }) => changes.length)).toEqual([1, 0])
+    latest().confirm(); await clock.advance(0)
+    expect(late.changes).toEqual([{ reason: "subscribed" }]); expect(first.changes).toEqual([{ reason: "subscribed" }, { reason: "gap" }])
+  })
+
+  it("a signal that comes while a spread gap waits is reported at once, with the gap", async () => {
+    const { watch, clock } = world({ gapSpreadMs: 1_000 }); const { changes } = watch(); latest().ready().confirm(); await clock.advance(0)
+    latest().frame({ type: "gap" }); await clock.advance(0); expect(changes).toHaveLength(1)
+    latest().frame({ type: "signal", sub: "s0", kind: "k" }); await clock.advance(0); expect(changes.slice(1)).toEqual([{ reason: "gap" }])
+    await clock.advance(2_000); expect(changes).toHaveLength(2)
+  })
+
   it("waits a random time with a growing limit and a cap, subscribes again and reports a gap", async () => {
     const { client, watch, clock } = world({ baseDelayMs: 100, maxDelayMs: 1_000 }); const { changes } = watch()
     latest().ready().confirm(); await clock.advance(0)

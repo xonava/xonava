@@ -232,6 +232,12 @@ describe("who may subscribe to an entity", () => {
     const context = await world.context("alice"); expect(await access.record(context, "a1", io)).toBe(false); expect(await access.record(context, uuid, io)).toBe(true)
   })
 
+  it("compares the entity's own primary key", async () => {
+    const world = liveWorld(); world.seed({ id: "a1", owner: "alice" })
+    const keyed = entityLiveAccess(defineEntity({ ...orderInput, entity: { ...orderInput.entity, primaryKey: "owner" } } as typeof orderInput), world.apps.t1!.runtime)
+    const context = await world.context("alice"); expect(await keyed.record(context, "alice", io)).toBe(true); expect(await keyed.record(context, "a1", io)).toBe(false)
+  })
+
   it("asks for the entity's capability, in the entity's kind of scope, and stops when the check is given up", async () => {
     const world = liveWorld(); world.seed({ id: "a1" }); const context = await world.context("alice"); const { runtime } = world.apps.t1!
     const entity = (over: object) => entityLiveAccess(defineEntity({ ...orderInput, ...over } as typeof orderInput), runtime)
