@@ -3,7 +3,7 @@ import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import {
   createDrizzleD1AuditRetention, createDrizzleD1IdempotencyStore, createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleD1LegalHoldStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry, createDrizzleD1GovernanceScrubber, registerD1ApprovalEntities, createDrizzleD1GovernanceRequestStore, createDrizzleD1SubjectKeyStore, createDrizzleD1OutboxTableRetention,
-  D1AtomicRecordBackend, createD1JobAdminBatch, createD1OutboxAdminBatch, DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore,
+  D1AtomicRecordBackend, createD1JobAdminBatch, createD1OutboxAdminBatch, DrizzleD1JobProgressStore, DrizzleD1QuotaStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
@@ -42,7 +42,7 @@ describe("D1 legal holds", () => {
       scrubber: createDrizzleD1GovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
       sealedScrubber: (fieldEncryption) => createDrizzleD1GovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }, { fieldEncryption }),
       dialect: "d1", db, tables: tables as unknown as Tables, holds: createDrizzleD1LegalHoldStore(db as never, tables.governanceHolds),
-      reset: async () => { for (const table of [tables.approvalDecisions, tables.approvals, tables.jobs, tables.jobExecutions, tables.jobProgress, tables.idempotencyReceipts, tables.auditRecords, tables.outboxEvents, tables.workflowSignals, tables.workflows, tables.temporalRevisions, tables.temporalSnapshots, tables.sequences, tables.inboxRecords, tables.governanceHolds, tables.notifications, tables.webhookDeliveries, tables.webhookEndpoints, tables.serviceAccounts, tables.apiKeys, tables.machineIdentityClaims]) await db.delete(table) },
+      reset: async () => { for (const table of [tables.approvalDecisions, tables.approvals, tables.jobs, tables.jobExecutions, tables.jobProgress, tables.idempotencyReceipts, tables.auditRecords, tables.outboxEvents, tables.workflowSignals, tables.workflows, tables.temporalRevisions, tables.temporalSnapshots, tables.sequences, tables.quotaWindows, tables.quotaReceipts, tables.inboxRecords, tables.governanceHolds, tables.notifications, tables.webhookDeliveries, tables.webhookEndpoints, tables.serviceAccounts, tables.apiKeys, tables.machineIdentityClaims]) await db.delete(table) },
       webhooks: createDrizzleD1WebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
         apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
@@ -58,6 +58,8 @@ describe("D1 legal holds", () => {
         workflowInstances: async () => (await workflows.pruneInstances({ olderThanMs: DAY })).deleted,
         temporal: async () => (await new DrizzleD1TemporalHistoryStore(d1).prune({ olderThanMs: DAY })).deleted,
         sequence: async () => (await new DrizzleD1SequenceStore(d1).prune({ name: "invoice", beforePeriod: "2100" })).deleted,
+        quota: async () => (await new DrizzleD1QuotaStore(d1 as never).prune({ olderThanMs: 0 })).deleted,
+        quotaReceipts: async () => (await new DrizzleD1QuotaStore(d1 as never).prune({ olderThanMs: 0 })).deleted,
         inbox: async () => inbox.prune({ state: "processed", timeField: "processedAt", ttlMs: DAY, limit: 100 }),
       },
     }
