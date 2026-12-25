@@ -14,7 +14,7 @@ describe("D1 quota store", () => {
 
   runQuotaStoreContractTests({ name: "d1", create: store, parallel: 60 })
   defineQuotaDifferential({
-    label: "d1", runs: 25,
+    label: "d1", 
     // The store is created on each call, so the database exists by the time a property runs.
     store: { consume: (request) => store().consume(request), inspect: (request) => store().inspect(request), release: (request) => store().release(request) },
     reset: async () => { await db().prepare("DELETE FROM framework_quota_windows").run(); await db().prepare("DELETE FROM framework_quota_receipts").run() },

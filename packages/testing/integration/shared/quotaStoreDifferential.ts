@@ -17,8 +17,6 @@ export interface QuotaDifferentialDriver {
   receipts(): Promise<Row[]>
   /** The database clock in epoch milliseconds. */
   nowMs(): Promise<number>
-  /** Base run count; slow transports use fewer. */
-  readonly runs?: number
 }
 
 type Op =
@@ -132,7 +130,7 @@ function* shrinkOps(ops: Op[]): Iterable<Op[]> {
 export function defineQuotaDifferential(driver: QuotaDifferentialDriver): void {
   it(`matches the reference model across window edges (${driver.label})`, async () => {
     await forAllAsync(`quota store differential (${driver.label})`, generateOps, (ops) => runOps(driver, ops), {
-      runs: driver.runs ?? 60, shrink: shrinkOps, describe: (ops) => ops.map((op) => JSON.stringify(op)).join("\n"), maxShrinkSteps: 100,
+      runs: 60, shrink: shrinkOps, describe: (ops) => ops.map((op) => JSON.stringify(op)).join("\n"), maxShrinkSteps: 100,
     })
   }, PROPERTY_TIMEOUT_MS)
 
@@ -154,7 +152,7 @@ export function defineQuotaDifferential(driver: QuotaDifferentialDriver): void {
         }
       }))
       for (const [resetAt, amounts] of spent) expect(amounts.reduce((sum, amount) => sum + amount, 0), `window ${resetAt}`).toBeLessThanOrEqual(c.limit)
-    }, { runs: Math.ceil((driver.runs ?? 60) / 3) })
+    }, { runs: 60 })
   }, PROPERTY_TIMEOUT_MS)
 
   it(`a refusal leaves no trace in the tables (${driver.label})`, async () => {
