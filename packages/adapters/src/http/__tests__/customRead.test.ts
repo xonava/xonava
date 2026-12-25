@@ -133,6 +133,7 @@ describe("the answer of a custom read", () => {
     expect((await loaded(items(101))("alice")).status).toBe(500)
     expect(reason()).toMatch(/list of 101 items, more than its limit of 100/)
     expect((await loaded(items(2), { maxRows: 1 })("alice")).status).toBe(500)
+    expect((await loaded({ ...items(1), more: [[1, 2]] }, { maxRows: 1 })("alice")).status).toBe(500)
     expect((await loaded({ ...items(1), more: { deep: [1, 2] } }, { maxRows: 1 })("alice")).status).toBe(500)
   })
 
@@ -171,6 +172,11 @@ describe("the answer of a custom read", () => {
     expect((await loaded(null, { returns: whole, contract: orderContract({ output: orderRecord.nullable() }) })("alice")).body).toBeNull()
     expect((await loaded(null, { returns: whole, contract: orderContract({ output: orderRecord }) })("alice")).status).toBe(500)
     expect((await loaded({ order: row("1") }, { returns: { entity: orderEntity, at: "order" }, contract: orderContract({ output: s.object({ order: orderRecord }) }) })("alice")).body).toEqual({ order: one })
+    const single = { returns: { entity: orderEntity, at: "order" }, contract: orderContract({ output: s.object({ order: orderRecord }) }) }
+    expect((await loaded({ order: row("1", { title: 5 }) }, single)("alice")).status).toBe(500)
+    expect(reason()).toMatch(/at \$\.order\.title/)
+    expect((await loaded(row("1", { title: 5 }), { returns: whole, contract: orderContract({ output: orderRecord }) })("alice")).status).toBe(500)
+    expect(reason()).toMatch(/at \$\.title/)
     expect((await loaded({}, { returns: { entity: orderEntity, at: "order" }, contract: orderContract({ output: s.object({ order: orderRecord.optional() }) }) })("alice")).body).toEqual({})
   })
 
@@ -184,6 +190,9 @@ describe("the answer of a custom read", () => {
     expect((await reader({}, rules({ ...open, title: "mask" }))("alice", "?title=a")).body.items).toEqual([{ id: "1", owner: "alice", title: "[REDACTED]" }])
     expect((await reader({}, rules({ ...open, title: "omit" }))("alice", "?title=a")).body.items).toEqual([{ id: "1", owner: "alice" }])
     expect((await reader({}, rules({ id: "allow" }))("alice", "?title=a")).body.items).toEqual([{ id: "1" }])
+    // A mask is text, whatever the type of the field.
+    const versions = { contract: orderContract({ output: s.object({ items: s.array(s.object({ id: s.string(), version: s.integer() })) }) }) }
+    expect((await reader(versions, rules({ ...open, version: "mask" }))("alice", "")).body.items![0]).toEqual({ id: "1", version: "[REDACTED]" })
     // The other fields are still held to the contract.
     const wrong = reader({ cache: undefined, load: () => Promise.resolve({ items: [row("1", { owner: 5 })], count: 1 }) }, rules({ ...open, title: "mask" }))
     expect((await wrong("alice")).status).toBe(500)
@@ -234,6 +243,27 @@ describe("the cache of a custom read", () => {
     await together("alice"); await together("bob")
     expect(loads.count).toBe(3)
     await together("dan")
+    expect(loads.count).toBe(4)
+  })
+
+  it("keeps answers apart by the bundle of the returned entity too, not only by the one that admitted the read", async () => {
+    let masked = false
+    let keyless = false
+    const policy = (moduleKey: string, read?: Record<string, string>) => ({
+      source: { policyId: "p", scopeType: "platform_default" }, moduleKey, effect: "allow", priority: 1, compiledConditions: { kind: "literal", value: true },
+      payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: { logic: "AND", conditions: [] }, userFilters: { logic: "AND", conditions: [] } }, ...(read ? { fieldAccess: { read } } : {}) },
+    })
+    const get = reader({ moduleKey: "reports", cache: { reads: [orderEntity], shareAcrossCallers: true } }, withDeps({ resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => bindAbacSecurityDigest({
+      ...(keyless && moduleKey === "sales" ? {} : { cacheScopeKey: "k" }), mode: "platform", moduleKey, context: {}, defaultEffect: "deny", fieldCatalog: {},
+      policies: [policy(moduleKey, moduleKey === "sales" && masked ? { id: "allow", title: "mask" } : undefined)],
+    } as never) }))
+    expect((await get("alice")).body.items![0]!.title).toBe("a")
+    masked = true
+    expect((await get("alice")).body.items![0]).toEqual({ id: "1", title: "[REDACTED]" })
+    expect((await get("alice")).body.items![0]).toEqual({ id: "1", title: "[REDACTED]" })
+    expect(loads.count).toBe(2)
+    keyless = true
+    await get("alice"); await get("alice")
     expect(loads.count).toBe(4)
   })
 
@@ -348,6 +378,14 @@ describe("the consistency of a custom read", () => {
     await get("alice"); await get("alice")
     expect(loads.count).toBe(3)
     expect(served).toHaveLength(2)
+  })
+
+  it.each([[true, true], [undefined, false]])("passes fallbackToPrimary: %s on to the router", async (declared, wanted) => {
+    let asked: unknown
+    const contract = orderContract({ query: { consistency: s.string().optional(), maxLagMs: s.integer().optional() } })
+    const get = reader({ contract, consistency: { allow: ["bounded-stale"], minLagMs: 10, ...(declared === undefined ? {} : { fallbackToPrimary: declared }) } }, (runtime) => ({ ...runtime, resolveReadPersistence: async ({ declaration }: { declaration: unknown }) => { asked = declaration; throw new Error("no replica") } }) as never)
+    await get("alice", "?consistency=bounded-stale&maxLagMs=50")
+    expect((asked as { fallbackToPrimary?: boolean }).fallbackToPrimary ?? false).toBe(wanted)
   })
 
   it("refuses a proof the router did not issue", async () => {

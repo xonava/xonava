@@ -325,6 +325,7 @@ export async function ordersChanged(operation: MutationOperationContext, context
 - The effect runs once, after the commit, and is dropped with a rollback. Give **one** effect all the ids of the operation.
 - A change of more than 100 records signals only the list. A screen that watches one record and must see such changes subscribes to the
   list too, with `also`.
+- In a write handler, `changes: [orders]` clears the cached answers and signals, in that order, also after a crash ([custom endpoints](custom-endpoints.md#a-custom-write)).
 - In a write handler that has `invalidateTags`, use the handler's `live` option and not the effect: effects run before the handler
   invalidates.
 

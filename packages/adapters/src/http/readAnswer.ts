@@ -1,4 +1,5 @@
 import { ConfigurationError, evaluatePredicate, resolveFieldReadOverrides, FIELD_READ_DEFAULT_KEY, type PredicateNode } from "@xonava/core/domain"
+import { carryMemberships } from "@xonava/core/entity"
 import { encodeDurableFields } from "@xonava/core/persistence"
 import { validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
 import type { AbacBundle } from "../server"
@@ -63,7 +64,7 @@ export function compileReadAnswer(read: DefinedRead<any>): (loaded: unknown, acc
     // The rules are decided on stored values, so a row must be whole: a missing column could make a rule miss.
     const missing = Object.keys(entity.fields).find((field) => !Object.hasOwn(loaded, field))
     if (missing !== undefined) throw new ConfigurationError(`${where}: load gave a "${entity.name}" record without its field "${missing}", so its field rules could not be decided. Fix: return the whole row; the contract's output already limits what is sent.`)
-    const stored = encodeDurableFields(entity, loaded, "stored")
+    const stored = carryMemberships(loaded, encodeDurableFields(entity, loaded, "stored"))
     if (!evaluatePredicate(stored, access.scope)) throw new ConfigurationError(`${where}: load gave a "${entity.name}" record that this caller may not read. Fix: add readScope to the filter: Predicate.and(readScope, yourFilter).`)
     const overrides = resolveFieldReadOverrides({ policies: access.bundle.policies, moduleKey, record: stored })
     const hidden = Object.keys(entity.fields).filter((field) => (Object.hasOwn(overrides, field) ? overrides[field] : overrides[FIELD_READ_DEFAULT_KEY] ?? "allow") !== "allow")

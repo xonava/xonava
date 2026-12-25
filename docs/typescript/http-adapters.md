@@ -252,9 +252,10 @@ const bundle = await adapterDeps.resolveAbacBundle({ moduleKey: "shop.orders", c
 admitModuleAction({ adapterDeps, moduleKey: "shop.orders", action: "assignWarehouse", context, bundle })
 ```
 
+- For a JSON read, prefer `defineRead` and `createFrameworkReadHandler`, which do all of this and apply field rules, the output contract and the cache ([custom endpoints](../guides/custom-endpoints.md)). The two helpers are for handlers the wrappers do not cover, such as a download.
 - `resolveEndpointRequestContext({ request, routeKey, normalization, adapterDeps?, requestMetadata?, pathParameters? })` returns the trusted `RequestContext` (trusted session, scope resolution, admission evidence) exactly as CRUD and write handlers build it. A missing route binding is a `ConfigurationError`; a request without a login on a route that does not allow anonymous callers is refused with 401.
 - `admitModuleAction({ adapterDeps, moduleKey, action, context, bundle, capabilityKey? })` applies the module and ABAC collection admission CRUD uses. A missing, unverified or other-module bundle, a deny, and a disabled module, action or capability are refused with 403. A conditional grant admits, because the per-record condition belongs to the action itself.
-- `routeBindings` needs only the keys you use. The five CRUD keys (`list`, `detail`, `create`, `update`, `delete`) are required only by a CRUD handler whose route is enabled; `CRUD(...)` throws a `ConfigurationError` naming the missing key at construction. See [supporting reads](../guides/supporting-reads.md) for a complete example.
+- `routeBindings` needs only the keys you use. The five CRUD keys (`list`, `detail`, `create`, `update`, `delete`) are required only by a CRUD handler whose route is enabled; `CRUD(...)` throws a `ConfigurationError` naming the missing key at construction. 
 
 ## Method and body matrix
 
