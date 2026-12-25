@@ -1,4 +1,5 @@
 import { LEGAL_HOLD_ENTITY } from "@xonava/core/governance"
+import { NOTIFICATION_ENTITY } from "@xonava/core/notifications"
 import { governedDelete, type SemanticHolds } from "./holdGuard"
 import { encryptedFieldsOf, FIELD_ENVELOPE_PREFIX } from "@xonava/core/encryption"
 import type { ResolvedMemberships } from "./membership"
@@ -38,7 +39,13 @@ export interface SemanticEntityMapping<TTable> {
 
 /** A row command (a write or a check) translated to the dialect-neutral pieces of its statement. */
 export type PlannedSemanticWrite<TTable> =
-  | { readonly kind: "insert"; readonly table: TTable; readonly values: Record<string, unknown> }
+  | {
+      readonly kind: "insert"
+      readonly table: TTable
+      readonly values: Record<string, unknown>
+      /** Set for the framework's notifications: a row whose unique key is taken is left as it is, and the batch goes on. */
+      readonly ifAbsent?: true
+    }
   | { readonly kind: "update"; readonly table: TTable; readonly values: Record<string, unknown>; readonly where: SQL<unknown> }
   | { readonly kind: "delete"; readonly table: TTable; readonly where: SQL<unknown> }
   /** A locking read: the matched row must not change until the batch commits. */
@@ -52,7 +59,7 @@ export interface SemanticBatchDialect<TTable> {
   resolve(entity: AtomicBatchEntityRef): SemanticEntityMapping<TTable> | undefined
   /** Takes the lock that makes a hold placement wait for the deletes already running. Absent where writes are serialized anyway. */
   lockHoldPlacement?(table: TTable): Promise<void>
-  /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws; a check writes nothing). */
+  /** Executes one planned write and returns the number of rows it matched (an insert reports 1 or throws, and 0 for a duplicate with `ifAbsent`; a check writes nothing). */
   write(plan: PlannedSemanticWrite<TTable>): Promise<number>
   audit(record: Extract<AtomicBatchCommand, { kind: "audit" }>["record"]): Promise<void>
   outbox(record: Extract<AtomicBatchCommand, { kind: "outbox" }>["record"]): Promise<void>
@@ -127,7 +134,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchRowCommand, mappin
       if (values[versionField] === undefined) values[versionField] = 1
       else assertEntityVersion(values[versionField])
     }
-    return { kind: "insert", table: mapping.table, values }
+    return { kind: "insert", table: mapping.table, values, ...(entity.namespace === undefined && entity.name === NOTIFICATION_ENTITY.name ? { ifAbsent: true as const } : {}) }
   }
   const conditions: SQL<unknown>[] = [eq(columnOf(mapping, entity.primaryKey), command.id as never)]
   if (versionField !== undefined) {

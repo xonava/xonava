@@ -20,6 +20,9 @@ import {
   type AtomicWork, type GuaranteeDriver, type Observed,
 } from "./adapterGuarantees.js"
 
+/** The suite runs on Miniflare, or on libSQL with FRAMEWORK_SQLITE_ENGINE=libsql (vitest.sqlite-engine.ts). */
+const onLibsql = process.env.FRAMEWORK_SQLITE_ENGINE === "libsql"
+
 assertRunsBuiltAdapter()
 
 // The shipped migrations are applied, as shipped, to a fresh local D1 database. The audit, outbox, idempotency, assertion (with its
@@ -99,6 +102,7 @@ const driver: GuaranteeDriver = {
       rule("dbl", "the D1 binding turns NaN and the infinities into NULL", nonFinite),
       rule("dec", "NUMERIC affinity would keep NaN and the infinities as TEXT", nonFinite),
       rule("bi", "D1 returns integers as JavaScript numbers, exact only up to 2^53", beyondSafeInteger),
+      ...(onLibsql ? [...(["t", "tn"] as const).map((column) => rule(column, "a libSQL client returns text only up to U+0000, so the adapter refuses to write it", hasNul)), rule("dec", "a libSQL client refuses to return an integer beyond 2^53 instead of rounding it", (value: unknown) => typeof value === "number" && Number.isInteger(value) && Math.abs(value) > Number.MAX_SAFE_INTEGER && Math.abs(value) < 2 ** 63)] : []),
     ],
     unstorableVectors: [...NOT_SCALAR_VECTORS, ...BEYOND_INT64_VECTORS, ...NON_FINITE_VECTORS, ...BEYOND_2_53_VECTORS],
   },
@@ -159,8 +163,8 @@ describe("D1 guarantee conformance through the adapter", () => {
   registerGuaranteeScenarios(it, driver)
 })
 
-// D1 does not expose sqlite_version(), so the engine is identified by the local D1 emulator that ran the suite.
-const miniflareVersion: string = createRequire(import.meta.url)("miniflare/package.json").version
+// D1 does not expose sqlite_version(), so the engine is identified by the package that ran the suite.
+const engine = onLibsql ? { engine: "libsql (local file, @libsql/client)", version: (createRequire(import.meta.url)("../../package.json") as { devDependencies: Record<string, string> }).devDependencies["@libsql/client"]! } : { engine: "d1 (miniflare, local emulator)", version: createRequire(import.meta.url)("miniflare/package.json").version as string }
 afterAll(({}, suite) => evidence.finish(suite, async () => {
   try {
     const migration = await observeAppliedMigrations({
@@ -170,7 +174,7 @@ afterAll(({}, suite) => evidence.finish(suite, async () => {
       // The adapter's own startup check, with every migration its build names required.
       adapterAccepts: () => assertD1FrameworkSchemaVersion(fixture.db as never),
     })
-    return { engine: "d1 (miniflare, local emulator)", version: miniflareVersion, migration, adapterBuild: await loadAdapterBuild("drizzle-d1") }
+    return { ...engine, migration, adapterBuild: await loadAdapterBuild("drizzle-d1") }
   } finally {
     await fixture?.close()
   }

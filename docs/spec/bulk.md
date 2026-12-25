@@ -31,7 +31,8 @@ generated handlers, HTTP). Guide: [bulk import and export](../guides/bulk-import
 3. Each row is committed with the idempotency receipt `bulk:<jobId>:<row>`. The checkpoint (offset, row, counts) is job
    progress, written under the job's fence after each row; for update and upsert the chosen action, id and version are saved
    before the write. A repeated attempt therefore writes no row twice and skips none. Rows are **not** grouped into one
-   transaction: a stopped import keeps the rows already written.
+   transaction: a stopped import keeps the rows already written. A target's `endBatch` runs after the last write of each batch,
+   and cannot fail the import.
 4. A job that was cancelled, retaken or claimed again MUST stop at the next row or batch.
 5. A refused row is reported as row number, stable code, column when known and a fixed message, never a cell value. The
    report is bounded; the count of refused rows stays exact.

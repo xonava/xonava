@@ -3,14 +3,14 @@
     { "name": "core-domain", "modules": ["domain"] },
     { "name": "core-operation-execution", "modules": ["operation", "execution"] },
     { "name": "core-query-serialization-security-entity-events-workflow", "modules": ["query", "serialization", "security", "entity", "events", "workflow"] },
-    { "name": "core-rest", "modules": ["admin", "aggregate", "approval", "bootstrap", "bulk", "business-calendar", "cache", "certification", "encryption", "feature-flags", "governance", "health", "index.ts", "kernel", "machine-identity", "object-store", "persistence", "quota", "rate-limit", "read-model", "resilience", "rules", "secrets", "sequence", "spec", "storage", "telemetry", "temporal", "webhooks"] }
+    { "name": "core-rest", "modules": ["admin", "aggregate", "approval", "bootstrap", "bulk", "business-calendar", "cache", "certification", "encryption", "feature-flags", "governance", "health", "index.ts", "kernel", "live", "live-client", "machine-identity", "notifications", "object-store", "persistence", "quota", "rate-limit", "read-model", "resilience", "rules", "secrets", "sequence", "spec", "storage", "telemetry", "temporal", "webhooks"] }
   ],
   "adapters": [
     { "name": "adapters-http", "modules": ["http"] },
     { "name": "adapters-openapi", "modules": ["openapi"] },
     { "name": "adapters-client-opentelemetry", "modules": ["client", "opentelemetry"] },
     { "name": "adapters-drizzle-pg-shared", "modules": ["drizzle-pg", "drizzle-shared"] },
-    { "name": "adapters-drizzle-mysql-d1", "modules": ["drizzle-mysql", "drizzle-d1"] },
-    { "name": "adapters-rest", "modules": ["bulk", "cache", "cli", "explain", "migrate", "query-monitor", "express", "fastify", "fetch", "hono", "index.ts", "next", "node", "openfeature", "repository", "secrets", "server", "storage"] }
+    { "name": "adapters-drizzle-mysql-d1", "modules": ["drizzle-mysql", "drizzle-d1", "libsql"] },
+    { "name": "adapters-rest", "modules": ["bulk", "cache", "cli", "explain", "migrate", "query-monitor", "express", "fastify", "fetch", "hono", "index.ts", "live-cloudflare", "live-node", "live-postgres", "live-shared", "next", "node", "openfeature", "repository", "secrets", "server", "storage"] }
   ]
 }

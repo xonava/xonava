@@ -1,3 +1,4 @@
+import type { LiveBus } from "@xonava/core/live"
 import { and, eq, getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { z } from "zod"
@@ -95,6 +96,8 @@ export interface ItemWorldOptions {
   readonly audit?: Record<string, unknown> | false
   /** The provider of the entity's descriptors, for flows with tables of their own. */
   readonly register?: (registry: DrizzleEntityRegistry) => void
+  /** Signals every write to live clients over this bus. */
+  readonly live?: (database: Database) => LiveBus
 }
 
 export async function itemWorld(recorder: Recorder, options: ItemWorldOptions = {}) {
@@ -155,6 +158,7 @@ export async function itemWorld(recorder: Recorder, options: ItemWorldOptions = 
     outboxSinkFactory: () => outboxSink(),
     cursorIntegrity,
     runtimeCapabilities: { deferredExecution: true, cache: true },
+    ...(options.live ? { live: { bus: recorder.wrap(options.live(database), { name: "bus", ports: ["LiveBus"] }) } } : {}),
   }
   const crud = CRUD(entity as never, runtime)
 

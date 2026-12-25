@@ -5,7 +5,7 @@
   "packages": {
     "@xonava/core": [
       ".", "./admin", "./aggregate", "./approval", "./bootstrap", "./bulk", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
-      "./execution", "./feature-flags", "./governance", "./health", "./machine-identity", "./kernel", "./object-store", "./operation", "./webhooks",
+      "./execution", "./feature-flags", "./governance", "./health", "./live", "./live-client", "./machine-identity", "./kernel", "./notifications", "./object-store", "./operation", "./webhooks",
       "./persistence", "./query", "./quota", "./rate-limit", "./read-model", "./resilience", "./rules",
       "./security", "./secrets", "./sequence", "./serialization", "./storage", "./telemetry", "./temporal", "./workflow"
     ],
@@ -18,6 +18,7 @@
       "./drizzle-d1",
       "./drizzle-d1-build",
       "./drizzle-d1/schema",
+      "./libsql",
       "./drizzle-mysql",
       "./drizzle-mysql-build",
       "./drizzle-mysql/schema",
@@ -29,6 +30,9 @@
       "./fetch",
       "./hono",
       "./http",
+      "./live-cloudflare",
+      "./live-node",
+      "./live-postgres",
       "./migrate",
       "./mysql-certificate",
       "./next",
@@ -45,7 +49,7 @@
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/approvals", "./contracts/atomic-batch", "./contracts/cache-adapter",
-      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/secret-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
+      "./contracts/io-deadline", "./contracts/live-bus", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/secret-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]
   }

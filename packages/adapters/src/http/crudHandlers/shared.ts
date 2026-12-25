@@ -1,5 +1,7 @@
 import type { GetOrSetOptions } from "@xonava/core/cache"
+import { liveEntityMessages, type LiveBus, type LiveEntityRef } from "@xonava/core/live"
 import { requestIo } from "../requestIo"
+import type { WriteHandlerLive } from "../createFrameworkWriteHandler"
 import { collectPredicateFields } from "@xonava/core/domain"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
@@ -546,6 +548,21 @@ export async function loadExistingRecord<
       : ((await repo.findMany({ filter })).rows[0] ?? null)
   return repo.findById(id)
 }
+/** A record's id as it is stored. A database may match a request's id that is written differently (an upper-case UUID). */
+export function storedRecordId(entity: { readonly primaryKey?: string }, input: { readonly id: string; readonly existing: object }): string {
+  const stored = (input.existing as Record<string, unknown>)[entity.primaryKey ?? "id"]
+  return typeof stored === "string" || typeof stored === "number" || typeof stored === "bigint" ? String(stored) : input.id
+}
+
+/** The signal every generated write sends when the entity opted in: its list, and the record its receipt names. */
+export function crudWriteLive(entity: LiveEntityRef, bus: LiveBus): WriteHandlerLive<unknown> {
+  const { moduleKey, entity: { name, namespace } } = entity
+  const ref: LiveEntityRef = { moduleKey, entity: { name, ...(namespace !== undefined ? { namespace } : {}) } }
+  // A key no topic can hold is refused here, when the handlers are built, not at the first write.
+  liveEntityMessages({ entity: ref })
+  return { bus, changed: ({ resource }) => ({ entity: ref, ...(resource ? { ids: [resource.id] } : {}) }) }
+}
+
 export function toAuditObject(value: object): AuditObject {
   return value as AuditObject
 }
@@ -660,7 +677,8 @@ function fineCacheTag(tag: string, suffix: string, context: RequestContext): str
 
 function rowCacheSuffix(id: unknown): string | undefined {
   if (typeof id !== "string" && typeof id !== "number") return undefined
-  const text = String(id)
+  // Ids that differ only in case may be one row (a UUID in a URL, a case-insensitive collation), so they share a tag.
+  const text = String(id).toLowerCase()
   return new TextEncoder().encode(text).length <= MAX_ROW_TAG_ID_BYTES ? `#row:${text}` : undefined
 }
 
@@ -746,7 +764,7 @@ export function createShared<
     await enforceRateLimit({ store, key, ...normalized, io: requestIo(context) })
   }
   const enforceReadAccess = async (
-    _request: Request,
+    _request: Request | undefined,
     context: RequestContext,
     publicAccess?: PublicReadAccess,
   ) => {

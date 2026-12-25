@@ -35,6 +35,11 @@ export interface BulkRowTarget<TSession> {
    * established and the row should be tried again.
    */
   write(session: TSession, plan: BulkRowPlan, row: BulkRowInput, idempotencyKey: string): Promise<BulkRowResult>
+  /**
+   * After the last write under a session, also when the import stops or fails there: the place for work that one batch shares,
+   * such as one live signal for all its rows. The rows are committed, so it must not throw; if it does, the error is ignored.
+   */
+  endBatch?(session: TSession): Promise<void>
 }
 
 export interface BulkPage {

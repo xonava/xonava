@@ -478,6 +478,34 @@
         }
       ]
     },
+    "LiveBus": {
+      "file": "live/liveBus.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["publish"],
+          "reason": "A signal only says that something changed; the client reads it through the normal route. A revocation is reported to its caller, and the other processes end the connections at their next check.",
+          "when": {
+            "revocation": "safety"
+          }
+        },
+        {
+          "class": "safety",
+          "methods": ["subscribe"],
+          "reason": "A process that hears no revocation keeps no connection."
+        }
+      ]
+    },
+    "LiveTopic": {
+      "file": "live/liveTopic.ts",
+      "classes": [
+        {
+          "class": "safety",
+          "methods": ["authorize"],
+          "reason": "Decides who may know that something changed. A check that does not answer closes the connection."
+        }
+      ]
+    },
     "MachineIdentityStore": {
       "file": "machine-identity/store.ts",
       "classes": [
@@ -485,6 +513,26 @@
           "class": "safety",
           "methods": ["find"],
           "reason": "Decides who the caller is."
+        }
+      ]
+    },
+    "NotificationStore": {
+      "file": "notifications/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["bind", "insert", "get", "list", "countUnread", "markRead", "markReadUpTo", "archive", "preferences", "preferencesOf", "setPreference", "prune"],
+          "reason": "The notifications of a recipient and what they chose to receive."
+        }
+      ]
+    },
+    "NotificationChannelPort": {
+      "file": "notifications/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["send"],
+          "reason": "The delivery itself."
         }
       ]
     },

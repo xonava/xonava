@@ -66,7 +66,9 @@ export function createPgSemanticDialect(args: {
     async write(plan) {
       try {
         if (plan.kind === "insert") {
-          await session.insert(plan.table).values(plan.values)
+          const insert = session.insert(plan.table).values(plan.values)
+          if (plan.ifAbsent === true) return getAffectedRows(await insert.onConflictDoNothing())
+          await insert
           return 1
         }
         if (plan.kind === "check") return (await session.select({ key: plan.key }).from(plan.table).where(plan.where).for!("share")).length

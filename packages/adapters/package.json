@@ -1,6 +1,6 @@
 {
   "name": "@xonava/adapters",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, an OpenTelemetry tracing bridge, and an OpenFeature bridge.",
   "keywords": [
     "server",
@@ -9,6 +9,7 @@
     "postgresql",
     "mysql",
     "cloudflare-d1",
+    "libsql",
     "drizzle",
     "express",
     "fastify",
@@ -114,6 +115,10 @@
       "types": "./dist/drizzle-d1/schema/index.d.ts",
       "default": "./dist/drizzle-d1/schema/index.js"
     },
+    "./libsql": {
+      "types": "./dist/libsql/index.d.ts",
+      "default": "./dist/libsql/index.js"
+    },
     "./drizzle-pg": {
       "types": "./dist/drizzle-pg/index.d.ts",
       "default": "./dist/drizzle-pg/index.js"
@@ -193,9 +198,22 @@
     "./migrate": {
       "types": "./dist/migrate/index.d.ts",
       "default": "./dist/migrate/index.js"
+    },
+    "./live-node": {
+      "types": "./dist/live-node/index.d.ts",
+      "default": "./dist/live-node/index.js"
+    },
+    "./live-cloudflare": {
+      "types": "./dist/live-cloudflare/index.d.ts",
+      "default": "./dist/live-cloudflare/index.js"
+    },
+    "./live-postgres": {
+      "types": "./dist/live-postgres/index.d.ts",
+      "default": "./dist/live-postgres/index.js"
     }
   },
   "peerDependencies": {
+    "@libsql/client": "^0.18.0",
     "@openfeature/server-sdk": "^1.23.0",
     "@opentelemetry/api": "^1.9.0",
     "@types/express": "^5.0.0",
@@ -205,9 +223,13 @@
     "fastify": "^5.0.0",
     "hono": "^4.0.0 || ^5.0.0",
     "mysql2": "^3.24.4",
-    "pg": "^8.16.3"
+    "pg": "^8.16.3",
+    "ws": "^8.18.0"
   },
   "peerDependenciesMeta": {
+    "@libsql/client": {
+      "optional": true
+    },
     "@openfeature/server-sdk": {
       "optional": true
     },
@@ -234,14 +256,18 @@
     },
     "@opentelemetry/api": {
       "optional": true
+    },
+    "ws": {
+      "optional": true
     }
   },
   "dependencies": {
-    "@xonava/core": "0.13.0",
+    "@xonava/core": "0.14.0",
     "uuidv7": "^1.2.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@libsql/client": "0.18.0",
     "@openfeature/core": "1.12.0",
     "@openfeature/server-sdk": "1.23.0",
     "@opentelemetry/api": "1.10.0",
@@ -249,6 +275,7 @@
     "@types/express": "^5.0.6",
     "@types/pg": "^8.15.5",
     "@types/supertest": "^7.2.1",
+    "@types/ws": "^8.18.0",
     "@vitest/coverage-v8": "^5.0.5",
     "arktype": "^3.0.10",
     "drizzle-orm": "^0.45.4",
@@ -260,6 +287,7 @@
     "pg": "^8.23.1",
     "supertest": "^7.3.2",
     "valibot": "^1.6.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.0"
   }
 }

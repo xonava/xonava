@@ -31,6 +31,7 @@ export function crudOptionsFor(
       ? { getRateLimitStore: runtime.adapterDeps.getRateLimitStore }
       : {}),
      createPersistence: runtime.createPersistence,
+     ...(runtime.live ? { live: runtime.live } : {}),
       ...(runtime.auditSinkFactory ? { auditSinkFactory: runtime.auditSinkFactory } : {}),
       ...(runtime.outboxSinkFactory ? { outboxSinkFactory: runtime.outboxSinkFactory } : {}),
       runtimeCapabilities: runtime.runtimeCapabilities ?? { deferredExecution: false, cache: false },

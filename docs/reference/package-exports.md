@@ -26,8 +26,11 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
+| `@xonava/core/notifications` | Notifications: `defineNotification`, `createNotifications` (inbox, preferences, channels, live signals), the store and channel ports, and an in-memory store ([guide](../guides/notifications.md)) |
 | `@xonava/core/webhooks` | Outbound and inbound webhooks: Standard Webhooks signatures, the destination guard, delivery, management operations and the receiver |
 | `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
+| `@xonava/core/live` | Live updates: `defineLiveTopic`, `createLiveHub`, the `LiveBus` contract with `createInMemoryLiveBus`, `publishLiveSignals` and `revokeLiveConnections`; for entities `defineEntityLiveTopics`, `publishLiveChange` and `liveChangeEffect` ([guide](../guides/live-updates.md)) |
+| `@xonava/core/live-client` | `createLiveClient`: the client of the live endpoint, for browsers and other runtimes with a WebSocket ([guide](../guides/live-updates.md#6-the-client)) |
 | `@xonava/core/machine-identity` | Service accounts and API keys: `createMachineIdentity`, `createMachineIdentityStore`, scope catalog ([machine identity guide](../guides/machine-identity.md)) |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract; `createBusinessCalendar` over your own hours and holidays, the schedule exclusion provider, and calendar-date helpers for a time zone |
@@ -60,10 +63,14 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; `runExplain`, the `createPgInspector` / `createMySqlInspector` / `createD1Inspector` read-only database views, and the shared plan readers (`readPgPlan`, `readMySqlPlan`, `readSqlitePlan`, `fullScansOf`) that `explain` and the scale suite both use; the package `bin` is `xonava` ([CLI reference](cli.md)) |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option; `createOperationClient`: the same transport for routes declared with `defineRouteContract`, typed from the contract |
 | `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
+| `@xonava/adapters/live-node` | `createNodeLiveEndpoint`: live connections on a Node server, over the optional peer `ws` ([guide](../guides/live-updates.md)) |
+| `@xonava/adapters/live-cloudflare` | `createDurableLiveScope`, `createLiveUpgradeForwarder` and `createDurableLiveBus`: live connections in a hibernating Durable Object per scope |
+| `@xonava/adapters/live-postgres` | `createPostgresLiveBus`: the live bus over PostgreSQL `LISTEN/NOTIFY` |
 | `@xonava/adapters/node` | Graceful shutdown of a Node process: `registerHttpServer` and `installShutdownSignals` (nothing is installed on import) over the coordinator of `@xonava/core/execution`; CPU-heavy jobs on worker threads: `createWorkerThreadPool`, `threadedJob`, `ThreadJobError` ([guide](../guides/scaling.md#cpu-heavy-jobs)) |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource`; `bindPgAdminPorts` (operator-CLI ports over the operation's transaction); opt-in row-level security: `definePgRowSecurity`, `pgRowSecurityProject`, provider `rowSecurity` ([guide](../guides/row-level-security.md)) |
 | `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource`; `bindMySqlAdminPorts` (operator-CLI ports over the operation's transaction) |
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`, `D1_ADMIN_WRITABLE_FIELDS` (operator actions as atomic D1 batches); `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `d1ReadSource`, `d1DatasourceCapabilities`, provider `readSource` |
+| `@xonava/adapters/libsql` | `createLibsqlDatabase(client, { singleNode? })`: a `@libsql/client` client (optional peer dependency) as the D1 database shape, so the `drizzle-d1` stores run on libSQL ([guide](../guides/libsql.md)) |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 | `@xonava/adapters/secrets` | Secret providers on `fetch` and Web Crypto, no SDK: `createEnvSecretProvider`, `createVaultSecretProvider` (KV v2), `createAwsSecretsManagerProvider`, `createCachingSecretProvider` (`refresh`, `invalidate`), `createSecretValue` ([secrets guide](../guides/secrets.md)) |
@@ -85,6 +92,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/testing/contracts/persistence-provider` | Persistence provider contract suite |
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
+| `@xonava/testing/contracts/live-bus` | `runLiveBusContractTests`, for any `LiveBus` |
 | `@xonava/testing/contracts/secret-provider` | `runSecretProviderConformanceTests`, for any `SecretProvider` |
 | `@xonava/testing/contracts/io-deadline` | Pre-I/O deadline and cancellation contract for the job, schedule and workflow stores |
 | `@xonava/testing/contracts/read-consistency` | Read-consistency contract: class proof per read source, promotion inside a transaction, lag-port reading shape |
