@@ -47,7 +47,7 @@ const issued = new WeakSet<object>()
 /** True only for a value `defineNotification` returned: a copy, a cast or a JSON round trip was not validated. */
 export const isNotificationDefinition = (value: unknown): value is NotificationDefinition => issued.has(value as object)
 
-const refuse = (type: string, message: string): never => { throw new ConfigurationError(`Notification ${type} ${message}`) }
+const refuse = (type: string, message: string, fix: string): never => { throw new ConfigurationError(`Notification ${type} ${message} Fix: in its definition, ${fix}.`) }
 
 /** Whole days within the limit, for a definition or the service default. */
 export function assertRetentionDays(days: unknown, owner: string): number {
@@ -59,21 +59,21 @@ export function assertRetentionDays(days: unknown, owner: string): number {
 export function defineNotification<TPayload>(input: NotificationDefinitionInput<TPayload>): NotificationDefinition<TPayload> {
   const { type, version, channels, mandatory = false, retention, upcasters = [] } = input
   if (typeof type !== "string" || !TYPE.test(type)) throw new ConfigurationError("A notification type must be 1 to 100 characters of A-Z, a-z, 0-9, '.', '_', ':' and '-', starting with a letter or a digit.")
-  if (!Number.isSafeInteger(version) || version < 1) refuse(type, "needs a version that is a positive whole number.")
+  if (!Number.isSafeInteger(version) || version < 1) refuse(type, "needs a version that is a positive whole number.", "start at 1 and raise it by 1 with each change of the payload")
   const names = Object.keys(channels ?? {})
-  if (names.length === 0 || names.length > MAX_NOTIFICATION_CHANNELS) refuse(type, `needs 1 to ${MAX_NOTIFICATION_CHANNELS} channels.`)
+  if (names.length === 0 || names.length > MAX_NOTIFICATION_CHANNELS) refuse(type, `needs 1 to ${MAX_NOTIFICATION_CHANNELS} channels.`, "declare the channels it uses, such as inbox")
   for (const name of names) {
-    if (!CHANNEL.test(name)) refuse(type, "has a channel name that is not 1 to 50 characters of a-z, 0-9 and '-', starting with a letter.")
-    if (channels[name] !== "on" && channels[name] !== "off") refuse(type, `must set channel ${name} to "on" or "off".`)
+    if (!CHANNEL.test(name)) refuse(type, "has a channel name that is not 1 to 50 characters of a-z, 0-9 and '-', starting with a letter.", "rename the channel")
+    if (channels[name] !== "on" && channels[name] !== "off") refuse(type, `must set channel ${name} to "on" or "off".`, "write its default for people who made no choice")
   }
-  if (typeof mandatory !== "boolean") refuse(type, "needs mandatory to be true or false.")
-  if (mandatory && names.some((name) => channels[name] === "off")) refuse(type, 'is mandatory and has a channel that is off by default, so nobody could switch it on. Fix: set every channel of a mandatory type to "on".')
+  if (typeof mandatory !== "boolean") refuse(type, "needs mandatory to be true or false.", "pass a boolean or leave it out")
+  if (mandatory && names.some((name) => channels[name] === "off")) refuse(type, 'is mandatory and has a channel that is off by default, so nobody could switch it on.', 'set every channel of a mandatory type to "on"')
   if (retention !== undefined) assertRetentionDays(retention.days, `Notification ${type}`)
   if (upcasters.length !== version - 1 || upcasters.some((step) => typeof step.upcast !== "function" || step.to !== step.from + 1) || new Set(upcasters.map((step) => step.from)).size !== upcasters.length || upcasters.some((step) => !Number.isSafeInteger(step.from) || step.from < 1 || step.from >= version)) {
-    refuse(type, `version ${version} needs exactly one upcaster for each step from version 1, so that a stored payload can always be read.`)
+    refuse(type, `version ${version} needs exactly one upcaster for each step from version 1, so that a stored payload can always be read.`, "add the missing upcasters and remove the others")
   }
   const payload = toValidationSchema(input.payload)
-  if (typeof payload?.parseAsync !== "function") refuse(type, "needs a payload schema with parse and parseAsync, or a Standard Schema.")
+  if (typeof payload?.parseAsync !== "function") refuse(type, "needs a payload schema with parse and parseAsync, or a Standard Schema.", "pass the schema itself, for example a zod object")
   const definition = cloneAndFreezeDefinition({
     type, version, channels: { ...channels }, mandatory, payload,
     ...(retention === undefined ? {} : { retention: { days: retention.days } }), upcasters: upcasters.map(({ from, to, upcast }) => ({ from, to, upcast })),

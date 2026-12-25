@@ -166,7 +166,7 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     definitions.set(definition.type, definition)
   }
   if (definitions.size === 0) throw new ConfigurationError("Notifications need at least one definition.")
-  if (channels.has(INBOX_CHANNEL)) throw new ConfigurationError("The inbox channel is the framework's own and takes no implementation.")
+  if (channels.has(INBOX_CHANNEL)) throw new ConfigurationError("The inbox channel is the framework's own and takes no implementation. Fix: remove inbox from `channels`.")
 
   const stored = (io: IoContext | undefined): NotificationStore => guardIo(store, NOTIFICATION_STORE_IO, { clock, ...(io === undefined ? {} : { io }) })
   const isOn = (definition: NotificationDefinition, channel: string, chosen: boolean | undefined): boolean => definition.mandatory || (chosen ?? definition.channels[channel] === "on")
