@@ -203,7 +203,10 @@ async function execute(c: ResilienceCase, abortAt: number | undefined, model: Mo
     void call
     const abortTimer = abortAt !== undefined && !c.preAborted ? setTimeout(() => signal.abort(reason), abortAt) : undefined
     await vi.advanceTimersByTimeAsync(0)
-    for (let guard = 0; guard < 5_000 && outcome === undefined && vi.getTimerCount() > 0; guard++) await vi.advanceTimersToNextTimerAsync()
+    // Two timers can fire at one instant: the first attempt's late work and the second attempt's timeout. The executor then sets its
+    // next timer some promise turns later, so an empty timer list means that nothing is left only after those turns have run.
+    const settledTurns = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+    for (let guard = 0; guard < 5_000 && outcome === undefined && vi.getTimerCount() > 0; guard++) { await vi.advanceTimersToNextTimerAsync(); await settledTurns() }
     await vi.advanceTimersByTimeAsync(0)
 
     if (model.result.kind === "pending") {
