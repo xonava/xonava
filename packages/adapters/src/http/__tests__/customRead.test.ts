@@ -57,6 +57,7 @@ describe("a custom read", () => {
     const get = reader({ cache: undefined })
     expect((await get("alice", `?title=${"x".repeat(41)}`)).status).toBe(400)
     expect((await get("alice", "?title=a&title=b")).status).toBe(400)
+    for (const query of ["?titel=a", "?title=a&page=2", "?constructor=1"]) expect((await get("alice", query)).status).toBe(400)
     expect((await get(undefined)).status).toBe(401)
     expect((await get("carol")).status).toBe(403)
     expect((await reader({ cache: undefined }, withDeps({ resolveAbacBundle: async () => null }))("alice")).status).toBe(403)

@@ -1,5 +1,5 @@
 import type { SpanHandle } from "@xonava/core/telemetry"
-import { ConfigurationError, createAbacAuthorizer, Predicate, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, createAbacAuthorizer, Predicate, ValidationError, type RequestContext } from "@xonava/core/domain"
 import { buildBoundedKey, securityCachePartition, securityCacheScope, serializeCacheKeyPart } from "@xonava/core/cache"
 import { buildAuditRecord } from "@xonava/core/events"
 import { withSchemaGuard } from "@xonava/core/bootstrap"
@@ -101,9 +101,12 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
     let metadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
       metadata = resolveRequestMetadata(request, deps.resolveClientIp, deps.resolveHttpMetadata?.(request))
+      const { searchParams } = new URL(request.url)
+      // Left out silently, a misspelled filter would answer more than the caller asked for.
+      if ([...searchParams.keys()].some((name) => !Object.hasOwn(contract.query, name))) throw new ValidationError("The request has a query parameter this route does not take")
       const rawParams = await params
       const input: ReadInput = { params: readRouteParams(contract, rawParams), query: readRouteQuery(contract, request) }
-      const consistency = consistencyRoute && resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
+      const consistency = consistencyRoute && resolveRequestedReadConsistency(searchParams, consistencyRoute)
       const { context, bundle } = await admitRequest({
         deps, normalization: runtime.requestNormalization, routeKey, moduleKey, action: read.action, capabilityKey: read.customCapabilityKey,
         request, metadata,
