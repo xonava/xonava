@@ -26,6 +26,7 @@ export interface PruneStores {
   approvals(): Promise<number>
   apiKeys(): Promise<number>
   webhookDeliveries(): Promise<number>
+  notifications(): Promise<number>
 }
 export interface GovernancePruneHarness {
   readonly dialect: "pg" | "mysql" | "d1"
@@ -59,6 +60,9 @@ const proposal = (id: string, status: string) => ({
 const delivery = (id: string, customerId: string, status: string) => ({
   id, tenantId: "t1", endpointId: "whe_1", eventId: `event-${id}`, eventType: "made", body: JSON.stringify({ customerId, note: `note of ${customerId}` }), status, attempts: 0, generation: 1, history: "[]", createdAt: OLD.toISOString(), updatedAt: OLD.toISOString(),
 })
+const notification = (id: string, recipientId: string) => ({
+  id, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" }), tenantId: "t1", recipientId, type: "made", payloadVersion: 1, payload: "{}", dedupeKey: id, folder: "inbox", unread: 1, createdAt: OLD.toISOString(), expiresAt: OLD.toISOString(),
+})
 const endpoint = { id: "whe_1", tenantId: "t1", url: "https://example.test/hook", description: "", eventTypes: "[\"made\"]", status: "active", statusReason: null, secrets: "[]", consecutiveFailures: 0, version: 1, createdAt: OLD.toISOString(), updatedAt: OLD.toISOString() }
 
 export function registerGovernancePruneTests(harness: () => GovernancePruneHarness): void {
@@ -90,6 +94,7 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
       { name: "sequence", table: "sequences", tied: true, seed: [["sequences", { scopeId: scopeId("t1"), name: "invoice", period: "2000", value: 1 }]] },
       { name: "approvals", table: "approvals", tied: true, seed: [["approvals", proposal("a1", "rejected")]] },
       { name: "apiKeys", table: "apiKeys", tied: true, seed: [["apiKeys", { id: "key1", scopeId: scopeId("t1"), accountId: "sa1", secretHash: "h", lastFour: "abcd", scopes: [], createdBy: "c1", createdAt: OLD, expiresAt: OLD, revision: 1 }]] },
+      { name: "notifications", table: "notifications", tied: true, seed: [["notifications", notification("ntf_1", "c1")]] },
       { name: "webhookDeliveries", table: "webhookDeliveries", tied: true, seed: [["webhookDeliveries", delivery("whd_1", "c1", "succeeded")]] },
       { name: "inbox", table: mysql ? "atomicRecords" : "inboxRecords", tied: false, seed: [[mysql ? "atomicRecords" : "inboxRecords", { recordKey: "r1", record: json({ state: "processed", processedAt: OLD.toISOString() }) }]] },
     ]
@@ -97,7 +102,7 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
 
   const count = async (table: string): Promise<number> => (await (harness().db as Db).select().from(harness().tables[table]!)).length
 
-  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals", "apiKeys", "webhookDeliveries"] as const)("a hold stops the %s prune until it is released", async (name) => {
+  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals", "notifications", "apiKeys", "webhookDeliveries"] as const)("a hold stops the %s prune until it is released", async (name) => {
     const { db, tables, holds: store, prunes } = harness()
     const found = cases().find((entry) => entry.name === name)!
     await harness().reset()

@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage", "0024_notifications"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -41,6 +41,8 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   machineIdentityClaims: "machine_identity_claims",
   webhookEndpoints: "webhook_endpoints",
   webhookDeliveries: "webhook_deliveries",
+  notifications: "framework_notifications",
+  notificationPreferences: "framework_notification_preferences",
   approvals: "approval_proposals",
   approvalDecisions: "approval_decisions",
   schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
@@ -485,6 +487,39 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.webhookDeliveries}_prune_idx`).on(t.status, t.updatedAt),
   ])
 
+  const notifications = table(names.notifications, {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    tenantId: text("tenant_id"),
+    recipientId: text("recipient_id").notNull(),
+    type: text("type").notNull(),
+    payloadVersion: integer("payload_version").notNull(),
+    payload: text("payload").notNull(),
+    subjectType: text("subject_type"),
+    subjectId: text("subject_id"),
+    dedupeKey: text("dedupe_key").notNull(),
+    folder: text("folder").notNull(),
+    unread: integer("unread").notNull(),
+    createdAt: text("created_at").notNull(),
+    readAt: text("read_at"),
+    expiresAt: text("expires_at").notNull(),
+  }, (t) => [
+    uniqueIndex(`${names.notifications}_dedupe_uq`).on(t.scopeId, t.recipientId, t.type, t.dedupeKey),
+    index(`${names.notifications}_folder_idx`).on(t.scopeId, t.recipientId, t.folder, t.id),
+    index(`${names.notifications}_unread_idx`).on(t.scopeId, t.recipientId, t.folder, t.unread, t.id),
+    index(`${names.notifications}_expiry_idx`).on(t.expiresAt),
+  ])
+
+  const notificationPreferences = table(names.notificationPreferences, {
+    scopeId: text("scope_id").notNull(),
+    tenantId: text("tenant_id"),
+    recipientId: text("recipient_id").notNull(),
+    type: text("type").notNull(),
+    channel: text("channel").notNull(),
+    enabled: integer("enabled").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  }, (t) => [primaryKey({ columns: [t.scopeId, t.recipientId, t.type, t.channel] })])
+
   const approvals = table(names.approvals, {
     id: text("id").primaryKey(),
     tenantId: text("tenant_id").notNull(),
@@ -578,7 +613,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, auditChainHeads, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, auditChainHeads, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -609,6 +644,8 @@ export const xonavaApiKeys: PgFrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: PgFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
 export const xonavaWebhookEndpoints: PgFrameworkSchema["webhookEndpoints"] = defaults.webhookEndpoints
 export const xonavaWebhookDeliveries: PgFrameworkSchema["webhookDeliveries"] = defaults.webhookDeliveries
+export const xonavaNotifications: PgFrameworkSchema["notifications"] = defaults.notifications
+export const xonavaNotificationPreferences: PgFrameworkSchema["notificationPreferences"] = defaults.notificationPreferences
 export const xonavaApprovals: PgFrameworkSchema["approvals"] = defaults.approvals
 export const xonavaApprovalDecisions: PgFrameworkSchema["approvalDecisions"] = defaults.approvalDecisions
 export const xonavaSchemaVersion: PgFrameworkSchema["schemaVersion"] = defaults.schemaVersion

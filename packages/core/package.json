@@ -1,6 +1,6 @@
 {
   "name": "@xonava/core",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Zero-dependency core of the server framework: runtime-neutral semantics and contracts for entities, operations, persistence, events, workflows, and access policy.",
   "keywords": [
     "server",
@@ -136,6 +136,10 @@
     "./object-store": {
       "types": "./dist/object-store/index.d.ts",
       "default": "./dist/object-store/index.js"
+    },
+    "./notifications": {
+      "types": "./dist/notifications/index.d.ts",
+      "default": "./dist/notifications/index.js"
     },
     "./webhooks": {
       "types": "./dist/webhooks/index.d.ts",

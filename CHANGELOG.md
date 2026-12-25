@@ -7,6 +7,44 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.14.0] — 2026-12-25
+
+Live updates. Clients are told when something changed, people have a notification inbox, and libSQL is a supported database
+option. Everything new is opt-in. One migration per database.
+
+### Upgrade notes
+
+1. **Apply one migration** (`0024_notifications` on PostgreSQL, `0026` on MySQL, `0025` on D1), also when you do not use
+   notifications: the schema version check expects it. It only creates two new tables.
+2. **Entities with upper-case letters in their ids** use a new cache tag for single records. While old and new versions run side by
+   side, a write on one does not retire a record cached by the other. Clear the cache once after the rollout, or wait for its expiry.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0140-from-013x) has the steps.
+
+### Added
+
+- **[Live connections](docs/guides/live-updates.md)** (`@xonava/core/live`). A socket carries signals, never data: the client is told
+  that something changed and reads it again through the normal, authorized route. Access is checked when a connection opens, at an
+  interval and when the authority lapses, and `revoke` ends a person's connections on every process. Adapters for Node (`live-node`,
+  over the optional peer `ws`), Cloudflare Durable Objects (`live-cloudflare`) and PostgreSQL `LISTEN/NOTIFY` between processes
+  (`live-postgres`).
+- **Live queries.** With `live: { bus }` in the `CRUD()` runtime, committed writes signal the entity's list and records, after the
+  cache is invalidated, to callers who may read them. `@xonava/core/live-client` is a browser client without dependencies that
+  connects again, subscribes again and says when to read.
+- **[Notifications](docs/guides/notifications.md)** (`@xonava/core/notifications`). Written with the work they tell about, once per
+  recipient and key. An inbox with unread count, read, read-all and archive; preferences per type and channel; email, push and other
+  channels as a port you implement, delivered through the outbox. Stores for PostgreSQL, MySQL and D1, HTTP routes with OpenAPI
+  contracts, retention, legal holds and erasure.
+- **[libSQL](docs/guides/libsql.md)** (`@xonava/adapters/libsql`). The D1 stores and migrations on a libSQL file or server. The D1 test
+  suites run on a local libSQL file; a libSQL server is not proven yet.
+- `runLiveBusContractTests` and `runNotificationStoreContractTests` in `@xonava/testing`.
+
+### Fixed
+
+- An update or delete whose URL spelled the record's id in another letter case left the cached detail answer in place.
+- On D1, a predicate that compares a text column with a `Date` was refused by the database. It now binds the ISO text.
+- The D1 job store replaces U+0000 in failure text with U+FFFD, as the PostgreSQL one does.
+
 ## [0.13.0] — 2026-12-25
 
 A stronger base. Every outside call of the main flows was broken on purpose, one at a time, and the gaps that found are fixed,

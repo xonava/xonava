@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.14.0: from 0.13.x](#upgrading-to-0140-from-013x)
   - [Upgrading to 0.13.0: from 0.12.x](#upgrading-to-0130-from-012x)
   - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
   - [Upgrading to 0.11.1: from 0.11.0](#upgrading-to-0111-from-0110)
@@ -283,6 +284,23 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.14.0: from 0.13.x
+
+Apply one migration before deploying; the schema version check lists it. It creates `framework_notifications` and
+`framework_notification_preferences` and changes no existing table. Apply it also when you do not use notifications.
+
+| Database   | Notifications             | Notes               |
+|------------|---------------------------|---------------------|
+| PostgreSQL | `0024_notifications.sql`  | After `0023`        |
+| MySQL      | `0026_notifications.sql`  | After `0025`        |
+| D1, libSQL | `0025_notifications.sql`  | After `0024`        |
+
+- **Record cache tags.** The tag of a single record no longer depends on the letter case of its id. For ids with upper-case letters
+  (a ULID, for example), a write on an old instance does not retire a record cached by a new one, and the other way round. Clear the
+  cache once after the rollout, or wait for its entries to expire. Ids in lower case are not affected.
+- **Live updates, notifications and libSQL** are opt-in: [live updates](live-updates.md), [notifications](notifications.md),
+  [libSQL](libsql.md).
 
 ### Upgrading to 0.13.0: from 0.12.x
 

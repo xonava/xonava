@@ -162,4 +162,5 @@ from the account's attributes, and answer `null` when you no longer allow the ac
 
 Pass `live`, `getCacheAdapter` and `liveEntities` to `createApprovalHandlers`, and an applied proposal retires the cached answers of
 its target's entity and signals [live clients](live-updates.md#7-entities). `liveEntities` maps the `resourceType` that `capture`
-answers to the entity definition.
+answers to the entity definition. Without it, an applied proposal leaves cached lists and records of that entity as they are until
+they expire, unless your operation retires them itself (`invalidateEntityCache`).

@@ -23,6 +23,8 @@ export { API_KEY_SECURITY_SCHEME, createApiKeySessionResolver, createMachineIden
 export type { MachineIdentityHandlerOptions, MachineIdentityHandlers, SessionResolver } from "./machineIdentity"
 export { createWebhookHttpHandlers, webhookRouteBindings, webhookRouteContracts, DEFAULT_WEBHOOK_BASE_PATH } from "./webhooks"
 export type { WebhookHttpHandlers, WebhookHttpHandlersOptions } from "./webhooks"
+export { createNotificationHttpHandlers, notificationRouteBindings, notificationRouteContracts, DEFAULT_NOTIFICATION_BASE_PATH } from "./notifications"
+export type { NotificationHttpHandlers, NotificationHttpHandlersOptions } from "./notifications"
 export { createApprovalHandlers } from "./approvalHandlers"
 export type { ApprovalHandlerOptions, ApprovalHandlers } from "./approvalHandlers"
 export { createGovernanceHandlers } from "./governance"

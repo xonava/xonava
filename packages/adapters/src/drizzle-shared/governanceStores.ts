@@ -93,6 +93,9 @@ export interface GovernanceScrubTables {
   readonly approvals?: object
   readonly approvalDecisions?: object
   readonly webhookDeliveries?: object
+  /** Notifications to the subject, about one of their resources, or naming one of the terms. They are deleted, so none is sent any more. */
+  readonly notifications?: object
+  readonly notificationPreferences?: object
   readonly serviceAccounts?: object
   readonly apiKeys?: object
 }
@@ -169,6 +172,18 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       for (const column of columns) {
         count(name, dialect.affectedRows(await session.update(table).set({ [column]: AUDIT_ERASED_TEXT }).where(and(eq(t.scopeId!, scopes), inArray(t[column]!, [...terms])))))
       }
+    }
+    if (tables.notifications !== undefined) {
+      const t = tables.notifications as Table
+      const match = [
+        ...resources.map((resource) => and(eq(t.subjectType!, resource.type), eq(t.subjectId!, resource.id))!),
+        ...(terms.length > 0 ? [inArray(t.recipientId!, [...terms]), inArray(t.dedupeKey!, [...terms]), ...contains(t.payload!, terms)] : []),
+      ]
+      if (match.length > 0) count("notifications", dialect.affectedRows(await session.delete(tables.notifications).where(and(eq(t.tenantId!, request.tenantId), or(...match)))))
+    }
+    if (tables.notificationPreferences !== undefined && terms.length > 0) {
+      const t = tables.notificationPreferences as Table
+      count("notificationPreferences", dialect.affectedRows(await session.delete(tables.notificationPreferences).where(and(eq(t.tenantId!, request.tenantId), inArray(t.recipientId!, [...terms])))))
     }
     if (tables.approvals !== undefined) await scrubApprovals(request.tenantId, resources, terms, count)
     if (tables.audit !== undefined) count("audit", await scrubAudit(request.tenantId, resources, terms))

@@ -24,6 +24,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 - [libSQL](guides/libsql.md): the D1 stores on a libSQL file or server
 - [Live updates](guides/live-updates.md): tell connected clients that something changed, on Node and Cloudflare
 - [Business calendar](guides/business-calendar.md): business days, working hours and deadlines in any time zone
+- [Notifications](guides/notifications.md): an inbox per person, preferences, and email or push through your own channel
 - [Roadmap](ROADMAP.md): what shipped by release, the pace, and what comes next (0.13 and beyond)
 - [Changelog](../CHANGELOG.md): notable changes by release
 - [Contributing](../CONTRIBUTING.md): setup, build, test, and verification commands

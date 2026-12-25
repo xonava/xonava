@@ -1,6 +1,7 @@
 import { APPROVAL_ENTITY, approvalRetentionPrune } from "@xonava/core/approval"
 import { defineEntity } from "@xonava/core/entity"
 import type { AuditRecord } from "@xonava/core/events"
+import type { NotificationStore } from "@xonava/core/notifications"
 import { checkCommand, supportsSemanticAtomicBatch, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
 import { Predicate } from "@xonava/core/domain"
 import type { SearchPort } from "@xonava/core/query"
@@ -67,6 +68,7 @@ export interface ScaleStores {
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
   webhooks: { listDeliveries(tenantId: string, query: { endpointId: string; limit: number; after?: string }): Promise<unknown>; pruneDeliveries(before: string, limit: number): Promise<unknown> }
+  notifications: NotificationStore
   /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
   seedFairness(): Promise<void>
   /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
@@ -87,6 +89,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
   }
   const now = () => new Date()
   const tenant = { scope: "tenant" as const, tenantId: "t1", actorId: "scale" }
+  const recipient = { scopeId: "fscope:v1:tenant:t1", tenantId: "t1", recipientId: "u1" }
   const itemsTable = /scale_items/i
   const scenarios: ScaleScenario[] = [
     { name: "list page, total none: one page read, no count", touches: itemsTable, rowsReadBudget: 300, run: () => get(items({ total: "none" }), `${group("g7")}&page=1&pageSize=25`) },
@@ -125,6 +128,14 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
       await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50 })
       await stores.webhooks.listDeliveries("t1", { endpointId: "whe_01", limit: 50, after: "whd_000000021" })
     } },
+    { name: "notification inbox, first, next and unread page", touches: /framework_notifications/i, rowsReadBudget: 600, run: async () => {
+      await stores.notifications.list(recipient, { folder: "inbox", unreadOnly: false, limit: 51 })
+      await stores.notifications.list(recipient, { folder: "inbox", unreadOnly: false, limit: 51, before: "ntf_000000500" })
+      await stores.notifications.list(recipient, { folder: "inbox", unreadOnly: true, limit: 51 })
+    } },
+    { name: "notification unread count, over its limit", touches: /framework_notifications/i, rowsReadBudget: 300, run: () => stores.notifications.countUnread(recipient, 100) },
+    { name: "notification mark all read, one step", touches: /framework_notifications/i, rowsReadBudget: 6000, run: () => stores.notifications.markReadUpTo(recipient, "ntf_999999999", "2030-01-02T00:00:00.000Z", 500) },
+    { name: "notification prune", touches: /framework_notifications/i, rowsReadBudget: 4000, run: () => stores.notifications.prune("2021-01-01T00:00:00.000Z", 50) },
     { name: "webhook delivery prune", touches: /webhook_deliveries/i, rowsReadBudget: 4000, run: () => stores.webhooks.pruneDeliveries("2021-01-01T00:00:00.000Z", 50) },
     { name: "outbox delivery due discovery", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.outbox.listDue({ limit: 10, now: now() }) },
     { name: "inbox due discovery", touches: /inbox_records|atomic_records/i, rowsReadBudget: 600, run: () => stores.inbox.listDue({ limit: 10, now: now() }) },

@@ -195,7 +195,7 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | Events, execution | `events` (outbox, inbox, audit, idempotency, leases), `workflow` (state machine, timers, signals, compensation), `execution` (jobs and schedules) |
 | Protection | `cache`, `rate-limit`, `resilience` (retry, circuit breaker, bulkhead), `quota` |
 | Security, operations support | `security` (scope resolution, authorized plans), `secrets`, `feature-flags`, `health`, `telemetry` |
-| Data and time | `temporal` (revisions, point-in-time), `sequence` (scoped numbering), `business-calendar`, `live` (signals to connected clients), `serialization` (canonical JSON, codecs), `storage` and `object-store` (attachments, objects) |
+| Data and time | `temporal` (revisions, point-in-time), `sequence` (scoped numbering), `business-calendar`, `live` (signals to connected clients), `notifications` (inbox, preferences, channels), `serialization` (canonical JSON, codecs), `storage` and `object-store` (attachments, objects) |
 | Modeling and wiring | `rules` (versioned, effective-dated), `read-model`, `bootstrap` (readiness and runtime plan), `kernel` (validation, clocks) |
 
 ## Supported backends

@@ -10,7 +10,7 @@ import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
 import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
-import { createDrizzlePgWebhookStore, registerMachineIdentityEntities } from "@xonava/adapters/drizzle-pg"
+import { createDrizzlePgNotificationStore, createDrizzlePgWebhookStore, registerMachineIdentityEntities } from "@xonava/adapters/drizzle-pg"
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
@@ -45,10 +45,11 @@ describe("PostgreSQL legal holds", () => {
       scrubber: createDrizzlePgGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
       sealedScrubber: (fieldEncryption) => createDrizzlePgGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }, { fieldEncryption }),
       dialect: "pg", db, tables: tables as unknown as Tables, holds: createDrizzlePgLegalHoldStore(db, tables.governanceHolds),
-      reset: async () => { await pool.query(`TRUNCATE ${["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "inbox_records", "governance_holds", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
+      reset: async () => { await pool.query(`TRUNCATE ${["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency_receipts", "audit_records", "outbox_events", "workflows", "workflow_signals", "temporal_revisions", "temporal_snapshots", "sequences", "inbox_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"].map((name) => `${SCHEMA}.${name}`).join(", ")}`) },
       webhooks: createDrizzlePgWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
         apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
+        notifications: async () => createDrizzlePgNotificationStore(db as never, tables).prune(new Date(Date.now() - DAY).toISOString(), 10),
         webhookDeliveries: async () => createDrizzlePgWebhookStore(db as never, tables).pruneDeliveries(new Date(Date.now() - DAY).toISOString(), 10),
         approvals: async () => (await approvalRetentionPrune(persistence, { olderThanMs: DAY, holds: holdStore }).run(10)).deleted,
         jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,

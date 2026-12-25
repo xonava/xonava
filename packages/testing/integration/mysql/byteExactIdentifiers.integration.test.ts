@@ -81,7 +81,8 @@ describe("MySQL byte-exact identifier columns", () => {
     const [rows] = await fixture.query<RowDataPacket[]>(
       "SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLLATION_NAME AS co FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND DATA_TYPE IN ('varchar','char')")
     // Domain data (not identifiers), and sequence/temporal names, periods and keys limited to [A-Za-z0-9._:-] or digits (ascii_bin is exact for them).
-    const exempt = new Set(["records.name", "schedules.cron_expression", "schedules.description"])
+    // A notification's scope is an encoded scope id: ASCII, spaces escaped.
+    const exempt = new Set(["records.name", "schedules.cron_expression", "schedules.description", "framework_notifications.scope_id", "framework_notification_preferences.scope_id"])
     const bad = rows.filter((r) => !exempt.has(`${r.t}.${r.c}`) && !String(r.t).startsWith("temporal_") && r.t !== "sequences" && r.co !== "utf8mb4_0900_bin").map((r) => `${r.t}.${r.c}: ${r.co}`)
     expect(bad).toEqual([])
     for (const table of ["jobs", "schedules"]) expect(rows.find((r) => r.t === table && r.c === "scope_key")?.co).toBe("utf8mb4_0900_bin")

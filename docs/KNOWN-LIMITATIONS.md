@@ -448,6 +448,18 @@ None at present.
 - Events published while an endpoint is paused are recorded as `skipped` and are not sent on resume; replay them.
 - No event ordering: retries let a later event arrive first.
 
+## Notifications (0.14)
+
+- **Recipients are yours to check.** The framework writes them into the operation's scope but cannot know who belongs to it.
+- **`read-all` can mark one the person has not seen.** An id carries the time `notify` ran, not the commit. One written by a
+  transaction that commits after the list was read, with an earlier time, is within `upTo` and is marked read. It stays in the list.
+- **Order within one millisecond is arbitrary**, and clocks of two servers may differ.
+- **External channels deliver at least once**, and one already being sent when it is archived or erased cannot be recalled.
+- On D1, and in every atomic batch, a repeated `notify` appends delivery events that find no notification and send nothing.
+- `dedupeKey` holds only while the first notification is kept: after it is pruned or erased, the same key notifies again.
+- A recipient id of more than about 50 characters in a non-Latin script can exceed the topic limit; that person gets no live signal.
+- No digests, quiet hours or snoozing, and no delivery status per channel in the inbox; the relay's records hold it.
+
 ## Jobs and schedules
 
 - Worker-thread jobs (`threadedJob`) need Node.js; Cloudflare Workers have no equivalent. A thread is not a security sandbox ([limits](guides/scaling.md#cpu-heavy-jobs)).

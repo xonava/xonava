@@ -26,6 +26,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
+| `@xonava/core/notifications` | Notifications: `defineNotification`, `createNotifications` (inbox, preferences, channels, live signals), the store and channel ports, and an in-memory store ([guide](../guides/notifications.md)) |
 | `@xonava/core/webhooks` | Outbound and inbound webhooks: Standard Webhooks signatures, the destination guard, delivery, management operations and the receiver |
 | `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
 | `@xonava/core/live` | Live updates: `defineLiveTopic`, `createLiveHub`, the `LiveBus` contract with `createInMemoryLiveBus`, `publishLiveSignals` and `revokeLiveConnections`; for entities `defineEntityLiveTopics`, `publishLiveChange` and `liveChangeEffect` ([guide](../guides/live-updates.md)) |

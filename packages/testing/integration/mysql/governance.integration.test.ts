@@ -10,7 +10,7 @@ import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schem
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
 import { registerGovernanceStoreContract } from "../../src/contracts/governanceStores.js"
-import { createDrizzleMySqlWebhookStore, registerMachineIdentityEntities } from "@xonava/adapters/drizzle-mysql"
+import { createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore, registerMachineIdentityEntities } from "@xonava/adapters/drizzle-mysql"
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
@@ -46,10 +46,11 @@ describe("MySQL legal holds", () => {
       scrubber: createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
       sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }, { fieldEncryption }),
       dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
-      reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
+      reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
       webhooks: createDrizzleMySqlWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
         apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
+        notifications: async () => createDrizzleMySqlNotificationStore(db as never, tables).prune(new Date(Date.now() - DAY).toISOString(), 10),
         webhookDeliveries: async () => createDrizzleMySqlWebhookStore(db as never, tables).pruneDeliveries(new Date(Date.now() - DAY).toISOString(), 10),
         approvals: async () => (await approvalRetentionPrune(persistence, { olderThanMs: DAY, holds: holdStore }).run(10)).deleted,
         jobs: async () => (await jobs.prune({ completedTtlMs: DAY })).deleted,

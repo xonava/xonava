@@ -47,7 +47,10 @@ export function toD1SemanticItems(
           throw new ConfigurationError("D1 semantic atomic batches require mutationAssertionTable for update, delete and check commands: it is what rolls the whole batch back when a condition matches no row.")
         }
         const plan = planSemanticWrite(command, mapping, "sqlite", { tables: () => D1_HOLD_TABLES, asText: (column) => sql`CAST(${column} AS TEXT)` })
-        if (plan.kind === "insert") return { kind: "command", command: { kind: "statement", statement: adapter.raw.insert(plan.table).values(plan.values) as RunnableQuery<unknown, "sqlite"> } }
+        if (plan.kind === "insert") {
+          const insert = adapter.raw.insert(plan.table).values(plan.values)
+          return { kind: "command", command: { kind: "statement", statement: (plan.ifAbsent === true ? insert.onConflictDoNothing() : insert) as RunnableQuery<unknown, "sqlite"> } }
+        }
         if (plan.kind === "check") {
           assertD1ParameterLimit("A check command", plan.where, 8)
           return { kind: "command", command: { kind: "statement", statement: assertOneRow!(sql`(select count(*) from ${plan.table} where ${plan.where})`), isAssertion: true } }

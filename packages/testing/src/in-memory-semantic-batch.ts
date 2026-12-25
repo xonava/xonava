@@ -1,4 +1,5 @@
 import { ConflictError, ValidationError, evaluatePredicate } from "@xonava/core/domain"
+import { NOTIFICATION_ENTITY, NOTIFICATION_UNIQUE_FIELDS } from "@xonava/core/notifications"
 import {
   assertDurableCommand,
   normalizeAtomicBatchCommand,
@@ -91,6 +92,7 @@ function apply(state: State, command: AtomicBatchCommand): unknown {
       const pk = command.entity.primaryKey
       const id = command.values[pk]
       if (id === undefined) throw new ValidationError(`Insert into ${command.entity.name} must set its primary key "${pk}".`)
+      if (command.entity.name === NOTIFICATION_ENTITY.name && table.some((row) => NOTIFICATION_UNIQUE_FIELDS.every((field) => row[field] === command.values[field]))) return { affectedRows: 0 }
       if (table.some((row) => row[pk] === id)) throw new ConflictError(`A ${command.entity.name} row with this primary key already exists.`)
       const row: InMemoryRow = clone({ ...command.values })
       if (command.entity.versionField !== undefined && row[command.entity.versionField] === undefined) row[command.entity.versionField] = 1

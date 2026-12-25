@@ -64,7 +64,10 @@ export function createMySqlSemanticDialect(args: {
     async write(plan) {
       try {
         if (plan.kind === "insert") {
-          await session.insert(plan.table).values(plan.values as never)
+          const insert = session.insert(plan.table).values(plan.values as never)
+          // Only a duplicate key is ignored (unlike INSERT IGNORE, which also truncates over-long values).
+          if (plan.ifAbsent === true) return getMySqlAffectedRows(await insert.onDuplicateKeyUpdate({ set: { id: sql`id` } as never }))
+          await insert
           return 1
         }
         if (plan.kind === "check") return (await session.select({ key: plan.key as never }).from(plan.table as never).where(plan.where).for("share")).length
