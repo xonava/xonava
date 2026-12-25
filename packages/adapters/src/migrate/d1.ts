@@ -1,3 +1,4 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
 import type { AdminSchemaPorts } from "@xonava/core/admin"
 import { D1_FRAMEWORK_MIGRATIONS } from "../drizzle-d1/schema/frameworkSchema"
 import { assertD1FrameworkSchemaColumns, readD1FrameworkMigrations, type D1SchemaVersionDatabase } from "../drizzle-d1/frameworkSchemaVersion"
@@ -98,7 +99,7 @@ export async function applicableD1Statements(database: D1MigrationDatabase, id: 
 export function createD1SchemaMigrator(options: D1SchemaMigratorOptions): AdminSchemaPorts {
   const database = options.database
   const now = options.now ?? Date.now
-  const ttl = options.lockTtlMs ?? DEFAULT_LOCK_TTL_MS
+  const ttl = resolveNumberSetting("D1 migrator lockTtlMs", { default: DEFAULT_LOCK_TTL_MS, min: 1, max: 86_400_000 }, options.lockTtlMs)
   const shipped = D1_FRAMEWORK_MIGRATIONS
   const driver: SchemaDriver = {
     dialect: "d1", shipped, versionMigration: "0006_schema_version",

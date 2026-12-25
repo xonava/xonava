@@ -56,9 +56,9 @@ in the [guide](../guides/live-updates.md#limits).
 
 | Setting | Default | Set on | What it bounds |
 | --- | --- | --- | --- |
-| `connections`, `connectionsPerPrincipal`, `subscriptionsPerConnection` | 10 000, 20, 100 | `limits` | Connections of one process, of one caller in it, and subscriptions of one connection. |
-| `inboundBytes`, `inboundMessagesPer10s` | 4 096, 200 | `limits` | The size and rate of client messages. |
-| `idleMs`, `outboundBytes` | 90 000, 262 144 | `limits` | How long a silent connection stays, and the bytes that may wait for a slow one. |
+| `connections`, `maxConnectionsPerPrincipal`, `maxSubscriptionsPerConnection` | 10 000, 20, 100 | `limits` | Connections of one process, of one caller in it, and subscriptions of one connection. |
+| `maxInboundBytes`, `maxInboundMessagesPer10s` | 4 096, 200 | `limits` | The size and rate of client messages. |
+| `idleMs`, `maxOutboundBytes` | 90 000, 262 144 | `limits` | How long a silent connection stays, and the bytes that may wait for a slow one. |
 | `recheckMs`, `checkTimeoutMs`, `checkConcurrency` | 60 000, 10 000, 16 | `timings` | How often access is checked again, the time limit of a check, and checks at once. |
 | `coalesceMs` | 50 (0 = send each) | `timings` | The window in which equal signals are sent once. |
 | `heartbeatMs` | 30 000 (range 1 000 to 3 600 000) | `createPostgresLiveBus` | How often the listening connection is tested. |
@@ -111,7 +111,7 @@ configurable would change a security or compatibility property rather than a cos
 | Cache key, tag and part limits | 2 KiB key, 100 tags, 10 000 nodes | Backing stores cap keys themselves (KV allows 512 bytes); one process-wide value cannot be right for every adapter. |
 | Authorization snapshot and definition node caps | 10 000 nodes, depth 64 | A guard on policy material the framework freezes; raising it per deployment would weaken the fail-closed check. Policy count is handled by the linear scope predicate. |
 | `MAX_PREDICATE_EVALUATION_DEPTH` | 256 | Stack safety. |
-| Request body, query parameter and JSON filter byte limits | 1 MiB, 64 KiB | Per route (`bodyMaxBytes`) and per query budget already; the pre-parse ceiling stays fixed. |
+| Request body, query parameter and JSON filter byte limits | 1 MiB, 64 KiB | Per route (`maxBodyBytes`) and per query budget already; the pre-parse ceiling stays fixed. |
 | Idempotency lease on HTTP writes | 30 000 ms | Lives in the write handler; tracked for a later change with the write path. |
 
 ## Where this is documented

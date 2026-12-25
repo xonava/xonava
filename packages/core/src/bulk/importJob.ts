@@ -6,6 +6,9 @@ import type { BulkRowPlan, BulkRowResult, BulkRowTarget } from "./targets"
 import { addRowError, emptyImportCheckpoint, type BulkImportCheckpoint, type BulkImportCounts } from "./report"
 import { assertBulkFileOptions, BulkSourceChangedError, objectChunks, pinned, readBulkRows, type BulkFileOptions, type BulkObjectReference } from "./rows"
 
+const DEFAULT_MAX_ATTEMPTS = 5
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
+
 export interface BulkImportPayload extends BulkFileOptions {
   readonly moduleKey: string
   readonly source: BulkObjectReference & { readonly sha256: string }
@@ -46,10 +49,10 @@ export function createBulkImportJob<TSession>(options: BulkImportJobOptions<TSes
     type: bulkImportJobType(definition.moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? 5,
+    maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     retryDelayMs: 30_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    timeoutMs: options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
     decodePayload: (input) => decodeImportPayload(definition.moduleKey, input),
     async execute(context): Promise<JobResult> {
       const { source, ...file } = context.payload

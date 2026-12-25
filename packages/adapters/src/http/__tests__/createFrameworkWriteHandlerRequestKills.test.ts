@@ -466,7 +466,7 @@ describe("existing record and input resolution", () => {
   })
 
   it("applies the configured body size limit", async () => {
-    const { send } = makeWrite({ validation: { body: passthroughSchema, bodyMaxBytes: 5 } })
+    const { send } = makeWrite({ validation: { body: passthroughSchema, maxBodyBytes: 5 } })
     expect((await send({ key: null, body: '"abc"' })).status).toBe(200)
     expect((await send({ key: null, body: '"abcd"' })).status).toBe(413)
   })

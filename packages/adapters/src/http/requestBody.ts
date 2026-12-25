@@ -3,6 +3,8 @@ import { ConfigurationError, toValidationSchema, ValidationError } from "@xonava
 import type { HttpRequestMetadata } from "./trustedClientIp"
 
 export const DEFAULT_MAX_JSON_BODY_BYTES = 1024 * 1024
+const MAX_JSON_BODY_BYTES = 1024 * 1024 * 1024
+export const MAX_BODY_BYTES_RULE = Object.freeze({ default: DEFAULT_MAX_JSON_BODY_BYTES, min: 0, max: MAX_JSON_BODY_BYTES })
 
 export class InvalidJsonError extends Error {
   readonly code = "INVALID_JSON"

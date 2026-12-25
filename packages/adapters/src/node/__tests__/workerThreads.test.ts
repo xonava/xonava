@@ -4,7 +4,8 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { createJobRegistry, dispatchDueJobs, JobCapacityError, type DispatcherConfig, type JobDefinition, type JobResult, type JobStore, type StoredJob } from "@xonava/core/execution"
 import { createShutdownCoordinator } from "@xonava/core/execution"
 import { withTestAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
-import { createWorkerThreadPool, threadedJob, ThreadJobError, type ThreadedJobOptions, type WorkerThreadPool, type WorkerThreadPoolOptions } from "../workerThreads"
+import type { NumberSettingRule } from "@xonava/core/domain"
+import { WORKER_THREAD_POOL_RULES, createWorkerThreadPool, threadedJob, ThreadJobError, type ThreadedJobOptions, type WorkerThreadPool, type WorkerThreadPoolOptions } from "../workerThreads"
 
 const MODULE = new URL("./fixtures/tasks.mjs", import.meta.url)
 const pools: WorkerThreadPool[] = []
@@ -320,6 +321,24 @@ describe("worker thread pool", () => {
     await threads.run("echo", 5)
     expect(Date.now() - again).toBeLessThan(700)
   }, 30_000)
+
+  it("waits between crashes as long as it is told", async () => {
+    const threads = await pool({ maxQueue: 5, baseDelayMs: 10, maxDelayMs: 100 })
+    const started = Date.now()
+    for (let crash = 0; crash < 5; crash++) await failure(threads.run("exit", null))
+    // 0, 10, 20 and 40 ms.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(70)
+    const capped = await pool({ maxQueue: 5, baseDelayMs: 100, maxDelayMs: 100 })
+    const again = Date.now()
+    for (let crash = 0; crash < 6; crash++) await failure(capped.run("exit", null))
+    // 0 and four times 100 ms; without the cap it would be 1500 ms.
+    expect(Date.now() - again).toBeGreaterThanOrEqual(400)
+  }, 30_000)
+
+  it.each(Object.entries(WORKER_THREAD_POOL_RULES) as [string, NumberSettingRule][])("refuses %s outside its range", async (name, { min, max }) => {
+    for (const value of [min - 1, max + 1, min + 0.5]) await expect(pool({ [name]: value })).rejects.toThrow(`Worker thread pool.${name} must be a whole number from ${min} to ${max}`)
+    await expect(pool({ baseDelayMs: 200, maxDelayMs: 100 })).rejects.toThrow("baseDelayMs is 200, more than maxDelayMs 100")
+  })
 
   it("bounds the queue and drops a waiting task that is cancelled", async () => {
     const threads = await pool({ maxQueue: 1 })

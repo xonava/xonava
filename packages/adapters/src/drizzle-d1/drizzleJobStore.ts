@@ -3,7 +3,7 @@ import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { D1_HOLD_TABLES, notHeld, tenantNotHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, lt, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { d1ClaimTokens } from "./d1ClaimTokens"
 import { ConfigurationError, ConflictError, FENCED_OUT, createFencingToken, fencingResource } from "@xonava/core/domain"
@@ -41,6 +41,8 @@ import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { d1ColumnCutoff, d1ColumnInputValue, d1ColumnKey, d1CurrentEpochMilliseconds, d1DriverValue, d1EpochMillisecondsAfter, getAffectedRows } from "./d1Utils"
 import { isUniqueViolation, normalizeDrizzleError } from "../drizzle-shared/errors"
+
+const DEFAULT_LIST_LIMIT = 100
 
 export interface DrizzleJobStoreConfig {
   jobsTable: AnySQLiteTable
@@ -152,7 +154,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     this.jobsTable = config.jobsTable
     this.executionsTable = config.executionsTable
     this.executionHistory = config.executionHistory ?? "best_effort"
-    this.deadLetterSweepLimit = resolveIntegerSetting({ name: "deadLetterSweepLimit", value: config.deadLetterSweepLimit, defaultValue: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 })
+    this.deadLetterSweepLimit = resolveNumberSetting("deadLetterSweepLimit", { default: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 }, config.deadLetterSweepLimit)
     if (this.executionHistory === "required" && typeof this.db.atomicJobTransition !== "function") {
       throw new ConfigurationError("executionHistory 'required' requires a session that provides atomicJobTransition")
     }
@@ -702,7 +704,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
      const conditions = [inArray(this.jobs.status!, ["pending", "retrying"])]
     conditions.push(...this.requesterFilters(args.requester))
      if (args.jobType) conditions.push(eq(this.jobs.jobType!, args.jobType))
-     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.createdAt!)}`).limit(args.limit ?? 100).offset(0)
+     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.createdAt!)}`).limit(args.limit ?? DEFAULT_LIST_LIMIT).offset(0)
     return rows.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
   }
 

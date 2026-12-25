@@ -49,8 +49,8 @@ export type WebhookDeliveryView = Omit<WebhookDeliveryRecord, "tenantId" | "body
 
 const DEFAULT_PAGE = 50
 const MAX_PAGE = 100
-const DEFAULT_ROTATION_OVERLAP_SECONDS = 24 * 3600
-const MAX_ROTATION_OVERLAP_SECONDS = 7 * 24 * 3600
+const DEFAULT_ROTATION_OVERLAP_MS = 86_400_000
+const MAX_ROTATION_OVERLAP_MS = 7 * DEFAULT_ROTATION_OVERLAP_MS
 const MAX_LIVE_SECRETS = 4
 
 export function webhookEndpointView(record: WebhookEndpointRecord, now: Date): WebhookEndpointView {
@@ -242,11 +242,11 @@ export function createWebhookManagement(options: WebhookManagementOptions): Webh
       return webhookEndpointView({ ...next, consecutiveFailures: 0 }, now())
     },
     async "endpoints.rotate-secret"(raw, run) {
-      const input = only(raw, ["id", "overlapSeconds"])
-      const overlap = whole(input, "overlapSeconds", DEFAULT_ROTATION_OVERLAP_SECONDS, 0, MAX_ROTATION_OVERLAP_SECONDS)
+      const input = only(raw, ["id", "overlapMs"])
+      const overlap = whole(input, "overlapMs", DEFAULT_ROTATION_OVERLAP_MS, 0, MAX_ROTATION_OVERLAP_MS)
       const current = await endpoint(run, text(input, "id"))
       const at = now()
-      const until = new Date(at.getTime() + overlap * 1000).toISOString()
+      const until = new Date(at.getTime() + overlap).toISOString()
       const secret = generateWebhookSecret()
       const kept = current.secrets
         .map((entry) => (entry.expiresAt === undefined || entry.expiresAt > until ? { ...entry, expiresAt: until } : entry))

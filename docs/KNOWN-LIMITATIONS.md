@@ -817,7 +817,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The PostgreSQL bus** sends every message to every process. It is not for high rates: PostgreSQL has one notification queue for the
   whole server, and commits that notify wait for each other. It does not work through a transaction pooler. Every role that can connect
   to the database can notify on the channel, and so can end connections.
-- **On Cloudflare** the bytes that wait for a slow client are not known, so `outboundBytes` is not enforced. The rate limit of a client
+- **On Cloudflare** the bytes that wait for a slow client are not known, so `maxOutboundBytes` is not enforced. The rate limit of a client
   starts again after hibernation. One object serves one scope, with a soft limit of 1,000 requests per second. The adapter is proven in
   the local runtime (workerd through Miniflare), hibernation included, and not on deployed Workers. In that runtime the client saw a
   close that comes from a revocation or an alarm about ten seconds late, also without this adapter. Nothing is sent on the connection

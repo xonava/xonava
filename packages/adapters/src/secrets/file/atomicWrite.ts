@@ -1,9 +1,11 @@
 import { open, link, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { ConfigurationError, ConflictError, UnavailableError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, UnavailableError, resolveNumberSetting } from "@xonava/core/domain"
 import { abortSignalError } from "@xonava/core/resilience"
 import { isMissing } from "./guardedFile"
+
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000
 
 /** The points of a write at which a crash test stops the process. */
 export type WriteStep = "locked" | "temp-created" | "temp-partial" | "temp-written" | "temp-synced" | "renamed" | "directory-synced"
@@ -71,7 +73,7 @@ async function breakLock(path: string, stale: Holder, me: Holder): Promise<void>
 }
 
 async function acquire(path: string, me: Holder, options: WriteOptions): Promise<void> {
-  const until = Date.now() + (options.lockTimeoutMs ?? 10_000)
+  const until = Date.now() + resolveNumberSetting("Secrets file lockTimeoutMs", { default: DEFAULT_LOCK_TIMEOUT_MS, min: 0, max: 600_000 }, options.lockTimeoutMs)
   for (let delay = 2; ; delay = Math.min(delay * 2, 100)) {
     if (options.signal?.aborted) throw abortSignalError(options.signal)
     if (await claim(path, me)) return

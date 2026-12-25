@@ -2,18 +2,19 @@ import { describe, expect, it, vi } from "vitest"
 import { pgTable, text as pgText, timestamp } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { DrizzleMySqlJobStore } from "../drizzle-mysql/drizzleJobStore"
 import { createDrizzlePgOutboxTableRetention } from "../drizzle-pg/drizzleOutboxSink"
+import { D1AtomicRecordBackend } from "../drizzle-d1/d1AtomicRecordBackend"
 import { InMemoryCacheAdapter } from "../cache/inMemoryCacheAdapter"
 import { InMemoryRateLimitStore } from "../cache/inMemoryRateLimitStore"
 import { KvCacheAdapter } from "../cache/kvCacheAdapter"
 import { createScriptedDb } from "./support/scriptedDb"
 import { createScriptedMySqlPool } from "./support/scriptedPool"
 
-const setting = (value: number | undefined) => resolveIntegerSetting({ name: "someSetting", value, defaultValue: 10, min: 2, max: 20 })
+const setting = (value: number | undefined) => resolveNumberSetting("someSetting", { default: 10, min: 2, max: 20 }, value)
 
-describe("resolveIntegerSetting", () => {
+describe("resolveNumberSetting", () => {
   it("uses the default when absent and accepts the bounds", () => {
     expect(setting(undefined)).toBe(10)
     expect(setting(2)).toBe(2)
@@ -103,5 +104,14 @@ describe("cache adapter settings", () => {
     const kv = { get: vi.fn(), put: vi.fn(), delete: vi.fn() }
     for (const bad of [0, 100_001, 2.5]) expect(() => new KvCacheAdapter(kv as never, { maxTagMembers: bad })).toThrow(/maxTagMembers must be a whole number from 1 to 100000.*Fix:/)
     expect(() => new KvCacheAdapter(kv as never, {})).not.toThrow()
+  })
+})
+
+describe("settings that were not checked before", () => {
+  it.each<[string, readonly [number, number], (value: number) => unknown]>([
+    ["D1AtomicRecordBackend maxRetries", [1, 1_000], (maxRetries) => new D1AtomicRecordBackend({ database: {} as never, table: "records", encodeKey: String, maxRetries })],
+  ])("%s", (name, [min, max], make) => {
+    for (const value of [min, max]) expect(() => make(value)).not.toThrow()
+    for (const value of [min - 1, max + 1, min + 0.5, Number.NaN]) expect(() => make(value)).toThrow(new RegExp(`${name} must be a whole number from ${min} to ${max}.*Fix:`))
   })
 })

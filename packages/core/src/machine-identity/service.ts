@@ -20,6 +20,9 @@ import {
   type ApiKeyRow, type ClaimRow, type MachineIdentityStore, type ServiceAccountRow,
 } from "./store"
 
+const DEFAULT_PAGE = 50
+const DEFAULT_LAST_USED_INTERVAL_MS = 60_000
+
 export type MachineIdentityAction =
   | "account.create" | "account.disable" | "account.enable" | "account.list"
   | "key.create" | "key.rotate" | "key.revoke" | "key.list"
@@ -140,7 +143,7 @@ function boundedText(value: unknown, field: string, max = 200): string {
 }
 
 function pageLimit(limit: number | undefined): number {
-  const value = limit ?? 50
+  const value = limit ?? DEFAULT_PAGE
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_PAGE) throw new ValidationError(`limit must be an integer from 1 to ${MAX_PAGE}.`)
   return value
 }
@@ -156,7 +159,7 @@ export function createMachineIdentity(config: MachineIdentityConfig): MachineIde
   assertScopeCatalog(config.scopes)
   if (typeof config.authorize !== "function") throw new ConfigurationError("createMachineIdentity requires an authorize function: management actions have no default access.")
   const maxOverlap = config.maxRotationOverlapMs ?? DAY_MS
-  const lastUsedInterval = config.lastUsedIntervalMs ?? 60_000
+  const lastUsedInterval = config.lastUsedIntervalMs ?? DEFAULT_LAST_USED_INTERVAL_MS
   if (!Number.isSafeInteger(maxOverlap) || maxOverlap < 0 || maxOverlap > MAX_OVERLAP_MS) throw new ConfigurationError(`maxRotationOverlapMs must be an integer from 0 to ${MAX_OVERLAP_MS}.`)
   if (!Number.isSafeInteger(lastUsedInterval) || lastUsedInterval < 0) throw new ConfigurationError("lastUsedIntervalMs must be a non-negative integer.")
   const { store, environment } = config

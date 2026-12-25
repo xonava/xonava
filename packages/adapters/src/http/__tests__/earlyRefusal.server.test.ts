@@ -28,7 +28,7 @@ function writeHandler(): HttpHandler {
     scope: { scope: "platform" },
     moduleKey: MODULE,
     action: "create",
-    validation: { body: z.object({ value: z.string() }), bodyMaxBytes: 2_000_000 },
+    validation: { body: z.object({ value: z.string() }), maxBodyBytes: 2_000_000 },
     skipCapabilityCheck: true,
     createPersistence: () => testPersistence(),
     runtimeCapabilities: { deferredExecution: true, cache: true },

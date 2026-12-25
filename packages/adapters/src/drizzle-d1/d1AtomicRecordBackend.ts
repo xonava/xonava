@@ -1,6 +1,9 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
+
+const DEFAULT_MAX_RETRIES = 16
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
@@ -11,6 +14,7 @@ export interface D1AtomicRecordBackendConfig<TKey> {
   readonly database: D1AtomicDatabase
   readonly table: string
   readonly encodeKey: (key: TKey) => string
+  /** Tries of one compare-and-swap before the write is refused as contended. Default 16. */
   readonly maxRetries?: number
 }
 
@@ -18,9 +22,11 @@ export interface D1AtomicRecordBackendConfig<TKey> {
 export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend<TKey, TRecord> {
   readonly transactional = false
   private readonly table: string
+  private readonly maxRetries: number
   constructor(private readonly config: D1AtomicRecordBackendConfig<TKey>) {
     if (!IDENTIFIER.test(config.table)) throw new Error("Unsafe atomic-record table name")
     this.table = config.table
+    this.maxRetries = resolveNumberSetting("D1AtomicRecordBackend maxRetries", { default: DEFAULT_MAX_RETRIES, min: 1, max: 1_000 }, config.maxRetries)
   }
   async read(key: TKey): Promise<TRecord | null> {
     const row = await this.config.database.prepare(`SELECT record FROM ${this.table} WHERE record_key = ?`).bind(this.config.encodeKey(key)).first<{ record: string }>()
@@ -76,7 +82,7 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
 
   async transact<TResult>(key: TKey, transition: Parameters<AtomicRecordBackend<TKey, TRecord>["transact"]>[1]): Promise<TResult> {
     const recordKey = this.config.encodeKey(key)
-    for (let attempt = 0; attempt < (this.config.maxRetries ?? 16); attempt += 1) {
+    for (let attempt = 0; attempt < this.maxRetries; attempt += 1) {
       const row = await this.config.database.prepare(`SELECT record, revision, CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms FROM ${this.table} WHERE record_key = ?`).bind(recordKey).first<{ record: string; revision: number; now_ms: number }>()
       const nowMs = row?.now_ms ?? (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
       const outcome = await transition(row ? JSON.parse(row.record) as TRecord : null, new Date(nowMs), uuidv7)
@@ -97,7 +103,7 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
    */
   async transactBatch<TResult>(key: TKey, businessStatements: readonly D1Statement[], transition: (current: TRecord | null, backendNow: Date) => { readonly record: TRecord; readonly result: TResult }): Promise<TResult> {
     const recordKey = this.config.encodeKey(key)
-    for (let attempt = 0; attempt < (this.config.maxRetries ?? 16); attempt += 1) {
+    for (let attempt = 0; attempt < (this.config.maxRetries ?? DEFAULT_MAX_RETRIES); attempt += 1) {
       const row = await this.config.database.prepare(`SELECT record, revision, CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms FROM ${this.table} WHERE record_key = ?`).bind(recordKey).first<{ record: string; revision: number; now_ms: number }>()
       const nowMs = row?.now_ms ?? (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
       const outcome = transition(row ? JSON.parse(row.record) as TRecord : null, new Date(nowMs))

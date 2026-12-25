@@ -7,6 +7,8 @@ import type { GovernanceRequest, GovernanceRequestStore } from "./requests"
 import { actOnRow, deletesRow, governedEntities, rowHeld, rowId, rowsAfter, type Governed, type GovernedEntity, type TenantPersistence } from "./rows"
 import type { SubjectKeys } from "./subjectKeys"
 
+const DEFAULT_MAX_STEPS = 1_000
+
 /** Rows handled per step. Their ids go to the framework scrub in one call, far below D1's 100 bound values. */
 export const ERASURE_BATCH = 20
 
@@ -171,7 +173,7 @@ export function createSubjectErasure(options: SubjectErasureOptions): SubjectEra
 
   return Object.freeze({
     step,
-    async run(tenantId: string, requestId: string, maxSteps = 1_000) {
+    async run(tenantId: string, requestId: string, maxSteps = DEFAULT_MAX_STEPS) {
       let request = await step(tenantId, requestId)
       for (let taken = 1; taken < maxSteps && request.state === "running"; taken += 1) request = await step(tenantId, requestId)
       return request

@@ -3,7 +3,7 @@ import { decodeStoredTraceContext,encodeStoredTraceContext } from "@xonava/core/
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from "mysql2/promise"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import {uuidv7} from "uuidv7"
 import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJobArgs,ReleaseJobArgs,StartJobArgs,JobStartResult,JobStoreCapabilities,FindPendingArgs,GetByCorrelationIdArgs,GetByIdempotencyKeyArgs,GetJobByIdArgs,GetLatestPriorScheduleExecutionArgs,JobStore,JobTransitionResult,RenewLeaseArgs,RetryJobArgs,StoredJob} from "@xonava/core/execution"
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
@@ -73,7 +73,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
     const mode=options.executionHistory??"required"
     if(mode!=="required"&&mode!=="best_effort")throw new ConfigurationError("executionHistory must be 'best_effort' or 'required'")
     this.executionHistory=mode
-    this.deadLetterSweepLimit=resolveIntegerSetting({name:"deadLetterSweepLimit",value:options.deadLetterSweepLimit,defaultValue:DEFAULT_DEAD_LETTER_SWEEP_LIMIT,min:1,max:1000})
+    this.deadLetterSweepLimit=resolveNumberSetting("deadLetterSweepLimit", { default: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 }, options.deadLetterSweepLimit)
   }
   private async insertHistory(connection:Pick<Pool,"query">,row:HistoryRow):Promise<void>{await connection.query(`INSERT INTO ${this.t.jobExecutions}(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))`,[row.id,row.jobId,row.attempt,row.workerId,row.status,row.error])}
   /** Best-effort history write after a committed transition: failures are reported, never thrown. */

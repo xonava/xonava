@@ -61,6 +61,14 @@ export function resolveNumberSetting(name: string, rule: NumberSettingRule & { r
   return value
 }
 
+/** Checks the settings of a group that is set in one place only, and returns them with the defaults filled in, frozen. */
+export function settingsWithDefaults<T extends object>(where: string, rules: SettingRules<T>, given: { readonly [K in keyof T]?: T[K] | undefined } | undefined): Partial<T> {
+  assertSettings(where, rules, given)
+  return Object.freeze(Object.fromEntries(Object.entries<SettingRule>(rules)
+    .map(([name, rule]) => [name, (given as Record<string, unknown> | undefined)?.[name] ?? rule.default] as const)
+    .filter(([, value]) => value !== undefined))) as Partial<T>
+}
+
 /**
  * Resolves settings that can be given in more than one place. Every place is checked, also where a nearer one wins, so a wrong
  * value never waits for the day the nearer one is removed. The result says for each setting which place it came from.

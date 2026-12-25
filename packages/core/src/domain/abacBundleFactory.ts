@@ -7,6 +7,8 @@ import { bindAbacSecurityDigest } from "./abacBundleIntegrity"
 import { isPolicyActive, scopeMatchesContext, scopeRefMissing } from "./abacPolicyScope"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 
+const DEFAULT_MAX_ENTRIES = 64
+
 export interface CreateAbacBundleInput {
   provider: AbacPolicyProvider
   mode: "tenant" | "platform"
@@ -200,7 +202,7 @@ export interface AbacBundleCache {
  * cannot be keyed) takes the same path as {@link createAbacBundle} and raises the same error.
  */
 export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): AbacBundleCache {
-  const maxEntries = options.maxEntries ?? 64
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new InvalidPolicyConfigurationError("The ABAC bundle cache needs a positive whole number of entries. Fix: set maxEntries to 1 or more.", { moduleKey: "", policyId: null, issues: [] })
   const entries = new Map<string, VerifiedAbacPolicyBundle>()
   return {

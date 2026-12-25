@@ -78,7 +78,7 @@ Keeps an answer so that the next caller does not wait for it. A **tag** is a lab
 import { CacheService } from "@xonava/core/cache"
 import { InMemoryCacheAdapter } from "@xonava/adapters/cache"
 
-const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), defaultTtlMs: 30_000 })
+const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), ttlMs: 30_000 })
 let loads = 0
 const price = () => cache.getOrSet("price:42", async () => { loads += 1; return 9.5 }, ["prices"])
 
@@ -90,7 +90,7 @@ console.log(await price(), loads) // 9.5 2
 
 | Setting | Where | Meaning |
 | --- | --- | --- |
-| `defaultTtlMs` | the service | How long an answer is kept, in milliseconds |
+| `ttlMs` | the service | How long an answer is kept, in milliseconds |
 | fourth argument of `getOrSet` | one call | The same, for this answer |
 | `maxEntryBytes` | fifth argument of `getOrSet` | A larger answer is returned and not stored |
 | `maxInFlight` | the service | How many different answers may be loading at once; default 1000 |

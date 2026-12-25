@@ -22,7 +22,7 @@ describe("admission", () => {
     ["a scope id of another scope", async () => ({ ...contextOf(), scopeId: scopeOf("t2") }), "CONFIGURATION_ERROR"],
     ["a refusing resolver", async () => { throw new ForbiddenError() }, "FORBIDDEN"],
   ])("refuses %s and keeps no place", async (_name, resolve, code) => {
-    const { hub, clock } = world({ limits: { connections: 1 } })
+    const { hub, clock } = world({ limits: { maxConnections: 1 } })
     for (let round = 0; round < 3; round++) await expect(hub.admit(resolve)).rejects.toMatchObject({ code })
     expect(clock.timers.size).toBe(0)
     await expect(hub.admit(async () => contextOf({ expiresAt: START + 1 }))).resolves.toBeDefined()
@@ -39,7 +39,7 @@ describe("admission", () => {
   })
 
   it("counts callers that arrive together against the process limit", async () => {
-    const { hub, events } = world({ limits: { connections: 2 } })
+    const { hub, events } = world({ limits: { maxConnections: 2 } })
     const results = await Promise.allSettled([1, 2, 3].map((id) => hub.admit(async () => contextOf({ id: `u${id}` }))))
     expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled", "rejected"])
     expect((results[2] as PromiseRejectedResult).reason).toBeInstanceOf(UnavailableError)
@@ -47,7 +47,7 @@ describe("admission", () => {
   })
 
   it("limits one caller in one scope, and gives a place back when a connection ends", async () => {
-    const { hub, connect, events } = world({ limits: { connectionsPerPrincipal: 2 } })
+    const { hub, connect, events } = world({ limits: { maxConnectionsPerPrincipal: 2 } })
     const first = await connect(); await connect()
     await expect(connect()).rejects.toBeInstanceOf(RateLimitError)
     expect(events.at(-1)).toMatchObject({ name: "live.connection.refused", attributes: { reason: "principal_limit" } })
@@ -59,7 +59,7 @@ describe("admission", () => {
   })
 
   it("gives the place back on release, once, and when the socket never comes", async () => {
-    const { hub, clock } = world({ limits: { connections: 1 } })
+    const { hub, clock } = world({ limits: { maxConnections: 1 } })
     const admission = await hub.admit(async () => contextOf())
     admission.release(); admission.release()
     const late = new FakeSocket()
@@ -177,6 +177,16 @@ describe("subscriptions", () => {
     expect(socket.frames.slice(260)).toHaveLength(256)
   })
 
+  it("holds as many signals as maxHeldSignals says", async () => {
+    const { connect, bus, clock } = world({ limits: { maxHeldSignals: 2 } })
+    const { socket, subscribe } = await connect(); await subscribe()
+    const messages = (count: number): LiveMessage[] => Array.from({ length: count }, (_, index) => ({ topic: "orders?id=o1", kind: "changed", id: String(index) }))
+    await bus.publish(scopeOf(), messages(2)); await clock.advance(50)
+    expect(socket.frames.slice(-2)).toMatchObject([{ type: "signal" }, { type: "signal" }])
+    await bus.publish(scopeOf(), messages(3)); await clock.advance(50)
+    expect(socket.frames.at(-1)).toEqual({ type: "gap" })
+  })
+
   it("gives an unknown topic, invalid parameters and a missing permission the same refusal", async () => {
     const { connect, authorize, events, signal, clock } = world()
     const { socket, send, subscribe } = await connect()
@@ -212,7 +222,7 @@ describe("subscriptions", () => {
   })
 
   it("limits the subscriptions of a connection, those being authorized included", async () => {
-    const { connect, authorize } = world({ limits: { subscriptionsPerConnection: 2 } })
+    const { connect, authorize } = world({ limits: { maxSubscriptionsPerConnection: 2 } })
     const { socket, subscribe, send } = await connect()
     const answer = deferred<boolean>(); authorize.mockReturnValueOnce(answer.promise)
     void subscribe("a"); await subscribe("b"); await subscribe("c")
@@ -293,7 +303,7 @@ describe("what a client may send", () => {
   })
 
   it("allows the rate as a burst, and then as time passes", async () => {
-    const { connect, clock } = world({ limits: { inboundMessagesPer10s: 10 } })
+    const { connect, clock } = world({ limits: { maxInboundMessagesPer10s: 10 } })
     const { socket, send } = await connect()
     const ping = () => send({ type: "ping" })
     for (let index = 0; index < 10; index++) await ping()
@@ -642,7 +652,7 @@ describe("gaps, restoring and closing", () => {
 
   it("revokes a restored connection that was not checked yet, and keeps its due time, its idle time and its limits", async () => {
     const state = await stateOf()
-    const { hub, clock, connect } = world({ maintenance: "external", limits: { connectionsPerPrincipal: 2 } })
+    const { hub, clock, connect } = world({ maintenance: "external", limits: { maxConnectionsPerPrincipal: 2 } })
     const restore = (given = state, socket = new FakeSocket()) => { const resolveContext = vi.fn(async () => contextOf({ session: "login-1" })); return { socket, resolveContext, handle: hub.restore({ state: given, resolveContext, connection: socket }) } }
     const first = restore(); await hub.revoke({ scopeId: scopeOf(), sessionId: "login-1" }); expect(first.socket.closedWith).toBe(4401); expect(first.resolveContext).not.toHaveBeenCalled()
     const second = restore(); restore({ ...state, dueAt: START + 9e9 })

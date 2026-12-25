@@ -34,6 +34,8 @@ import {
   type ApprovalDecisionRecord, type ApprovalRecord, type ApprovalStatus, type ApprovalWrite, type StoredApprover,
 } from "./records"
 
+const DEFAULT_PAGE_SIZE = 25
+
 export type ApprovalAction = "propose" | "approve" | "reject" | "withdraw" | "apply" | "read"
 
 export const DEFAULT_APPROVAL_PAYLOAD_BYTES = 65_536
@@ -472,7 +474,7 @@ export function createApprovalService(options: ApprovalServiceOptions) {
     async execute({ operation, input }) {
       const { tenantId } = requireTenant(operation.request)
       const page = input.page ?? 1
-      const pageSize = input.pageSize ?? 25
+      const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE
       if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) throw new ValidationError(`page must be at least 1 and pageSize from 1 to ${MAX_PAGE_SIZE}.`)
       const nowMs = operation.services.clock.now().getTime()
       const filters: PredicateNode[] = [Predicate.eq("tenantId", tenantId)]

@@ -103,7 +103,7 @@ import { InMemoryCacheAdapter, InMemoryRateLimitStore } from "@xonava/adapters/c
 import { CacheService } from "@xonava/core/cache";
 import { checkRateLimit } from "@xonava/core/rate-limit";
 
-const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), defaultTtlMs: 30_000 });
+const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), ttlMs: 30_000 });
 await cache.set("account:42", { enabled: true });
 
 const decision = await checkRateLimit({

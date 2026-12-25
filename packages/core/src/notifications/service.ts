@@ -23,6 +23,8 @@ import { assertRetentionDays, decodeNotificationPayload, encodeNotificationPaylo
 import { insertNotificationCommand } from "./records"
 import { NOTIFICATION_STORE_IO, type NotificationChannelPort, type NotificationOwner, type NotificationRecord, type NotificationStore, type NotificationView } from "./types"
 
+const DEFAULT_PRUNE_LIMIT = 500
+
 /** Recipients of one `notify` call. Reach more from a job that calls it once per page of them. */
 export const MAX_NOTIFICATION_RECIPIENTS = 100
 /** The outbox event of one notification on one channel. Its payload is `{ id, channel }`. */
@@ -371,7 +373,7 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
       return actions[action](input, owner, stored(io))
     },
     publisher: Object.freeze({ publish: deliver }),
-    retentionPrune({ limit = 500 }: { readonly limit?: number } = {}) {
+    retentionPrune({ limit = DEFAULT_PRUNE_LIMIT }: { readonly limit?: number } = {}) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new ConfigurationError("Notification retention needs a limit of 1 to 10000.")
       return { name: "notifications", limit, run: async (batch: number, io?: IoContext) => ({ deleted: await store.prune(clock.now().toISOString(), batch, io) }) }
     },

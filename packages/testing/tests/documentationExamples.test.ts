@@ -57,7 +57,7 @@ describe("canonical documentation examples", () => {
       async getTagKeys() { return [] },
       async deleteTag() {},
     }
-    const cache = new CacheService({ adapter, defaultTtlMs: 30_000 })
+    const cache = new CacheService({ adapter, ttlMs: 30_000 })
     await cache.set("account:42", { enabled: true })
     await expect(cache.get("account:42")).resolves.toEqual({ enabled: true })
   })

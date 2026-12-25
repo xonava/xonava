@@ -76,7 +76,7 @@ describe("live scope in a Durable Object", () => {
   })
 
   it("refuses the wrong origin, a caller nobody knows, another scope and headers that are too large, and keeps no place", async () => {
-    const { open, resolveContext, sockets, alarm } = world({ limits: { connections: 1 } })
+    const { open, resolveContext, sockets, alarm } = world({ limits: { maxConnections: 1 } })
     expect((await open("u1.t1", { origin: "https://evil.example" })).response.status).toBe(403); expect(resolveContext).not.toHaveBeenCalled()
     expect((await open("u1.t1", { cookie: `user=u1.t1; x=${"x".repeat(8_192)}` })).response.status).toBe(400); expect(resolveContext).not.toHaveBeenCalled()
     expect((await open("")).response.status).toBe(401)
@@ -130,7 +130,7 @@ describe("live scope in a Durable Object", () => {
   })
 
   it("forgets a closed or failed socket and completes the close", async () => {
-    const { live, open } = world({ limits: { connections: 1 } })
+    const { live, open } = world({ limits: { maxConnections: 1 } })
     for (const [code, answered] of [[1000, 1000], [4000, 4000], [1005, 1000], [1006, 1000]] as const) { const { socket } = await open(); await live.webSocketClose(socket, code); expect(socket.closes).toEqual([answered]) }
     const { socket } = await open(); socket.readyState = 3; await expect(live.webSocketClose(socket, 1000)).resolves.toBeUndefined()
     const failing = await open(); await live.webSocketError(failing.socket); expect(failing.socket.closes).toEqual([])

@@ -57,7 +57,7 @@ describe("cache ports", () => {
 
   it("caches resolver results and manages tags", async () => {
     const adapter = createAdapter()
-    const cache = new CacheService({ adapter, defaultTtlMs: 1000 })
+    const cache = new CacheService({ adapter, ttlMs: 1000 })
     const resolver = vi.fn(async () => ({ id: "value" }))
 
     await expect(cache.getOrSet("key", resolver, ["patients"])).resolves.toEqual({ id: "value" })
@@ -464,7 +464,7 @@ describe("cache ports", () => {
     await expect(cache.getOrSet("key", async () => "value", ["duplicate", "duplicate"])).rejects.toThrow(/unique/)
     await expect(cache.getOrSet("key", async () => "value", [], 0)).rejects.toThrow(/positive safe integer/)
     await expect(cache.set("key", "value", Number.POSITIVE_INFINITY)).rejects.toThrow(/positive safe integer/)
-    expect(() => new CacheService({ adapter, defaultTtlMs: Number.NaN })).toThrow(/defaultTtlMs/)
+    expect(() => new CacheService({ adapter, ttlMs: Number.NaN })).toThrow(/ttlMs/)
   })
 
   it("caps unresolved distinct resolvers while continuing to coalesce an existing key", async () => {

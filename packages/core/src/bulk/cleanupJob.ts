@@ -8,6 +8,9 @@ import { bulkExportJobType, bulkPartKey, type BulkExportCheckpoint } from "./exp
 import { bulkImportJobType } from "./importJob"
 import type { BulkJobStores } from "./jobSupport"
 
+const DEFAULT_MAX_ATTEMPTS = 20
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
+
 export interface BulkCleanupPayload {
   readonly moduleKey: string
   readonly of: "upload" | "export"
@@ -82,10 +85,10 @@ export function createBulkCleanupJob(options: BulkCleanupJobOptions): JobDefinit
     type: bulkCleanupJobType(moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? 20,
+    maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     retryDelayMs: 60_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    timeoutMs: options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
     decodePayload(input) {
       const payload = input as BulkCleanupPayload
       if (payload?.moduleKey !== moduleKey || (payload.of !== "upload" && payload.of !== "export") || typeof payload.prefix !== "string" || !payload.prefix.startsWith("bulk/") || !Number.isSafeInteger(payload.round)) {

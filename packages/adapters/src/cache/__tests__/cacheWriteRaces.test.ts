@@ -34,7 +34,7 @@ function fleet(critical: boolean) {
       advanceTagGeneration: async (tag) => { if (dbs[index]!.down.advance) throw new Error("down"); return generations.store.advanceTagGeneration(tag) },
     }
     const adapter = new SharedGenerationCacheAdapter({ payload: new KvCacheAdapter(kv as never), generations: store })
-    return new CacheService({ adapter, correctnessCritical: critical, defaultTtlMs: TTL })
+    return new CacheService({ adapter, correctnessCritical: critical, ttlMs: TTL })
   }
   return { kv, a: process(0), b: process(1), downA: dbs[0]!.down, downB: dbs[1]!.down }
 }

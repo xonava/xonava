@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_PAGE_SIZE } from "../drizzle-shared/pagination"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
 import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
@@ -142,7 +143,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     conditionalAbacUpdate: true,
     // TransactionOptions.timeoutMs is enforced with SET LOCAL statement_timeout.
     transactionTimeouts: true,
-    maxPageSize: maxPageSize ?? 100,
+    maxPageSize: maxPageSize ?? DEFAULT_MAX_PAGE_SIZE,
     execution: Object.freeze({
       "transaction.interactive": { status: "proven" },
       "transaction.savepoint": { status: "proven" },

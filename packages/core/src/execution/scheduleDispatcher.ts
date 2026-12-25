@@ -13,6 +13,10 @@ import { isScheduleEffective } from "./scheduleLifecycle"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 import { deriveDurableExecutionAuthority, resolveRunAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 
+const DEFAULT_SCHEDULE_CLAIM_LIMIT = 20
+const DEFAULT_SCHEDULE_LEASE_MS = 30_000
+const DEFAULT_MAX_QUEUE_ALL_OCCURRENCES = 50
+
 export interface MaterializeResult {
   /** Claims released at shutdown. Present only when `releaseSignal` is configured. */
   released?: number
@@ -153,7 +157,7 @@ export async function materializeDueSchedules(args: {
   releaseUnsettled?: boolean
 }): Promise<MaterializeResult> {
   if (typeof args.workerId !== "string" || args.workerId.trim().length === 0) throw new ConfigurationError("Schedule workerId must be a non-empty string.")
-  const limit = args.limit ?? 20
+  const limit = args.limit ?? DEFAULT_SCHEDULE_CLAIM_LIMIT
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SCHEDULE_CLAIM_LIMIT) throw new ConfigurationError(`Schedule claim limit must be an integer between 1 and ${MAX_SCHEDULE_CLAIM_LIMIT}.`)
   const result: MaterializeResult = { schedulesProcessed: 0, jobsEnqueued: 0, errors: [] }
   validateReleaseOptions(args)
@@ -169,7 +173,7 @@ export async function materializeDueSchedules(args: {
   const now = args.now ?? new Date()
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new ConfigurationError("Schedule materialization time must be a valid Date.")
   const log = createTelemetryLogger(args.telemetry, "execution.schedule", () => new Date())
-  const leaseDurationMs = args.leaseDurationMs ?? 30_000
+  const leaseDurationMs = args.leaseDurationMs ?? DEFAULT_SCHEDULE_LEASE_MS
   if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) throw new ConfigurationError("Schedule lease duration must be finite and positive.")
   assertTimerDelayWithinLimit("Schedule lease duration", leaseDurationMs)
   const failureBackoff = validateScheduleFailureBackoff(args.failureBackoff ?? DEFAULT_SCHEDULE_FAILURE_BACKOFF)
@@ -252,7 +256,7 @@ export async function materializeDueSchedules(args: {
         requester = { scope: "system" }
       }
 
-      const queueAllLimit = args.maxQueueAllOccurrences ?? 50
+      const queueAllLimit = args.maxQueueAllOccurrences ?? DEFAULT_MAX_QUEUE_ALL_OCCURRENCES
       if (claim.misfirePolicy.type === "queue_all" && (!Number.isInteger(queueAllLimit) || queueAllLimit <= 0)) {
         throw new ConfigurationError("maxQueueAllOccurrences must be a positive integer")
       }

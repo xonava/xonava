@@ -132,7 +132,7 @@ import { checkRateLimit, type AtomicRateLimitStore } from "@xonava/core/rate-lim
 declare const adapter: CacheAdapter;
 declare const store: AtomicRateLimitStore;
 
-const cache = new CacheService({ adapter, defaultTtlMs: 30_000 });
+const cache = new CacheService({ adapter, ttlMs: 30_000 });
 await cache.set("account:42", { enabled: true });
 const account = await cache.get<{ enabled: boolean }>("account:42");
 

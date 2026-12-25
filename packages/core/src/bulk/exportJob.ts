@@ -7,6 +7,9 @@ import { failed, openBulkClaim, toJobResult, type BulkJobStores } from "./jobSup
 import type { BulkPageSource } from "./targets"
 import { assertBulkFileOptions, type BulkFileOptions } from "./rows"
 
+const DEFAULT_MAX_ATTEMPTS = 5
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
+
 export interface BulkExportPayload extends BulkFileOptions {
   readonly moduleKey: string
   /** The filters and sort, as the query string of a list request. */
@@ -78,10 +81,10 @@ export function createBulkExportJob<TSession>(options: BulkExportJobOptions<TSes
     type: bulkExportJobType(definition.moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? 5,
+    maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     retryDelayMs: 30_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    timeoutMs: options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
     decodePayload(input) {
       const payload = input as BulkExportPayload
       if (payload?.moduleKey !== definition.moduleKey || typeof payload.query !== "string" || typeof payload.prefix !== "string") throw new TypeError("The bulk export payload is not valid for this entity")

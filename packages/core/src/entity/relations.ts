@@ -1,4 +1,4 @@
-import { assertSettings, type SettingRules } from "../domain/settings"
+import { settingsWithDefaults, type SettingRules } from "../domain/settings"
 import { ConfigurationError } from "../domain/errors"
 import type { CompiledEntityDefinition } from "./compileEntity"
 
@@ -117,8 +117,7 @@ const MAX_ALLOWLIST_PATHS = 64
 /** Strict, frozen include budget: absent keys take the defaults, unknown keys, non-positive values and values above the ceilings are refused. */
 export function compileIncludeBudget(entityName: string, limits?: Partial<IncludeBudget>): IncludeBudget {
   if (limits === undefined) return DEFAULT_INCLUDE_BUDGET
-  assertSettings(`Entity "${entityName}" includeLimits`, INCLUDE_LIMIT_RULES, limits)
-  return Object.freeze({ ...DEFAULT_INCLUDE_BUDGET, ...Object.fromEntries(Object.entries(limits).filter(([, value]) => value !== undefined)) })
+  return settingsWithDefaults(`Entity "${entityName}" includeLimits`, INCLUDE_LIMIT_RULES, limits) as IncludeBudget
 }
 
 /**

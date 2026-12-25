@@ -8,7 +8,7 @@ import type { RateLimitConfig, RateLimitStore } from "@xonava/core/rate-limit"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
-import { toValidationSchemas, ConfigurationError, ConflictError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, ValidationError, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { toValidationSchemas, ConfigurationError, ConflictError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, ValidationError, createAbacAuthorizer, type RequestContext, resolveNumberSetting } from "@xonava/core/domain"
 import { waitForBestEffort } from "@xonava/core/resilience"
 import { redactPhiDeep } from "./redact"
 import { revealingAuditSanitizer } from "@xonava/core/events"
@@ -26,7 +26,7 @@ import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { writeRunners } from "./writeRunners"
 import { frameworkErrorResponse } from "./requestErrorReporter"
-import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
+import { MAX_BODY_BYTES_RULE, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
@@ -39,6 +39,8 @@ import { definitionForProvider } from "./crudHandlers/durableAudit"
 /** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
 const auditSanitizer = revealingAuditSanitizer(redactPhiDeep)
 
+/** Renewed at a third of it while the write runs. */
+const IDEMPOTENCY_LEASE_MS = 30_000
 const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
 
 /** The refusals of the idempotency receipt, by name so that a caller which retries its own writes can tell them apart. */
@@ -57,14 +59,14 @@ export type ScopedFrameworkValidation = {
   params?: ValidationSchemaInput
   query?: ValidationSchemaInput
   body?: ValidationSchemaInput
-  bodyMaxBytes?: number
+  maxBodyBytes?: number
 }
 
 type ResolvedFrameworkValidation = {
   params?: ValidationSchema
   query?: ValidationSchema
   body?: ValidationSchema
-  bodyMaxBytes?: number
+  maxBodyBytes?: number
 }
 
 function resolveFrameworkValidation(validation: ScopedFrameworkValidation): ResolvedFrameworkValidation {
@@ -288,6 +290,7 @@ export function createFrameworkWriteHandler<
     )
   }
   const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
+  const maxBodyBytes = resolveNumberSetting(`Write handler for "${args.moduleKey}" validation.maxBodyBytes`, MAX_BODY_BYTES_RULE, validation?.maxBodyBytes)
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
     throw new ConfigurationError(
@@ -350,10 +353,9 @@ export function createFrameworkWriteHandler<
       const { validated, raw: rawClientMutation } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
       // The body is read after the caller is authenticated, admitted and within the rate limit. A step the application declares
       // as reading the body is the exception: the same bounded read happens just before it.
-      const bodyMaxBytes = validation?.bodyMaxBytes ?? DEFAULT_MAX_JSON_BODY_BYTES
-      limitRequestBody(request, bodyMaxBytes)
+      limitRequestBody(request, maxBodyBytes)
       let bodyText: string | undefined
-      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, bodyMaxBytes)
+      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, maxBodyBytes)
       if (args.requestNormalization.readsRequestBody === true) await readBody()
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
@@ -516,7 +518,7 @@ export function createFrameworkWriteHandler<
              scope,
              key: idempotencyKey,
             fingerprint: await sealing.fingerprint(await fingerprintClientMutation(fingerprintMaterial)),
-            leaseDurationMs: 30_000,
+            leaseDurationMs: IDEMPOTENCY_LEASE_MS,
           }
           const port: import("@xonava/core/events").IdempotencyPort<SerializedResponse> = tenantId
             ? (() => {
@@ -699,7 +701,7 @@ export function createFrameworkWriteHandler<
                   // lease-loss is operationally visible rather than swallowed.
                   if (deps.telemetry) emitTelemetry(deps.telemetry, { name: "idempotency.heartbeat.failure", severity: "error", timestamp: new Date(), attributes: explicitlySafeTelemetryAttributes({ phase: "idempotency-heartbeat", effectName: "renew", errorType: error instanceof Error ? error.name : "unknown" }) })
                 })
-              }, Math.max(1_000, Math.floor((idempotency.request.leaseDurationMs ?? 30_000) / 3)))
+              }, Math.max(1_000, Math.floor(IDEMPOTENCY_LEASE_MS / 3)))
             : undefined
           try {
             const runner = writeRunners.get(args)

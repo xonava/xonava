@@ -28,7 +28,7 @@ A cache service over any `CacheAdapter`:
 import { CacheService, type CacheAdapter } from "@xonava/core/cache";
 
 declare const adapter: CacheAdapter; // supply an implementation, for example from @xonava/adapters/cache
-const cache = new CacheService({ adapter, defaultTtlMs: 30_000 });
+const cache = new CacheService({ adapter, ttlMs: 30_000 });
 await cache.set("account:42", { enabled: true });
 const account = await cache.get<{ enabled: boolean }>("account:42");
 ```

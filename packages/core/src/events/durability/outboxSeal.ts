@@ -7,6 +7,8 @@ import { computePruneMarkerMac, type AuditKeyring, type AuditPruneMarker } from 
 import type { OutboxRecord } from "./outbox"
 import type { OutboxDeliveryKey } from "./outboxStore"
 
+const DEFAULT_PAGE_SIZE = 100
+
 /**
  * Sealed outbox rows (0.12, docs/spec/audit-chain.md, "Outbox rows"). The sink seals the identity and content of an event with the
  * audit keyring; the delivery runner verifies the seal before it publishes. Deleting an unpublished row is not detected.
@@ -137,7 +139,7 @@ export interface OutboxDeliveryAdoption {
  * every relay has the sealer.
  */
 export async function activateOutboxSealing(store: OutboxActivationStore, keyring: AuditKeyring, options: { readonly delivery?: OutboxDeliveryAdoption; readonly pageSize?: number; readonly now?: () => number } = {}): Promise<{ readonly rows: number; readonly deliveries: number; readonly at: number }> {
-  const pageSize = options.pageSize ?? 100
+  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) throw new ConfigurationError("Outbox activation pageSize must be an integer from 1 to 200.")
   if (await store.activation()) throw new ConfigurationError("Outbox sealing is already activated. Fix: nothing to do; activation is written once.")
   const sealer = createOutboxSealer(keyring)

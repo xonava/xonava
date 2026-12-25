@@ -343,13 +343,14 @@ Set them with `createLiveHub({ limits, timings })`, or on the Durable Object wit
 
 | `limits` | Default | Range | When it is reached |
 | --- | --- | --- | --- |
-| `connections` | 10 000 | 1 to 1 000 000 | New connections get 503. Per object on Cloudflare, which itself allows 32,768 |
-| `connectionsPerPrincipal` | 20 | 1 to 1 000 000 | 429. Per process, so a caller can have as many on each |
-| `subscriptionsPerConnection` | 100 | 1 to 10 000 | The subscription is refused with `limit` |
-| `inboundBytes` | 4 096 | 256 to 1 048 576 | Closed: 1009 on Node, 4413 on Cloudflare |
-| `inboundMessagesPer10s` | 200 | 1 to 100 000 | Closed with 4429 |
+| `maxConnections` | 10 000 | 1 to 1 000 000 | New connections get 503. Per object on Cloudflare, which itself allows 32,768 |
+| `maxConnectionsPerPrincipal` | 20 | 1 to 1 000 000 | 429. Per process, so a caller can have as many on each |
+| `maxSubscriptionsPerConnection` | 100 | 1 to 10 000 | The subscription is refused with `limit` |
+| `maxInboundBytes` | 4 096 | 256 to 1 048 576 | Closed: 1009 on Node, 4413 on Cloudflare |
+| `maxInboundMessagesPer10s` | 200 | 1 to 100 000 | Closed with 4429 |
 | `idleMs` | 90 000 | 1 000 to 86 400 000 | Closed with 4408 |
-| `outboundBytes` | 262 144 | 1 024 to 67 108 864 | Closed with 4430. Not enforced on Cloudflare, which does not report it |
+| `maxOutboundBytes` | 262 144 | 1 024 to 67 108 864 | Closed with 4430. Not enforced on Cloudflare, which does not report it |
+| `maxHeldSignals` | 256 | 1 to 10 000 | The client is told to read everything again instead of getting each signal |
 
 | `timings` | Default | Range | What it does |
 | --- | --- | --- | --- |

@@ -1,5 +1,5 @@
 import { getTableName, sql, type AnyColumn, type SQL, type Table } from "drizzle-orm"
-import { ConfigurationError, ValidationError } from "@xonava/core/domain"
+import { ConfigurationError, ValidationError, resolveNumberSetting } from "@xonava/core/domain"
 import { validateSearchRequest, type SearchPort, type SearchRequest, type SearchResult } from "@xonava/core/query"
 
 export type FullTextDialect = "postgres" | "mysql" | "sqlite"
@@ -154,8 +154,8 @@ export function createFullTextSearchPort(dialect: FullTextDialect, entity: FullT
   const tenantColumn = options.tenantField === undefined ? undefined : entity.columnMap[options.tenantField]?.name
   if (options.tenantField !== undefined && tenantColumn === undefined) throw new ConfigurationError(`Full-text search of entity "${entity.definition.name}" names tenant field "${options.tenantField}", which is not a column of its table. Fix: name the column that holds the tenant.`)
   if (!options.portKey.trim()) throw new ConfigurationError("A full-text SearchPort needs a portKey. Fix: pass the key the entity's searchStrategy names.")
-  const maxResults = options.maxResults ?? DEFAULT_MAX_RESULTS
-  const maxQueryBytes = options.maxQueryBytes ?? DEFAULT_MAX_QUERY_BYTES
+  const maxResults = resolveNumberSetting("Full-text search maxResults", { default: DEFAULT_MAX_RESULTS, min: 1, max: 10_000 }, options.maxResults)
+  const maxQueryBytes = resolveNumberSetting("Full-text search maxQueryBytes", { default: DEFAULT_MAX_QUERY_BYTES, min: 1, max: 65_536 }, options.maxQueryBytes)
   const capability = Object.freeze({
     portKey: options.portKey,
     searchableFields: new Set(r.fields),
