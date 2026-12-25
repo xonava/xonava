@@ -47,7 +47,7 @@ describe("PostgreSQL schema migrator over a scripted connection", () => {
   it("takes the advisory lock of the schema first, applies each file retargeted at the schema, and unlocks before giving the connection back", async () => {
     const s = script({ recorded: PG_FRAMEWORK_MIGRATIONS.slice(0, 17) as string[], probe: true })
     const result = await createPgSchemaMigrator({ pool: pool(s), schema: "app" }).apply()
-    expect(result).toMatchObject({ applied: true, migrations: ["0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage"] })
+    expect(result).toMatchObject({ applied: true, migrations: ["0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage", "0024_notifications"] })
     const texts = s.queries.map((q) => q.text)
     expect(texts[0]).toContain("pg_try_advisory_lock")
     expect(s.queries[0]!.values).toEqual([pgSchemaLockKey("app")])

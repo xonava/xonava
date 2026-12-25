@@ -177,7 +177,7 @@ export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTab
       const t = tables.notifications as Table
       const match = [
         ...resources.map((resource) => and(eq(t.subjectType!, resource.type), eq(t.subjectId!, resource.id))!),
-        ...(terms.length > 0 ? [inArray(t.recipientId!, [...terms]), ...contains(t.payload!, terms), ...contains(t.dedupeKey!, terms)] : []),
+        ...(terms.length > 0 ? [inArray(t.recipientId!, [...terms]), inArray(t.dedupeKey!, [...terms]), ...contains(t.payload!, terms)] : []),
       ]
       if (match.length > 0) count("notifications", dialect.affectedRows(await session.delete(tables.notifications).where(and(eq(t.tenantId!, request.tenantId), or(...match)))))
     }
