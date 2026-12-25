@@ -1,4 +1,5 @@
-import type {ExecutionScope,Principal} from "../domain"
+import type { ExecutionScope } from "../domain/executionScope"
+import type { Principal } from "../domain/principal"
 import {ValidationError} from "../domain/errors"
 import {snapshotData} from "../kernel/snapshotData"
 

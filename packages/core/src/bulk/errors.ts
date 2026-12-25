@@ -1,4 +1,4 @@
-import { ValidationError } from "../domain"
+import { ValidationError } from "../domain/errors"
 
 export type BulkFileErrorCode =
   | "BULK_ENCODING"

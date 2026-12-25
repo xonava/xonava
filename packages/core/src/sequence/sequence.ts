@@ -1,6 +1,6 @@
 import { guardIo } from "../operation/ioGuard"
 import { SEQUENCE_STORE_IO } from "../operation/ioPorts"
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { zonedFields, zonedFormatter } from "../kernel/zonedTime"
 import type { SequenceAllocation, SequenceAllocationRequest, SequenceDefinition, SequenceResetPeriod, SequenceStore } from "./types"
 

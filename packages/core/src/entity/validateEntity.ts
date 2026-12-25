@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { durableFieldBindings } from "../persistence/durableFields"
 import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
 import type { CrudRouteKey, EntityDefinitionInput, EntityRouteConfig } from "./defineEntity"

@@ -1,5 +1,5 @@
-import type { JobDefinition, JobResult, JobScope } from "../execution"
-import type { ObjectStore } from "../object-store"
+import type { JobDefinition, JobResult, JobScope } from "../execution/types"
+import type { ObjectStore } from "../object-store/objectStore"
 import { sha256Hex } from "../serialization/sha256"
 import { csvCellText, csvLine } from "./csvWrite"
 import type { BulkDefinition } from "./definition"

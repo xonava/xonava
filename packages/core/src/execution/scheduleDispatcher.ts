@@ -7,7 +7,7 @@ import type { JobStore, NewJob, CronTimezoneAdapter, JobRequester, JobStatus, Pr
 import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrelationId } from "./types"
 import type { FencedScheduleClaim, ScheduleStore } from "./scheduleStore"
 import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from "./scheduleCalculator"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import { MAX_DATE_MS } from "./retryPolicy"
 import { isScheduleEffective } from "./scheduleLifecycle"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"

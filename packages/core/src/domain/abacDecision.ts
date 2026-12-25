@@ -1,4 +1,4 @@
-import { type PredicateNode } from "./predicate"
+import type { PredicateNode } from "./predicate"
 import { resolveTieredDecision } from "./abacTierDecision"
 import { predicateTruth, registerCompiledScope } from "./compiledPredicate"
 import { policiesNaming, resolveRecordDecision } from "./policyIndex"

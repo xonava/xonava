@@ -1,4 +1,4 @@
-import { ConfigurationError, ForbiddenError } from "../domain"
+import { ConfigurationError, ForbiddenError } from "../domain/errors"
 
 export type OperationResourceKind = "entity" | "read-model" | "port"
 export type OperationResourceAccess = "read" | "write"

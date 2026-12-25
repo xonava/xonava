@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 
 /** How often a dispatcher looks for work that waits without a stored execution authority: at start, then every 5 minutes. */
 export const DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS = 5 * 60 * 1000

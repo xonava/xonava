@@ -1,4 +1,5 @@
-import { encodeExecutionScopeId, validateExecutionScope, type ExecutionScope, type Principal } from "../domain"
+import { encodeExecutionScopeId, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import type { Principal } from "../domain/principal"
 import { ValidationError } from "../domain/errors"
 import { PRINCIPAL_KINDS } from "../spec/authority"
 

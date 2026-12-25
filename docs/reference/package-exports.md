@@ -8,6 +8,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 |---|---|
 | `@xonava/core` | Small entity compilation and operation execution surface |
 | `@xonava/core/admin` | Operator actions behind the `xonava` CLI: `defineOperationsConfig`, `createAdminRunner`, `parseAdminAction`, `AdminPortsBinding`, `staticAdminPorts`, `atomicBatchAdminPorts` (ports that plan atomic-batch commands, for D1), `MAX_BATCH_ATTEMPTS`, the `Admin*BatchPlans` planner types; the `workflows.migrate` action (`WorkflowsMigrateAction`, `AdminWorkflowPorts.registry`); the optional `JobAdminPort`, `WorkflowAdminPort` and `OutboxAdminPort` are exported from `execution`, `workflow` and `events` ([operator actions](../spec/admin.md)) |
+| `@xonava/core/abac` | Permissions on their own: `createAccessControl` (decisions, read scope, write check, visible fields, explanation for one subject) and the ABAC functions `@xonava/core/domain` also exports, as the same objects ([guide](../guides/permissions-on-their-own.md)) |
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |

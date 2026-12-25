@@ -194,7 +194,7 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | Operations, transactions | `operation` (operations, services, budgets, deadlines, savepoints), `aggregate` (consistency boundaries across entities), `admin` (operator actions behind the `xonava` CLI) |
 | Events, execution | `events` (outbox, inbox, audit, idempotency, leases), `workflow` (state machine, timers, signals, compensation), `execution` (jobs and schedules) |
 | Protection | `cache`, `rate-limit`, `resilience` (retry, circuit breaker, bulkhead), `quota` |
-| Security, operations support | `security` (scope resolution, authorized plans), `secrets`, `feature-flags`, `health`, `telemetry` |
+| Security, operations support | `abac` (permissions on their own), `security` (scope resolution, authorized plans), `secrets`, `feature-flags`, `health`, `telemetry` |
 | Data and time | `temporal` (revisions, point-in-time), `sequence` (scoped numbering), `business-calendar`, `live` (signals to connected clients), `notifications` (inbox, preferences, channels), `serialization` (canonical JSON, codecs), `storage` and `object-store` (attachments, objects) |
 | Modeling and wiring | `rules` (versioned, effective-dated), `read-model`, `bootstrap` (readiness and runtime plan), `kernel` (validation, clocks) |
 
@@ -222,7 +222,7 @@ Typechecking an adapter does not show that it meets the contract. Behavior is ch
 
 - [Documentation index](docs/README.md)
 - [Installing the packages](docs/guides/installing.md) from npmjs.org, with the peer dependencies by adapter
-- [Getting started](docs/guides/getting-started.md): an empty folder to a tested API, with [two runnable examples](examples/README.md) (Hono on PostgreSQL, and a Cloudflare Worker on D1); see also [using capabilities independently](docs/guides/independent-capabilities.md)
+- [Getting started](docs/guides/getting-started.md): an empty folder to a tested API, with [two runnable examples](examples/README.md) (Hono on PostgreSQL, and a Cloudflare Worker on D1); see also [use one domain on its own](docs/guides/use-one-domain.md) and [permissions on their own](docs/guides/permissions-on-their-own.md)
 - [Architecture overview](docs/architecture.md) and [principles](docs/architecture.md#principles)
 - [Specification](docs/spec/README.md) and [TypeScript profile](docs/typescript/README.md)
 - Guides: [upgrading](docs/guides/upgrading.md), [persistence setup](docs/guides/persistence-setup.md), [events, jobs and workflows](docs/guides/events-and-workflows.md), [create an operation](docs/guides/create-an-operation.md), [transactions and OCC](docs/guides/transactions-and-occ.md), [understanding errors](docs/guides/understanding-errors.md), [ownership for non-staff users](docs/guides/ownership.md), [standalone applications](docs/guides/standalone-application.md), [durable uploads](docs/guides/durable-uploads.md), [supporting reads](docs/guides/supporting-reads.md), [declare route contracts](docs/guides/declare-route-contracts.md), [serve a public read](docs/guides/serve-a-public-read.md), [page a list and choose its total](docs/guides/list-pagination-and-totals.md), [serve API docs and guard the contract](docs/guides/serve-api-docs.md), [secrets providers](docs/guides/secrets.md), [field encryption](docs/guides/field-encryption.md), [approvals](docs/guides/approvals.md), [graceful shutdown](docs/guides/graceful-shutdown.md), [scaling to several processes](docs/guides/scaling.md)

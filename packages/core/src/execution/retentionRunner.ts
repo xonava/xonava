@@ -1,5 +1,5 @@
 import { ioArgs, type IoContext } from "../operation/deadline"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { PruneCount } from "../operation/pruneCount"
 import type { JobDefinition, JobExecution, JobResult } from "./types"
 

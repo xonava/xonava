@@ -1,4 +1,4 @@
-import type { ExecutionIdentity } from "../domain"
+import type { ExecutionIdentity } from "../domain/principal"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import { insertCommand, updateCommand, type AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { EntityDescriptor, FieldDescriptor, PersistenceProvider, UnversionedEntityDescriptor } from "../persistence/provider"

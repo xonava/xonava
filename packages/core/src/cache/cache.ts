@@ -2,7 +2,7 @@ import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../
 import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import { waitForBestEffort } from "../resilience/bestEffort"
 import { exceedsEntryBytes } from "./entrySize"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"

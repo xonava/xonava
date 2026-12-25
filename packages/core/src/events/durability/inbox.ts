@@ -1,5 +1,6 @@
 import type { IoContext } from "../../operation/deadline"
-import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domain"
+import type { DurableAuthorityProvenanceV1 } from "../../domain/authority"
+import type { ExecutionScopeId } from "../../domain/executionScope"
 import type { DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { FencingToken } from "../../domain/fencing"
 import type { ReplayGrant } from "./replayGrant"

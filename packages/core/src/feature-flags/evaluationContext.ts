@@ -1,4 +1,6 @@
-import { decodeExecutionScopeId, encodeExecutionScopeId, validateExecutionScope, type ExecutionScope, type PrincipalKind, type RequestContext } from "../domain"
+import { decodeExecutionScopeId, encodeExecutionScopeId, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import type { PrincipalKind } from "../domain/principal"
+import type { RequestContext } from "../domain/requestContext"
 import { ValidationError } from "../domain/errors"
 import type { FeatureFlagContext } from "./featureFlags"
 

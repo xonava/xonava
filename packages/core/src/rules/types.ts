@@ -1,4 +1,4 @@
-import type { PredicateNode } from "../domain"
+import type { PredicateNode } from "../domain/predicate"
 
 export type RuleAction = Readonly<Record<string, unknown>>
 

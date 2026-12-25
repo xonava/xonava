@@ -1,4 +1,6 @@
-import { ConfigurationError, ValidationError, compareCodePoints, type PredicateNode } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
+import { compareCodePoints } from "../domain/evaluatePredicate"
+import type { PredicateNode } from "../domain/predicate"
 import { predicateTruth, registerCompilable } from "../domain/compiledPredicate"
 import { parseIsoInstant } from "../kernel/isoInstant"
 import { snapshotRuleData } from "./snapshot"

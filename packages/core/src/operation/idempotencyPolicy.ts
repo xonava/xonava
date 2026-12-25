@@ -1,4 +1,4 @@
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { OperationIdempotencyPolicy } from "./operationDefinition"
 
 const IDEMPOTENCY_MODES = ["required", "derived", "forbidden"] as const

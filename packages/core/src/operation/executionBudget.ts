@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 
 export interface ExecutionBudget { readonly maxNestingDepth: number; readonly maxDurationMs: number }
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = Object.freeze({ maxNestingDepth: 8, maxDurationMs: 30_000 })

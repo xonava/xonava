@@ -9,7 +9,7 @@ import { sequencePeriod } from "../../sequence/sequence"
 import { encodeCursor, type CursorIntegrityPort } from "../../query/cursorCodec"
 import type { CursorPayloadV1 } from "../../query/cursor"
 import { ConfigurationError, ValidationError } from "../../domain/errors"
-import { defaultEntityNamespace } from "../../entity/compileEntity"
+import { defaultEntityNamespace } from "../../entity/entityNamespace"
 import { JOB_FINGERPRINT_VERSION, fingerprintJob, jobFingerprintMatches, type JobFingerprintInput } from "../../execution/jobFingerprint"
 
 /** Minimal counterexamples found by the encoding property suites, pinned after their fixes. */

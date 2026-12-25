@@ -6,6 +6,7 @@ The last column names what covers each capability. The conformance suites that c
 |---|---|---|---|---|
 | Kernel/bootstrap | `kernel.md`, `bootstrap.md` | `@xonava/core/kernel`, `@xonava/core/bootstrap` | compiler/architecture/API gates | Current |
 | Domain/entity/security | `domain.md`, `entity.md`, `security.md` | `@xonava/core/domain`, `@xonava/core/entity`, `@xonava/core/security` | entity, security and adversarial suites | Current |
+| Permissions (ABAC) | `security.md`, `domain.md` | `@xonava/core/abac` | ABAC unit, contract and differential suites | Current |
 | Cache | `cache.md` | `@xonava/core/cache`; `@xonava/adapters/cache` | cache and adversarial suites | Current |
 | Rate limit/quota/resilience | respective spec pages | corresponding core folders | rate-limit, quota and resilience suites | Current |
 | Telemetry | `telemetry.md` | `@xonava/core/telemetry` | telemetry suites | Current |

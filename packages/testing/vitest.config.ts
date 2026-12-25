@@ -25,6 +25,7 @@ export default defineConfig({
     "@xonava/core/telemetry": path.resolve(import.meta.dirname, "../core/src/telemetry/index.ts"),
     "@xonava/core/temporal": path.resolve(import.meta.dirname, "../core/src/temporal/index.ts"),
     "@xonava/core/sequence": path.resolve(import.meta.dirname, "../core/src/sequence/index.ts"),
+    "@xonava/core/abac": path.resolve(import.meta.dirname, "../core/src/abac/index.ts"),
     "@xonava/core/aggregate": path.resolve(import.meta.dirname, "../core/src/aggregate/index.ts"),
     "@xonava/core/rules": path.resolve(import.meta.dirname, "../core/src/rules/index.ts"),
     "@xonava/core/object-store": path.resolve(import.meta.dirname, "../core/src/object-store/index.ts"),

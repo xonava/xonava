@@ -1,4 +1,4 @@
-import { ConfigurationError, TimeoutError } from "../domain"
+import { ConfigurationError, TimeoutError } from "../domain/errors"
 import { abortSignalError } from "../resilience/abortSignal"
 
 import type { Clock } from "../kernel/clock"

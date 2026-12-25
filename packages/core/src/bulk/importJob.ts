@@ -1,5 +1,5 @@
-import type { JobDefinition, JobResult, JobScope } from "../execution"
-import type { ObjectStore } from "../object-store"
+import type { JobDefinition, JobResult, JobScope } from "../execution/types"
+import type { ObjectStore } from "../object-store/objectStore"
 import type { BulkDefinition } from "./definition"
 import { failed, openBulkClaim, toJobResult, type BulkJobStores } from "./jobSupport"
 import type { BulkRowPlan, BulkRowResult, BulkRowTarget } from "./targets"

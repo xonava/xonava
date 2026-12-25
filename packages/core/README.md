@@ -54,6 +54,7 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, and ABAC primitives |
+| `@xonava/core/abac` | Permissions on their own: `createAccessControl`, policies, decisions, read scopes, write checks, field rules, explanations |
 | `@xonava/core/entity` | Entity definitions, compilation, scope, lifecycle, scalars, typed relations and includes, read consistency, and opt-in public reads |
 | `@xonava/core/cache` | Cache service, adapter contract, and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, and enforcement |

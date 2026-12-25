@@ -1,5 +1,5 @@
 import { carryMemberships } from "../entity/memberships"
-import type { QueryOptions } from "../query"
+import type { QueryOptions } from "../query/queryPlan"
 
 /**
  * Some checks need fields on every returned row that the caller did not ask

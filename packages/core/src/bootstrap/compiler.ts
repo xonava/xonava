@@ -8,7 +8,7 @@ import { CERTIFIED_OPERATIONS_CHECK_KEY, isVerifiedCertificateSet, type Verified
 import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, OperationRegistration, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
 import type { CompiledConsumerPlan, CompiledDatasourceBinding, CompiledDefinitionPlan, CompiledDelegationRule, CompiledEntityPlan, CompiledEventPlan, CompiledFrameworkPlan, CompiledJobPlan, CompiledOperationPlan, CompiledPolicyPlan, CompiledPortBindingRequirement, CompiledReadinessRequirement, CompiledReadModelPlan, CompiledRoutePlan, CompiledSchedulePlan, CompiledScopeResolverBinding, CompiledWorkerBinding, CompiledWorkflowPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import { definitionId, resolveDependencyOrder } from "./dependencyGraph.js"
-import { type FrameworkDefinitionRegistry } from "./definitionRegistry.js"
+import type { FrameworkDefinitionRegistry } from "./definitionRegistry.js"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity.js"
 import { readonlyMap } from "../kernel/readonlyCollections.js"
 import { assertUniqueCacheKeyPrefixes } from "../entity/cachePrefixes.js"
