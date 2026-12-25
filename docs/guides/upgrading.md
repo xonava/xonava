@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.13.0: from 0.12.x](#upgrading-to-0130-from-012x)
   - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
   - [Upgrading to 0.11.1: from 0.11.0](#upgrading-to-0111-from-0110)
   - [Upgrading to 0.11.0: from 0.10.x](#upgrading-to-0110-from-010x)
@@ -282,6 +283,18 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.13.0: from 0.12.x
+
+No migration.
+
+- **Approvals over HTTP on PostgreSQL or MySQL (0.11 and 0.12).** A retry could answer that a change was applied when it was not.
+  After the upgrade, look for proposals that are still approved but not applied, and apply them again with a new idempotency key.
+- **`auditGuarantee: "durable"`** works with the shipped outbox stores now. The queued `framework.audit.write` message is JSON:
+  `occurredAt` is an ISO string.
+- **Entity `cache` settings.** An unknown key is refused when the entity is defined. Correct or remove it.
+- **Cache failures** in list and detail routes reach your `telemetry` as `cache.operation.failure`. If you alert on that event,
+  expect it from these routes too.
 
 ### Upgrading to 0.12.0: from 0.11.x
 

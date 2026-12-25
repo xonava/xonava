@@ -252,8 +252,7 @@ Status: 0.10 released (2026-12-22); 0.11 released (2026-12-24). Each release is 
 
 ## 0.12 to 0.14 — Complete the base, then live updates
 
-Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 is in
-progress; 0.14 is an agreed direction, not planned in detail.
+Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 released (2026-12-25); 0.14 is in progress.
 
 - **0.12, no gaps in the base.**
   - **Observability.** One trace from the HTTP request through the outbox, jobs, workflows and schedules; metrics

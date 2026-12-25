@@ -136,8 +136,8 @@ These differences are intentional. The differential suites accept exactly these 
   request or a dispatcher tick open.** Only best-effort work has a limit of its own (five seconds). Set timeouts on the clients
   of your drivers.
 - **The hooks and best-effort effects of an application are awaited until they settle,** also after the commit.
-- **The cache service waits for its backend without a limit,** and reads of one key that share a load wait with it. Set a timeout
-  on the client of the cache.
+- **A direct call on the cache service (`set`, `delete`, `has`, `clear`, an invalidation) waits for its backend without a limit,**
+  so an invalidation after a commit can hold a response open. Cached lookups do not. Set a timeout on the client of the cache.
 - **Handing work back at shutdown (`release`, `releaseSchedule`) is awaited without a limit** by the dispatcher; the deadline of
   the shutdown coordinator ends it, and the claim lapses with its lease.
 
