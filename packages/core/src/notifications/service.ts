@@ -9,7 +9,7 @@ import { createDurableOutboxRecord } from "../events/durability/outbox"
 import type { RetentionPrune } from "../execution/retentionRunner"
 import { systemClock, type Clock } from "../kernel/clock"
 import type { IoContext } from "../operation/deadline"
-import type { LiveBus } from "../live"
+import { MAX_LIVE_TOPIC_LENGTH, type LiveBus, type LiveMessage } from "../live"
 import { frameworkCommandStage } from "../operation/frameworkCommands"
 import { guardIo, mergeIoContext } from "../operation/ioGuard"
 import { commitOnlyEffect } from "../operation/operationEffect"
@@ -29,11 +29,10 @@ export const NOTIFICATION_DELIVERY_EVENT_TYPE = "xonava.notifications.deliver"
 
 /** The kind of the live message that tells a recipient's connections to read their notifications again. */
 export const NOTIFICATION_LIVE_KIND = "notification"
-/**
- * The live topic of one recipient's notifications, in their scope. The only place that builds it. Let a caller subscribe only to
- * the topic of their own subject id: `(request) => notificationLiveTopic(request.identity.subject.id)`.
- */
-export const notificationLiveTopic = (recipientId: string): string => `xonava.notifications:${recipientId}`
+/** The live topic of notifications. Its one parameter, `recipient`, is a principal id: admit only the caller's own subject id. */
+export const NOTIFICATION_LIVE_TOPIC = "xonava.notifications"
+/** The canonical topic text of one recipient, in their scope. The only place that builds it. */
+export const notificationLiveTopic = (recipientId: string): string => `${NOTIFICATION_LIVE_TOPIC}?recipient=${encodeURIComponent(recipientId)}`
 
 const DEFAULT_RETENTION_DAYS = 90
 const DEFAULT_UNREAD_LIMIT = 99
@@ -131,7 +130,7 @@ function only(input: unknown, keys: readonly string[]): Input {
 }
 
 const text = (value: unknown, name: string, max = MAX_NAME): string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= max ? value : invalid(`${name} must be a string of 1 to ${max} characters`)
+  typeof value === "string" && value.trim().length > 0 && value.length <= max && value.isWellFormed() && !value.includes("\0") ? value : invalid(`${name} must be a string of 1 to ${max} characters`)
 
 const flag = (value: unknown, name: string): boolean => (value === undefined ? false : typeof value === "boolean" ? value : invalid(`${name} must be true or false`))
 
@@ -172,11 +171,18 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
   const stored = (io: IoContext | undefined): NotificationStore => guardIo(store, NOTIFICATION_STORE_IO, { clock, ...(io === undefined ? {} : { io }) })
   const isOn = (definition: NotificationDefinition, channel: string, chosen: boolean | undefined): boolean => definition.mandatory || (chosen ?? definition.channels[channel] === "on")
 
+  /** A recipient whose topic is longer than a bus carries (a very long id in a non-Latin script) gets no signal; nobody can subscribe to it either. */
+  const signals = (recipientId: string, id?: string): LiveMessage[] => {
+    const topic = notificationLiveTopic(recipientId)
+    return topic.length > MAX_LIVE_TOPIC_LENGTH ? [] : [{ topic, kind: NOTIFICATION_LIVE_KIND, ...(id === undefined ? {} : { id }) }]
+  }
+
   /** Other tabs of the recipient read again. The change is done, so a failure here is only reported. */
   async function changed(owner: NotificationOwner, id?: string): Promise<void> {
-    if (live === undefined) return
+    const messages = signals(owner.recipientId, id)
+    if (live === undefined || messages.length === 0) return
     try {
-      await waitForBestEffort(live.publish(owner.scopeId, [{ topic: notificationLiveTopic(owner.recipientId), kind: NOTIFICATION_LIVE_KIND, ...(id === undefined ? {} : { id }) }]))
+      await waitForBestEffort(live.publish(owner.scopeId, messages))
     } catch (error) {
       emitTelemetry(telemetry, { name: "notification.live.failed", severity: "warn", timestamp: clock.now(), attributes: { errorClass: error instanceof Error ? error.name : "Unknown" } })
     }
@@ -258,7 +264,7 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
       }
     }
     const kept = new Set(ids)
-    const messages = records.filter((record) => record.folder === "inbox" && kept.has(record.id)).map((record) => ({ topic: notificationLiveTopic(record.recipientId), kind: NOTIFICATION_LIVE_KIND, id: record.id }))
+    const messages = records.filter((record) => record.folder === "inbox" && kept.has(record.id)).flatMap((record) => signals(record.recipientId, record.id))
     if (live !== undefined && messages.length > 0) await operation.addEffect(commitOnlyEffect({ name: "notification-live", run: () => waitForBestEffort(live.publish(scopeId, messages)) }))
   }
 

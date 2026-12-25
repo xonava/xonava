@@ -138,7 +138,17 @@ describe.each([["a transaction", false], ["a semantic batch", true]])("notify in
     const [row] = await written(h)
     expect(h.signals).toHaveLength(1)
     expect(h.signals[0]!.scopeId).toBe(T1)
-    expect(h.signals[0]!.messages).toEqual([{ topic: "xonava.notifications:user-1", kind: "notification", id: row!.id }, { topic: "xonava.notifications:user-2", kind: "notification", id: expect.stringMatching(/^ntf_/) }])
+    expect(h.signals[0]!.messages).toEqual([{ topic: "xonava.notifications?recipient=user-1", kind: "notification", id: row!.id }, { topic: "xonava.notifications?recipient=user-2", kind: "notification", id: expect.stringMatching(/^ntf_/) }])
+  })
+
+  it("signals the others when one recipient's topic is too long for a bus", async () => {
+    const h = harness({ batch })
+    const long = "\u65e5".repeat(255)
+    await h.notify({ recipients: [long, "a&b=c?"] })
+    expect(h.signals[0]!.messages.map((message) => message.topic)).toEqual(["xonava.notifications?recipient=a%26b%3Dc%3F"])
+    h.signals.length = 0
+    if (!batch) await h.run("read", { id: (await rowsOf(h, {}, h.request("t1", long)))[0]!.id }, h.request("t1", long))
+    expect(h.signals).toEqual([])
   })
 
   it("writes and signals nothing when the operation fails", async () => {
@@ -189,6 +199,8 @@ describe.each([["a transaction", false], ["a semantic batch", true]])("notify in
     ["an empty recipient", { recipients: [""] }, /Each recipient/],
     ["a blank recipient", { recipients: ["  "] }, /Each recipient/],
     ["a recipient of 256 characters", { recipients: ["x".repeat(256)] }, /1 to 255 characters/],
+    ["a recipient with half a character", { recipients: ["x\ud800"] }, /Each recipient/],
+    ["a recipient with a zero character", { recipients: ["x\0"] }, /Each recipient/],
     ["a recipient that is no text", { recipients: [5] }, /Each recipient/],
     ["an empty dedupe key", { dedupeKey: "" }, /dedupeKey/],
     ["a dedupe key of 256 characters", { dedupeKey: "x".repeat(256) }, /dedupeKey/],
@@ -333,7 +345,7 @@ describe("the inbox", () => {
     const [newest, middle] = await rowsOf(h)
     expect(await h.run("read-all", { upTo: middle!.id })).toEqual({ marked: 2, complete: true })
     expect((await rowsOf(h, { unread: true })).map((row) => row.id)).toEqual([newest!.id])
-    expect(h.signals).toEqual([{ scopeId: T1, messages: [{ topic: "xonava.notifications:user-1", kind: "notification" }] }])
+    expect(h.signals).toEqual([{ scopeId: T1, messages: [{ topic: "xonava.notifications?recipient=user-1", kind: "notification" }] }])
     expect(await h.run("read-all", { upTo: middle!.id })).toEqual({ marked: 0, complete: true })
     expect(h.signals).toHaveLength(1)
   })

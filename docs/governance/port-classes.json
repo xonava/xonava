@@ -488,6 +488,36 @@
         }
       ]
     },
+    "LiveBus": {
+      "file": "live/liveBus.ts",
+      "classes": [
+        {
+          "class": "extra",
+          "methods": ["publish", "subscribe"],
+          "reason": "A signal only tells a client to read again; the data and its authorization come from the normal route."
+        }
+      ]
+    },
+    "NotificationStore": {
+      "file": "notifications/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["bind", "insert", "get", "list", "countUnread", "markRead", "markReadUpTo", "archive", "preferences", "preferencesOf", "setPreference", "prune"],
+          "reason": "The notifications of a recipient and what they chose to receive."
+        }
+      ]
+    },
+    "NotificationChannelPort": {
+      "file": "notifications/types.ts",
+      "classes": [
+        {
+          "class": "data",
+          "methods": ["send"],
+          "reason": "The delivery itself."
+        }
+      ]
+    },
     "ObjectStore": {
       "file": "object-store/objectStore.ts",
       "classes": [

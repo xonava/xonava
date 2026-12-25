@@ -26,7 +26,7 @@ const COMMITS: readonly Commit[] = ["batch", "transaction"]
 const ATOMIC_AUDIT = { auditGuarantee: "atomic", required: true, includeValues: true }
 
 /** The request context of `actorId` for one operation. */
-function requestOf(actorId: string, operationKey: string): RequestContext {
+export function requestOf(actorId: string, operationKey: string): RequestContext {
   const scopeId = encodeExecutionScopeId(SCOPE)
   const issuedAt = new Date(START).toISOString()
   const actor = { id: actorId, kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: issuedAt } } as const
@@ -38,7 +38,7 @@ function requestOf(actorId: string, operationKey: string): RequestContext {
   })
 }
 
-const unrestricted = (request: RequestContext, ...fields: string[]) => createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(fields) })
+export const unrestricted = (request: RequestContext, ...fields: string[]) => createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(fields) })
 const environmentOf = (world: ItemWorld, request?: RequestContext) => createOperationContext({
   persistence: world.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, auditSinkFactory: { create: () => world.auditSink() } as never,
   telemetry: world.telemetry, tracing: world.tracing, ...(request === undefined ? {} : { request }),
