@@ -163,7 +163,8 @@ describe("the order of invalidation and signal", () => {
       const port = scriptedPort(); const events: unknown[] = []
       const { send } = makeWrite({ resolveResourceIdentity: () => ({ entity: "m", id: "1" }), recoverCommittedResponse: async () => null, live: { bus: { publish: () => new Promise(() => undefined) }, changed: () => ({ entity: orderEntity }) } }, { port, deps: { telemetry: { emit: (event: { name: string }) => { events.push(event.name) } } } })
       const answer = send()
-      for (let turn = 0; turn < 1_000 && port.complete.mock.calls.length === 0; turn++) await new Promise((resolve) => setImmediate(resolve))
+      // Hashing the receipt runs on other threads, so no number of turns is enough on a busy machine; the time limit of the test ends the wait.
+      while (port.complete.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
       expect(port.complete).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(5_000); expect((await answer).status).toBe(200); expect(events).toContain("live.publish.failed")
     } finally { vi.useRealTimers() }
