@@ -49,15 +49,14 @@ export interface ApprovalHandlerOptions {
   /** Applied to the five writes. */
   readonly rateLimit?: { config: RateLimitConfig }
   readonly getRateLimitStore?: () => Promise<RateLimitStore>
+  /** The live bus and the cache, as in the runtime of `CRUD()`. Used only with `liveEntities`. */
+  readonly live?: { readonly bus: LiveBus }
+  readonly getCacheAdapter?: () => Promise<CacheAdapter>
   /**
    * Opt-in: an applied proposal signals the live topics of its target's entity, after that entity's cache in the scope is retired.
-   * `entities` names them by the `resourceType` that the approval's `capture` answers, and its `resourceId` must be the record's id.
+   * Names the entities by the `resourceType` that the approval's `capture` answers. Its `resourceId` must be the record's id.
    */
-  readonly live?: {
-    readonly bus: LiveBus
-    readonly entities: Readonly<Record<string, CompiledEntityDefinition<any, any, any, any, any, any, any>>>
-    readonly getCacheAdapter: () => Promise<CacheAdapter>
-  }
+  readonly liveEntities?: Readonly<Record<string, CompiledEntityDefinition<any, any, any, any, any, any, any>>>
 }
 
 const id = z.string().min(1).max(100)
@@ -69,6 +68,20 @@ const listQuery = z.strictObject({
   resourceType: z.string().min(1).max(128).optional(), resourceId: z.string().min(1).max(255).optional(),
   page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional(),
 })
+
+/** What an applied proposal signals. */
+function liveOf({ live, getCacheAdapter, liveEntities }: ApprovalHandlerOptions): WriteHandlerLive<ApprovalView> | undefined {
+  if (liveEntities === undefined) return undefined
+  if (live === undefined || getCacheAdapter === undefined) throw new ConfigurationError("Approval handlers refused: liveEntities needs a bus to signal and the cache to retire first. Fix: pass live and getCacheAdapter too.")
+  return {
+    bus: live.bus,
+    changed: ({ result, context }) => {
+      const { resourceType, resourceId } = result?.target ?? {}
+      const definition = resourceType !== undefined && Object.hasOwn(liveEntities, resourceType) ? liveEntities[resourceType] : undefined
+      return definition && { entity: definition, ids: [resourceId!], invalidate: () => invalidateEntityCache({ definition, context, getCacheAdapter }) }
+    },
+  }
+}
 
 /**
  * HTTP handlers for the approval service, with the steps every write handler has (session, CSRF, module admission, rate limit,
@@ -90,15 +103,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
     return view
   }
 
-  const live: WriteHandlerLive<ApprovalView> | undefined = options.live && {
-    bus: options.live.bus,
-    changed: ({ result, context }) => {
-      const { entities, getCacheAdapter } = options.live!
-      const { resourceType, resourceId } = result?.target ?? {}
-      const definition = resourceType !== undefined && Object.hasOwn(entities, resourceType) ? entities[resourceType] : undefined
-      return definition && { entity: definition, ids: [resourceId!], invalidate: () => invalidateEntityCache({ definition, context, getCacheAdapter }) }
-    },
-  }
+  const live = liveOf(options)
 
   function write(name: "propose" | "approve" | "reject" | "withdraw" | "apply", body: z.ZodType | undefined, run: (environment: OperationEnvironment, input: never) => Promise<unknown>): Handler {
     const args = {

@@ -5,7 +5,7 @@ import type { IdempotencyPort } from "@xonava/core/events"
 import { createOperation } from "@xonava/core/operation"
 import { type VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution } from "@xonava/core/security"
-import { bindAbacSecurityDigest, ConflictError, ForbiddenError, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
+import { bindAbacSecurityDigest, ConfigurationError, ConflictError, ForbiddenError, encodeExecutionScopeId, freezeRequestContext } from "@xonava/core/domain"
 import { describe, expect, it, vi } from "vitest"
 import { createInMemoryApprovalProvider } from "../../../../testing/src/in-memory-approvals"
 import { generateOpenApiDocument } from "../../openapi"
@@ -155,7 +155,7 @@ describe("approval HTTP handlers", () => {
     const cache = { capabilities: { tagGenerationConsistency: "linearizable", coherenceScope: "shared" }, getTagGeneration: async () => "0", advanceTagGeneration: async (tag: string) => { steps.push(tag); return "1" } }
     const run = async (entities: Record<string, typeof order>) => {
       steps.length = 0
-      const t = setup({ live: { bus: { publish: async (scopeId, messages) => { steps.push([scopeId, messages.map(({ topic }) => topic)]) }, subscribe: async () => async () => undefined }, entities, getCacheAdapter: async () => cache as never } })
+      const t = setup({ live: { bus: { publish: async (scopeId, messages) => { steps.push([scopeId, messages.map(({ topic }) => topic)]) }, subscribe: async () => async () => undefined } }, liveEntities: entities, getCacheAdapter: async () => cache as never })
       await t.seed()
       const { id, inputDigest } = (await t.call("propose", { body: { operationKey: "orders.amount", input: { amount: 7 } } })).body as { id: string; inputDigest: string }
       await t.call("approve", { as: "bob", id, body: { inputDigest } }); expect(steps).toEqual([])
@@ -166,6 +166,8 @@ describe("approval HTTP handlers", () => {
     expect(steps.slice(0, -1).length).toBeGreaterThan(0); expect(JSON.stringify(steps.slice(0, -1))).toContain("orders-tag")
     // A target that is not named.
     await run({ invoice: order }); expect(steps).toEqual([])
+    const bus = { publish: async () => undefined, subscribe: async () => async () => undefined }
+    expect(() => setup({ liveEntities: { order }, live: { bus } })).toThrow(ConfigurationError); expect(() => setup({ liveEntities: { order }, getCacheAdapter: async () => cache as never })).toThrow(ConfigurationError)
   })
 
   it("applies under the proposer's policies, not the applying caller's", async () => {
