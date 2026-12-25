@@ -28,6 +28,7 @@ export interface FullTextPortOptions extends FullTextIndexOptions {
   readonly tenantField?: string
   /** Most hits one search returns. Defaults to 100 (the default `maxInValues` of a list plan). */
   readonly maxResults?: number
+  /** The longest search text, in UTF-8 bytes. */
   readonly maxQueryBytes?: number
 }
 

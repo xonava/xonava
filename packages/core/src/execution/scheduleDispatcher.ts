@@ -124,7 +124,9 @@ export async function materializeDueSchedules(args: {
   scheduleStore: ScheduleStore
   jobStore: JobStore
   workerId: string
+  /** Schedules claimed in one call. */
   limit?: number
+  /** Missed runs of one `queue_all` schedule that are caught up in one call. */
   maxQueueAllOccurrences?: number
   now?: Date
   tzAdapter?: CronTimezoneAdapter

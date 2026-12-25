@@ -16,7 +16,7 @@ Scope ids, tenant ids, keys, names, tokens, record keys, resource keys and tags 
 - **PostgreSQL:** the default collation compares bytes for equality; keep identifier columns `text`/`varchar` without a nondeterministic or case-insensitive collation (`citext` is not allowed). The idempotency columns `result` and `pending_invalidations` must be `text`, not `jsonb`: the store writes JSON text, and drizzle decodes a `jsonb` value a second time on read, so a claim over such a row fails to parse and poisons it.
 - **D1/SQLite:** the default `BINARY` collation is byte-exact; do not add `COLLATE NOCASE` to identifier columns.
 
-Store, repository and cache limits (page size, dead-letter sweep, delivery checks, cache sweeps) are listed with their defaults in the [performance settings reference](../reference/performance-settings.md).
+Store, repository and cache limits (page size, dead-letter sweep, delivery checks, cache sweeps) are listed with their defaults in the [settings reference](../reference/settings.md).
 
 ## Tenant-aware uniqueness and cache keys
 

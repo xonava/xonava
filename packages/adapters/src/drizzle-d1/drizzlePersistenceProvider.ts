@@ -214,7 +214,15 @@ export interface DrizzlePersistenceProviderArgs {
   outboxSealer?: OutboxSealer
   /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
   fieldEncryption?: FieldEncryption
-  limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
+  limits?: {
+    maxPageSize?: number
+    /** Bound values in one statement. D1 itself allows 100. */
+    maxBindParams?: number
+    /** The longest SQL statement. D1 itself allows 100 000 bytes. */
+    maxStatementBytes?: number
+    /** Statements in one atomic batch. */
+    maxBatchItems?: number
+  }
   constraintMap?: Record<string, string>
 }
 

@@ -33,9 +33,9 @@ describe("MySQL DrizzleMySqlEntityRegistry.register validation", () => {
 describe("MySQL provider maxPageSize validation", () => {
   const db = {} as never
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects invalid maxPageSize %s", (value) => {
-    expect(() => createDrizzleMySqlPersistenceProvider({ db, registry: new DrizzleMySqlEntityRegistry(), maxPageSize: value })).toThrow(new ConfigurationError("MySQL maxPageSize must be a finite positive integer"))
+    expect(() => createDrizzleMySqlPersistenceProvider({ db, registry: new DrizzleMySqlEntityRegistry(), limits: { maxPageSize: value } })).toThrow(new ConfigurationError("MySQL maxPageSize must be a finite positive integer"))
   })
   it("accepts a positive integer maxPageSize", () => {
-    expect(createDrizzleMySqlPersistenceProvider({ db, registry: new DrizzleMySqlEntityRegistry(), maxPageSize: 25 }).capabilities.maxPageSize).toBe(25)
+    expect(createDrizzleMySqlPersistenceProvider({ db, registry: new DrizzleMySqlEntityRegistry(), limits: { maxPageSize: 25 } }).capabilities.maxPageSize).toBe(25)
   })
 })

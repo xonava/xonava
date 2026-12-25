@@ -119,8 +119,8 @@ export interface MachineIdentity {
   pruneKeys(input: { olderThanMs: number; limit?: number }): Promise<{ deleted: number }>
 }
 
-const DAY_MS = 86_400_000
-const MAX_OVERLAP_MS = 30 * DAY_MS
+const DEFAULT_ROTATION_OVERLAP_MS = 86_400_000
+const MAX_ROTATION_OVERLAP_MS = 30 * DEFAULT_ROTATION_OVERLAP_MS
 const MAX_PAGE = 100
 const MAX_ROTATION_CHAIN = 100
 const MAX_ATTRIBUTE_BYTES = 8192
@@ -158,9 +158,9 @@ export function createMachineIdentity(config: MachineIdentityConfig): MachineIde
   assertKeyPrefix(prefix)
   assertScopeCatalog(config.scopes)
   if (typeof config.authorize !== "function") throw new ConfigurationError("createMachineIdentity requires an authorize function: management actions have no default access.")
-  const maxOverlap = config.maxRotationOverlapMs ?? DAY_MS
+  const maxOverlap = config.maxRotationOverlapMs ?? DEFAULT_ROTATION_OVERLAP_MS
   const lastUsedInterval = config.lastUsedIntervalMs ?? DEFAULT_LAST_USED_INTERVAL_MS
-  if (!Number.isSafeInteger(maxOverlap) || maxOverlap < 0 || maxOverlap > MAX_OVERLAP_MS) throw new ConfigurationError(`maxRotationOverlapMs must be an integer from 0 to ${MAX_OVERLAP_MS}.`)
+  if (!Number.isSafeInteger(maxOverlap) || maxOverlap < 0 || maxOverlap > MAX_ROTATION_OVERLAP_MS) throw new ConfigurationError(`maxRotationOverlapMs must be an integer from 0 to ${MAX_ROTATION_OVERLAP_MS}.`)
   if (!Number.isSafeInteger(lastUsedInterval) || lastUsedInterval < 0) throw new ConfigurationError("lastUsedIntervalMs must be a non-negative integer.")
   const { store, environment } = config
   const clock = environment.services.clock

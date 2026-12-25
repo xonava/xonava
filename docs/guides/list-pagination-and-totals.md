@@ -67,4 +67,4 @@ The default total is now `"bounded"`, and `maxOffset` now defaults to 10 000. To
 `pagination: { strategy: "offset", total: "exact", maxOffset: <your limit> }`. Responses that carry `rowCount` still do; they now
 also carry `rowCountCapped`.
 
-Every performance setting, with its default and where it is set, is in the [performance settings reference](../reference/performance-settings.md).
+Every performance setting, with its default and where it is set, is in the [settings reference](../reference/settings.md).

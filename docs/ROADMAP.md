@@ -233,7 +233,7 @@ in order of impact:
 | Cache | One shared `CacheService` (single-flight and `maxInFlight` apply), batched generation lookups, finer invalidation than a tenant-wide tag, no tag writes that can never be read, separate namespaces and byte bounds for rate limits and pages. |
 | Search | `fullText` through the `SearchPort`, prefix search that can use an index, minimum term length and a cap; substring `LIKE` stays opt-in. |
 | Round trips and transactions | Batched outbox inserts, fewer statements per workflow commit and job transition, `RETURNING` instead of read-backs, a capped `deleteWhere`, independent queries run in parallel. Request bodies parsed after authentication and rate limiting (H12) moved to 0.10. |
-| Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default, validated at startup with a `Fix:` message, and listed in one [reference table](reference/performance-settings.md). |
+| Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default, validated at startup with a `Fix:` message, and listed in one [reference table](reference/settings.md). |
 
 **Evidence.** A scale suite seeds large tables on PostgreSQL, MySQL and D1 and asserts, from `EXPLAIN`, that each hot
 query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.

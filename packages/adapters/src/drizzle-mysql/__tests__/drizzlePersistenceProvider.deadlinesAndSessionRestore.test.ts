@@ -141,7 +141,7 @@ describe("MySQL provider capabilities", () => {
       },
     })
     expect(Object.isFrozen(p.capabilities.execution)).toBe(true)
-    expect(createDrizzleMySqlPersistenceProvider({ db: fake().db, registry: registry(), maxPageSize: 7 }).capabilities.maxPageSize).toBe(7)
+    expect(createDrizzleMySqlPersistenceProvider({ db: fake().db, registry: registry(), limits: { maxPageSize: 7 } }).capabilities.maxPageSize).toBe(7)
     expect(providerOf(fake({ pool: false }).db).capabilities.transactionTimeouts).toBe(false)
   })
 })

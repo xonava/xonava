@@ -1,4 +1,5 @@
 import { ConfigurationError } from "../../domain/errors"
+import { resolveNumberSetting } from "../../domain/settings"
 import type { SecretProvider, SecretReference } from "../../secrets/secrets"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { hmacSha256Hex } from "../../serialization/hmac"
@@ -567,7 +568,7 @@ export interface AuditChainResult { readonly linked: number; readonly scopes: nu
 export async function chainAuditRecords(writer: AuditChainWriter, keyring: AuditKeyring, options: AuditChainerOptions = {}): Promise<AuditChainResult> {
   const batchSize = options.batchSize ?? DEFAULT_SEAL_BATCH_SIZE
   const limit = options.limit ?? DEFAULT_SEAL_LIMIT
-  const retries = options.conflictRetries ?? DEFAULT_CONFLICT_RETRIES
+  const retries = resolveNumberSetting("Audit chainer conflictRetries", { default: DEFAULT_CONFLICT_RETRIES, min: 0, max: 100 }, options.conflictRetries)
   if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000) throw new ConfigurationError("Audit chainer batchSize must be an integer from 1 to 1000.")
   if (!Number.isSafeInteger(limit) || limit < 1) throw new ConfigurationError("Audit chainer limit must be a positive integer.")
   if (!(await keyring.key(keyring.activeKeyId))) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")

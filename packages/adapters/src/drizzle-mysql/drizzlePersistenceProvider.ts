@@ -153,7 +153,7 @@ class MySqlTransactionDeadline{
 export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchTables{
   readonly db:MySqlDatabaseLike
   readonly registry:DrizzleMySqlEntityRegistry
-  readonly maxPageSize?:number
+  readonly limits?:{ readonly maxPageSize?:number }
   /** Unique index name ("index" or "table.index") → entity field, reported as ConflictError details.field. */
   readonly constraintMap?:Record<string,string>
   /** What the connection behind `db` proves for a declared read consistency (`primaryReadSource()` or `replicaReadSource(lag)`). Omitted: `strong` only, as before. */
@@ -164,7 +164,7 @@ export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchT
 
 export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersistenceProviderArgs):InteractiveTransactionProvider{
   refuseRowSecurity(args, "MySQL")
-  const maxPageSize=validateMySqlMaxPageSize(args.maxPageSize)
+  const maxPageSize=validateMySqlMaxPageSize(args.limits?.maxPageSize)
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)
   const readSource=assertRepositoryReadSource(args.readSource)
   const killPool=resolveKillPool(args.db)

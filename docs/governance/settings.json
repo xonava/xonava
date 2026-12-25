@@ -1,0 +1,1412 @@
+{
+  "constants": {
+    "packages/core/src/admin/config.ts": {
+      "DEFAULT_ADMIN_TIMEOUT_MS": "default: OperationsConfig.defaultTimeoutMs 1..MAX_ADMIN_TIMEOUT_MS, AdminRunOptions.timeoutMs 1..MAX_ADMIN_TIMEOUT_MS",
+      "MAX_ADMIN_TIMEOUT_MS": "format: range end"
+    },
+    "packages/core/src/admin/operations.ts": {
+      "MAX_ADMIN_CHILDREN": "format: algorithm; equal to the most children one parent workflow may have, so the list is always complete",
+      "MAX_BATCH_ATTEMPTS": "format: algorithm; a planned action is planned again after a race; more tries hide a real conflict"
+    },
+    "packages/core/src/approval/prune.ts": {
+      "MAX_PRUNE_LIMIT": "format: platform limit; one batch binds its ids in one statement and D1 allows 100 bound values"
+    },
+    "packages/core/src/approval/service.ts": {
+      "DEFAULT_PAGE_SIZE": "default: ListApprovalsInput.pageSize 1..MAX_PAGE_SIZE",
+      "MAX_PAGE_SIZE": "format: range end",
+      "RETRIES": "format: algorithm; two approvers who decide at once race for one row, and each lost race is read again",
+      "MAX_PAYLOAD_BYTES": "format: range end",
+      "DEFAULT_APPROVAL_PAYLOAD_BYTES": "ceiling: ApprovalServiceOptions.maxPayloadBytes 1..MAX_PAYLOAD_BYTES"
+    },
+    "packages/core/src/bootstrap/certifiedCapabilities.ts": {
+      "GUARANTEE_CERTIFICATE_SET_SCHEMA_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/core/src/bulk/cleanupJob.ts": {
+      "DEFAULT_MAX_ATTEMPTS": "default: BulkCleanupJobOptions.maxAttempts 1..",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkCleanupJobOptions.timeoutMs 1..",
+      "BULK_CLEANUP_RECHECK_MS": "format: algorithm; files of a running job are looked at again later; the wait changes no result",
+      "MAX_CLEANUP_DELAY_MS": "format: algorithm; a cleanup of a far deadline wakes up once a day and waits again",
+      "DELETE_CHUNK": "format: algorithm; files deleted side by side; a larger group only makes one step longer"
+    },
+    "packages/core/src/bulk/definition.ts": {
+      "DEFAULT_IMPORT_MAX_BYTES": "ceiling: BulkImportOptions.maxBytes 1..4294967296",
+      "DEFAULT_IMPORT_MAX_ROW_BYTES": "ceiling: BulkImportOptions.maxRowBytes 1..1048576",
+      "DEFAULT_IMPORT_MAX_ERRORS": "ceiling: BulkImportOptions.maxErrors 1..MAX_BULK_ERRORS",
+      "DEFAULT_EXPORT_PART_ROWS": "default: BulkExportOptions.partRows 1..100000",
+      "DEFAULT_EXPORT_LIFETIME_MS": "default: BulkExportOptions.lifetimeMs 1..2592000000",
+      "DEFAULT_UPLOAD_LIFETIME_MS": "default: BulkImportOptions.uploadLifetimeMs 1..2592000000",
+      "MAX_BULK_ROWS": "format: range end; BulkImportOptions.maxRows, BulkExportOptions.maxRows",
+      "MAX_BULK_BATCH": "format: range end; BulkImportOptions.batchSize",
+      "MAX_BULK_ERRORS": "format: range end",
+      "MAX_BULK_PARTS": "format: algorithm; a checkpoint lists every part, so an export with more rows gets larger parts instead"
+    },
+    "packages/core/src/bulk/exportJob.ts": {
+      "DEFAULT_MAX_ATTEMPTS": "default: BulkExportJobOptions.maxAttempts 1..",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkExportJobOptions.timeoutMs 1.."
+    },
+    "packages/core/src/bulk/importJob.ts": {
+      "DEFAULT_MAX_ATTEMPTS": "default: BulkImportJobOptions.maxAttempts 1..",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkImportJobOptions.timeoutMs 1.."
+    },
+    "packages/core/src/bulk/parse.ts": {
+      "DEFAULT_BULK_PARSE_LIMITS": "format: algorithm; the defaults of the bare parser; an import passes its own maxBytes and maxRowBytes",
+      "QUOTE": "format: wire format; the byte of a double quote in CSV",
+      "CR": "format: wire format; the byte of a carriage return",
+      "LF": "format: wire format; the byte of a line feed"
+    },
+    "packages/core/src/bulk/report.ts": {
+      "MAX_BULK_ERROR_BYTES": "format: security bound; keeps the errors of a checkpoint inside the 64 KiB a checkpoint may have"
+    },
+    "packages/core/src/business-calendar/calendarData.ts": {
+      "MAX_HOURS_PER_DAY": "format: security bound; a calendar comes from data, and more opening hours than hours in a day are a mistake",
+      "MAX_LISTED_DATES": "format: security bound; a calendar comes from data and is held in memory",
+      "MINUTES_PER_DAY": "format: algorithm; a unit of time"
+    },
+    "packages/core/src/business-calendar/calendarDates.ts": {
+      "DAY_MS": "format: algorithm; a unit of time",
+      "MAX_TIME_ZONE_LENGTH": "format: security bound; longer than any time zone name, so other text is refused before it is looked up"
+    },
+    "packages/core/src/business-calendar/createBusinessCalendar.ts": {
+      "MAX_SEARCH_DAYS": "format: security bound; a calendar without an open day ends the search here instead of never",
+      "MAX_STEP_DAYS": "format: algorithm; one read of the holiday source asks for at most a year",
+      "FIRST_STEP_DAYS": "format: algorithm; most answers lie within two weeks, so the first read asks for no more",
+      "MAX_KEY_LENGTH": "format: security bound; a calendar key reaches the holiday source of the application",
+      "MINUTE_MS": "format: algorithm; a unit of time"
+    },
+    "packages/core/src/cache/cache.ts": {
+      "DEFAULT_CACHE_TTL_MS": "default: CacheConfig.ttlMs 1..",
+      "DEFAULT_MAX_CACHE_IN_FLIGHT": "default: CacheConfig.maxInFlight 1..",
+      "MAX_CACHE_KEY_DEPTH": "format: security bound; a cache key is built from what the caller sent",
+      "MAX_CACHE_KEY_KEYS": "format: security bound; a cache key is built from what the caller sent",
+      "MAX_CACHE_KEY_BYTES": "format: security bound; a cache key is built from what the caller sent",
+      "MAX_CACHE_KEY_ITEMS": "format: security bound; a cache key is built from what the caller sent",
+      "MAX_CACHE_KEY_NODES": "format: security bound; a cache key is built from what the caller sent",
+      "MAX_CACHE_TAG_BYTES": "format: wire format; the longest tag every shipped cache store can keep",
+      "MAX_CACHE_TAGS_PER_CALL": "format: security bound; every tag is one more write to the cache store",
+      "KEY_NONCE_LIFETIMES": "format: algorithm; the nonce of a key must outlive every value stored under it",
+      "KEY_NONCE_MAX_LENGTH": "format: security bound; a longer value in the cache store was not written by the framework"
+    },
+    "packages/core/src/domain/abacBundleFactory.ts": {
+      "DEFAULT_MAX_ENTRIES": "default: AbacBundleCacheOptions.maxEntries 1.."
+    },
+    "packages/core/src/domain/abacPolicySchema.ts": {
+      "MAX_POLICY_INPUT_BYTES": "format: security bound; policies come from data and all are evaluated for each decision",
+      "MAX_POLICY_INPUT_DEPTH": "format: security bound; policies come from data and all are evaluated for each decision",
+      "MAX_POLICY_INPUT_NODES": "format: security bound; policies come from data and all are evaluated for each decision",
+      "MAX_POLICY_ARRAY_ITEMS": "format: security bound; policies come from data and all are evaluated for each decision"
+    },
+    "packages/core/src/domain/abacReadSet.ts": {
+      "MAX_READ_SET_PREDICATE_NODES": "format: security bound; policies come from data and all are evaluated for each decision"
+    },
+    "packages/core/src/domain/adminPaging.ts": {
+      "DEFAULT_ADMIN_PAGE_LIMIT": "default: AdminPageRequest.limit 1..MAX_ADMIN_PAGE_LIMIT, ListJobsArgs.limit 1..MAX_ADMIN_PAGE_LIMIT, ListWorkflowsArgs.limit 1..MAX_ADMIN_PAGE_LIMIT, ListOutboxDeliveriesArgs.limit 1..MAX_ADMIN_PAGE_LIMIT",
+      "MAX_ADMIN_PAGE_LIMIT": "format: range end",
+      "MAX_ADMIN_CURSOR_LENGTH": "format: security bound; longer than any cursor a store writes, so other text is refused unread"
+    },
+    "packages/core/src/domain/authority.ts": {
+      "DEFAULT_AUTHORITY_CLOCK_SKEW_MS": "default: AuthorityValidationOptions.clockSkewToleranceMs 0..MAX_AUTHORITY_CLOCK_SKEW_MS",
+      "MAX_AUTHORITY_CLOCK_SKEW_MS": "format: range end"
+    },
+    "packages/core/src/domain/compiledPredicate.ts": {
+      "COMPILE_AFTER_EVALUATIONS": "format: algorithm; compiling costs more than a few evaluations; the answer is the same either way"
+    },
+    "packages/core/src/domain/evaluatePredicate.ts": {
+      "MAX_PREDICATE_EVALUATION_DEPTH": "format: security bound; a deeper condition could exhaust the stack; the answer is then \"unknown\"",
+      "COMPILED_SCOPE_LOOKUP_DEPTH": "format: algorithm; how far the compiled form follows a path before it uses the general one"
+    },
+    "packages/core/src/domain/executionScope.ts": {
+      "MAX_REMEMBERED_SCOPE_IDS": "format: algorithm; a small memory of recent encodings; the result is the same without it"
+    },
+    "packages/core/src/domain/fencing.ts": {
+      "MAX_FENCING_FIELD_LENGTH": "format: security bound; a fencing field is a key in a store"
+    },
+    "packages/core/src/domain/fieldAccess.ts": {
+      "MAX_MEMOIZED_OVERRIDES": "format: algorithm; a small memory of recent results; the result is the same without it"
+    },
+    "packages/core/src/domain/policyIndex.ts": {
+      "MIN_INDEXED_POLICIES": "format: algorithm; below this an index costs as much as it saves; the answer is the same either way"
+    },
+    "packages/core/src/domain/principalRestriction.ts": {
+      "MAX_RESTRICTION_ENTRIES": "format: security bound; a restriction travels with every request of a machine key"
+    },
+    "packages/core/src/encryption/crypto.ts": {
+      "NONCE_BYTES": "format: algorithm; the nonce length of AES-GCM",
+      "KEY_BYTES": "format: algorithm; the key length of AES-256"
+    },
+    "packages/core/src/encryption/reencrypt.ts": {
+      "DEFAULT_PAGE_SIZE": "format: algorithm; used when the store names no page size of its own"
+    },
+    "packages/core/src/entity/includeExecutor.ts": {
+      "INCLUDE_PAGE_SIZE": "format: algorithm; the largest page a repository reads"
+    },
+    "packages/core/src/entity/includePlan.ts": {
+      "MAX_INCLUDE_PARAMETER_BYTES": "format: security bound; the text comes from the caller; the entity's include list allows no more",
+      "MAX_INCLUDE_PARAMETER_PATHS": "format: security bound; the text comes from the caller; the entity's include list allows no more"
+    },
+    "packages/core/src/entity/pagination.ts": {
+      "DEFAULT_LIST_PAGE_SIZE": "rules: OFFSET_PAGINATION_RULES",
+      "DEFAULT_LIST_TOTAL_CAP": "rules: OFFSET_PAGINATION_RULES",
+      "DEFAULT_LIST_MAX_OFFSET": "rules: OFFSET_PAGINATION_RULES",
+      "MAX_LIST_PAGE_SIZE": "rules: OFFSET_PAGINATION_RULES"
+    },
+    "packages/core/src/entity/queryLimitRules.ts": {
+      "DEFAULT_LIST_SORT_FIELDS": "rules: QUERY_LIMIT_RULES",
+      "MAX_QUERY_JSON_BYTES": "format: platform limit; one query parameter holds at most 64 KiB, so no larger filter or sort could arrive"
+    },
+    "packages/core/src/entity/relations.ts": {
+      "INCLUDE_KEYS_PER_QUERY": "format: algorithm; equal to the values one \"in\" may hold, so a lookup is never refused",
+      "DEFAULT_INCLUDE_BUDGET": "rules: INCLUDE_LIMIT_RULES",
+      "MAX_INCLUDE_BUDGET": "rules: INCLUDE_LIMIT_RULES",
+      "MAX_INCLUDE_PATH_DEPTH": "format: security bound; the hard maximum of includes.maxDepth; each level multiplies the rows",
+      "MAX_ALLOWLIST_PATHS": "format: security bound; more include paths than any client asks for"
+    },
+    "packages/core/src/events/durability/audit.ts": {
+      "MAX_AUDIT_VALUE_DEPTH": "ceiling: AuditValueLimits.maxDepth 1..MAX_AUDIT_VALUE_DEPTH_CEILING",
+      "MAX_AUDIT_VALUE_NODES": "ceiling: AuditValueLimits.maxNodes 1..MAX_AUDIT_VALUE_NODES_CEILING",
+      "DEFAULT_AUDIT_VALUE_LIMITS": "format: algorithm; the two defaults above as one value",
+      "MAX_AUDIT_VALUE_NODES_CEILING": "format: range end",
+      "MAX_AUDIT_VALUE_DEPTH_CEILING": "format: range end",
+      "DEFAULT_AUDIT_PRUNE_LIMIT": "default: AuditPruneRequest.limit 1..MAX_AUDIT_PRUNE_LIMIT",
+      "MAX_AUDIT_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/events/durability/auditChain.ts": {
+      "AUDIT_CHAIN_VERSION": "format: wire format; readers of stored or exported data check this version",
+      "MIN_KEY_BYTES": "format: security bound; a shorter key makes the keyed hash guessable",
+      "MAX_UNSEALED_FINDINGS": "format: algorithm; a report names the first findings; the counts stay exact",
+      "DEFAULT_KEY_CACHE_MS": "default: AuditKeyringOptions.cacheMs 0..",
+      "DEFAULT_PAGE_SIZE": "default: AuditVerifyOptions.pageSize 1.., exportAuditChain().pageSize 1..",
+      "DEFAULT_REWRITE_PAGE_SIZE": "default: activateAuditChain().pageSize 1..",
+      "DEFAULT_SEAL_BATCH_SIZE": "default: AuditChainerOptions.batchSize 1..1000",
+      "DEFAULT_SEAL_LIMIT": "default: AuditChainerOptions.limit 1..",
+      "DEFAULT_CONFLICT_RETRIES": "default: AuditChainerOptions.conflictRetries 0..100"
+    },
+    "packages/core/src/events/durability/auditReason.ts": {
+      "MAX_AUDIT_REASON_LENGTH": "format: security bound; the text comes from the caller and is kept as long as the audit record"
+    },
+    "packages/core/src/events/durability/delivery.ts": {
+      "MAX_DELIVERY_LEASE_MS": "format: range end; DeliverOutboxMessageArgs.leaseMs, ConsumeInboxMessageArgs.leaseMs",
+      "MAX_DELIVERY_RETRY_DELAY_MS": "format: algorithm; the inbox keeps processed messages at least this long, so a late retry is still seen as a repeat",
+      "MAX_DUE_DELIVERY_LIMIT": "format: security bound; one call returns at most this many due messages; ask again for more"
+    },
+    "packages/core/src/events/durability/deliveryRetention.ts": {
+      "DEFAULT_DELIVERY_PRUNE_LIMIT": "default: OutboxPruneRequest.limit 1..MAX_DELIVERY_PRUNE_LIMIT, InboxPruneRequest.limit 1..MAX_DELIVERY_PRUNE_LIMIT, OutboxTablePruneRequest.limit 1..MAX_DELIVERY_PRUNE_LIMIT",
+      "MAX_DELIVERY_PRUNE_LIMIT": "format: range end",
+      "MIN_INBOX_PROCESSED_TTL_MS": "format: range end; InboxPruneRequest.processedTtlMs"
+    },
+    "packages/core/src/events/durability/idempotency.ts": {
+      "DEFAULT_IDEMPOTENCY_PRUNE_LIMIT": "default: IdempotencyPruneRequest.limit 1..MAX_IDEMPOTENCY_PRUNE_LIMIT",
+      "MAX_IDEMPOTENCY_LEASE_MS": "format: range end; IdempotencyRequest.leaseDurationMs",
+      "MAX_IDEMPOTENCY_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/events/durability/outboxSeal.ts": {
+      "DEFAULT_PAGE_SIZE": "default: activateOutboxSealing().pageSize 1..200"
+    },
+    "packages/core/src/execution/authorityGapCheck.ts": {
+      "DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS": "default: DispatcherConfig.authorityGapCheckIntervalMs 0.., WorkflowDispatchOptions.authorityGapCheckIntervalMs 0.."
+    },
+    "packages/core/src/execution/dispatchLoop.ts": {
+      "DEFAULT_IDLE_BACKOFF_MULTIPLIER": "default: DispatchLoopOptions.idleBackoffMultiplier 1..",
+      "MAX_LOOP_INTERVAL_MS": "format: platform limit; a longer timer fires at once on every JavaScript platform"
+    },
+    "packages/core/src/execution/dispatcher.ts": {
+      "DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS": "default: DispatcherConfig.unknownDefinitionMaxDeferralMs 0..",
+      "MAX_STORED_JOB_PAYLOAD_BYTES": "format: security bound; every shipped store can hold this much, and a worker reads it into memory",
+      "MAX_JOB_ERROR_BYTES": "format: column width; the text of an error is cut to this; the full error is in the log"
+    },
+    "packages/core/src/execution/fairClaim.ts": {
+      "MAX_FAIR_ROUNDS": "format: algorithm; later rounds hand out slots nobody took; more rounds find almost nothing",
+      "MAX_FAIR_CURSORS": "format: algorithm; a small memory of where each worker stopped; forgetting one costs one uneven round"
+    },
+    "packages/core/src/execution/jobFingerprint.ts": {
+      "JOB_FINGERPRINT_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/core/src/execution/jobProgress.ts": {
+      "MAX_JOB_CHECKPOINT_BYTES": "format: column width; every shipped store holds a checkpoint of this size"
+    },
+    "packages/core/src/execution/jobRetention.ts": {
+      "DEFAULT_JOB_PRUNE_LIMIT": "default: JobPruneRequest.limit 1..MAX_JOB_PRUNE_LIMIT, JobProgressPruneRequest.limit 1..MAX_JOB_PRUNE_LIMIT",
+      "MIN_JOB_RETENTION_MS": "format: security bound; a deleted job no longer stops a repeat of the same key",
+      "MAX_JOB_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/execution/queueMetrics.ts": {
+      "DEFAULT_QUEUE_STATS_LIMIT": "default: CollectQueueMetricsArgs.limit 1..MAX_QUEUE_STATS_LIMIT",
+      "MAX_QUEUE_STATS_LIMIT": "format: range end"
+    },
+    "packages/core/src/execution/release.ts": {
+      "DEFAULT_RELEASE_GRACE_MS": "default: DispatcherConfig.releaseGraceMs 0..MAX_RELEASE_GRACE_MS, WorkflowDispatchOptions.releaseGraceMs 0..MAX_RELEASE_GRACE_MS, materializeDueSchedules().releaseGraceMs 0..MAX_RELEASE_GRACE_MS, DeliverOutboxMessageArgs.releaseGraceMs 0..MAX_RELEASE_GRACE_MS, ConsumeInboxMessageArgs.releaseGraceMs 0..MAX_RELEASE_GRACE_MS",
+      "MAX_RELEASE_GRACE_MS": "format: range end"
+    },
+    "packages/core/src/execution/retentionRunner.ts": {
+      "DEFAULT_RETENTION_MAX_BATCHES": "ceiling: RetentionRunnerOptions.maxBatchesPerPrune 1..MAX_RETENTION_BATCHES",
+      "DEFAULT_RETENTION_MAX_DURATION_MS": "default: RetentionRunnerOptions.maxDurationMsPerPrune 1..",
+      "MAX_RETENTION_BATCHES": "format: range end",
+      "MAX_RETENTION_NAME_LENGTH": "format: security bound; the name is a label in the job result and in metrics"
+    },
+    "packages/core/src/execution/retryPolicy.ts": {
+      "DEFAULT_MAX_RETRY_DELAY_MS": "default: RetryPolicy.maxDelayMs 0..",
+      "MAX_DATE_MS": "format: platform limit; the largest time a JavaScript Date holds"
+    },
+    "packages/core/src/execution/scheduleCalculator.ts": {
+      "MAX_ITERATIONS": "format: security bound; a schedule that never fires ends the search here instead of never"
+    },
+    "packages/core/src/execution/scheduleCreate.ts": {
+      "MAX_SCHEDULE_ID_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_JOB_TYPE_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_CRON_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_TIMEZONE_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_OWNER_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_CALENDAR_KEY_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_SCHEDULE_DESCRIPTION_BYTES": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/core/src/execution/scheduleDispatcher.ts": {
+      "DEFAULT_SCHEDULE_CLAIM_LIMIT": "default: materializeDueSchedules().limit 1..MAX_SCHEDULE_CLAIM_LIMIT",
+      "DEFAULT_SCHEDULE_LEASE_MS": "default: materializeDueSchedules().leaseDurationMs 1..MAX_TIMER_DELAY_MS",
+      "DEFAULT_MAX_QUEUE_ALL_OCCURRENCES": "default: materializeDueSchedules().maxQueueAllOccurrences 1..",
+      "DEFAULT_SCHEDULE_FAILURE_BACKOFF.initialDelayMs": "default: ScheduleFailureBackoff.initialDelayMs 1..",
+      "DEFAULT_SCHEDULE_FAILURE_BACKOFF.maxDelayMs": "default: ScheduleFailureBackoff.maxDelayMs 1..",
+      "MAX_SCHEDULE_CLAIM_LIMIT": "format: range end",
+      "MAX_SCHEDULE_FAILURE_BACKOFF_EXPONENT": "format: algorithm; a larger exponent leaves the exact whole numbers of JavaScript; maxDelayMs is reached long before",
+      "MAX_SCHEDULE_ERROR_LENGTH": "format: column width; the width of the column in the shipped tables",
+      "MAX_STORED_SCHEDULE_PAYLOAD_BYTES": "format: security bound; every shipped store can hold this much, and a worker reads it into memory"
+    },
+    "packages/core/src/execution/shutdown.ts": {
+      "DEFAULT_DRAIN_TIMEOUT_MS": "default: ShutdownOptions.drainTimeoutMs 0..",
+      "DEFAULT_STEP_TIMEOUT_MS": "default: ShutdownOptions.releaseTimeoutMs 0.., ShutdownOptions.flushTimeoutMs 0.., ShutdownOptions.closeTimeoutMs 0.."
+    },
+    "packages/core/src/execution/types.ts": {
+      "JOB_MAX_ATTEMPTS_FROM_DEFINITION": "format: column width; the stored mark for \"use the attempts of the job definition\"",
+      "MAX_JOB_JSON_DEPTH": "format: security bound; a payload is checked and stored whole; keep large data in object storage",
+      "MAX_JOB_JSON_TOTAL_KEYS": "format: security bound; a payload is checked and stored whole; keep large data in object storage",
+      "MAX_JOB_JSON_STRING_BYTES": "format: security bound; a payload is checked and stored whole; keep large data in object storage",
+      "MAX_JOB_JSON_SERIALIZED_BYTES": "format: security bound; a payload is checked and stored whole; keep large data in object storage",
+      "MAX_DURABLE_JOB_TYPE_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_DURABLE_IDEMPOTENCY_KEY_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_DURABLE_CORRELATION_ID_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_DURABLE_SCOPE_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_DURABLE_WORKER_ID_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_DURABLE_PARTITION_KEY_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_TIMER_DELAY_MS": "format: platform limit; a longer timer fires at once on every JavaScript platform",
+      "MAX_SCHEDULE_FAILURE_COUNT": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/core/src/feature-flags/evaluationContext.ts": {
+      "MAX_FEATURE_FLAG_ATTRIBUTES": "format: security bound; the attributes are sent to the flag service with every question",
+      "MAX_FEATURE_FLAG_KEY_LENGTH": "format: security bound; the attributes are sent to the flag service with every question",
+      "MAX_FEATURE_FLAG_STRING_BYTES": "format: security bound; the attributes are sent to the flag service with every question"
+    },
+    "packages/core/src/governance/declaration.ts": {
+      "MAX_RETENTION_DAYS": "format: algorithm; a hundred years; a longer time is a typing mistake"
+    },
+    "packages/core/src/governance/erasure.ts": {
+      "DEFAULT_MAX_STEPS": "format: algorithm; run() stops after this many steps and is called again; it is its third argument",
+      "ERASURE_BATCH": "format: platform limit; the ids of one step stay far below the 100 bound values of D1"
+    },
+    "packages/core/src/governance/export.ts": {
+      "EXPORT_PAGE": "format: algorithm; one step holds one page in memory, whatever the size of the export"
+    },
+    "packages/core/src/governance/holds.ts": {
+      "MAX_ACTIVE_HOLDS": "format: security bound; every delete reads all active holds of the tenant",
+      "MAX_HOLD_REASON": "format: security bound; the text comes from the caller"
+    },
+    "packages/core/src/governance/management.ts": {
+      "DEFAULT_EXPORT_TTL_MS": "default: GovernanceManagementOptions.exportTtlMs 1..MAX_EXPORT_TTL_MS",
+      "MAX_EXPORT_TTL_MS": "format: range end",
+      "ATTEMPTS": "format: algorithm; a lost race is read again; more tries hide a real conflict"
+    },
+    "packages/core/src/governance/retention.ts": {
+      "DEFAULT_PRUNE_LIMIT": "default: createBusinessRetentionPrunes().limit 1..",
+      "DAY_MS": "format: algorithm; a unit of time",
+      "PAGE": "format: platform limit; one page stays far below the 100 bound values of D1"
+    },
+    "packages/core/src/kernel/definitionIntegrity.ts": {
+      "MAX_DEFINITION_DEPTH": "format: security bound; a definition is hashed whole; a deeper one is a mistake",
+      "MAX_DEFINITION_NODES": "format: security bound; a definition is hashed whole; a larger one is a mistake"
+    },
+    "packages/core/src/kernel/snapshotData.ts": {
+      "DEFAULT_MAX_DEPTH": "format: security bound; internal copies of data; a part that needs another bound passes its own",
+      "DEFAULT_MAX_NODES": "format: security bound; internal copies of data; a part that needs another bound passes its own"
+    },
+    "packages/core/src/kernel/zonedTime.ts": {
+      "MAX_CACHED_TIME_ZONES": "format: algorithm; a small memory of time zones; the result is the same without it"
+    },
+    "packages/core/src/live-client/liveClient.ts": {
+      "STABLE_MS": "format: algorithm; a connection that lasted this long was a good one, so the next wait starts small",
+      "MAX_TIMER_MS": "format: platform limit; a longer timer fires at once on every JavaScript platform"
+    },
+    "packages/core/src/live/liveEntity.ts": {
+      "MAX_LIVE_CHANGED_RECORDS": "format: algorithm; with more changed records only the list is signalled, and clients read it once"
+    },
+    "packages/core/src/live/liveHub.ts": {
+      "RATE_WINDOW_MS": "format: algorithm; the ten seconds of maxInboundMessagesPer10s",
+      "SWEEP_MS": "format: algorithm; how often idle connections are looked for; idleMs decides which are idle",
+      "JITTER": "format: algorithm; spreads the checks of connections that opened together"
+    },
+    "packages/core/src/live/liveMessage.ts": {
+      "MAX_LIVE_SCOPE_ID_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on",
+      "MAX_LIVE_TOPIC_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on",
+      "MAX_LIVE_KIND_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on",
+      "MAX_LIVE_ID_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on",
+      "MAX_LIVE_BATCH_MESSAGES": "format: security bound; one publish call holds its messages in memory; call it again for more"
+    },
+    "packages/core/src/live/liveProtocol.ts": {
+      "MAX_LIVE_SUBSCRIPTION_ID_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on"
+    },
+    "packages/core/src/live/liveTopic.ts": {
+      "MAX_LIVE_PARAM_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on",
+      "MAX_TOPIC_NAME_LENGTH": "format: wire format; part of the live protocol, which both ends must agree on"
+    },
+    "packages/core/src/machine-identity/credential.ts": {
+      "KEY_ID_BYTES": "format: wire format; the part of a key that finds it; it is not secret",
+      "SECRET_BYTES": "format: security bound; 256 random bits cannot be guessed",
+      "SECRET_CHARS": "format: wire format; 32 bytes as base64url text"
+    },
+    "packages/core/src/machine-identity/service.ts": {
+      "DEFAULT_PAGE": "default: listAccounts().limit 1..MAX_PAGE, listKeys().limit 1..MAX_PAGE, pruneKeys().limit 1..MAX_PAGE",
+      "DEFAULT_LAST_USED_INTERVAL_MS": "default: MachineIdentityConfig.lastUsedIntervalMs 0..",
+      "DEFAULT_ROTATION_OVERLAP_MS": "ceiling: MachineIdentityConfig.maxRotationOverlapMs 0..MAX_ROTATION_OVERLAP_MS",
+      "MAX_ROTATION_OVERLAP_MS": "format: range end",
+      "MAX_PAGE": "format: range end",
+      "MAX_ROTATION_CHAIN": "format: security bound; how many old keys are followed; a longer chain is refused",
+      "MAX_ATTRIBUTE_BYTES": "format: security bound; attributes travel with every request of the key"
+    },
+    "packages/core/src/notifications/definition.ts": {
+      "MAX_NOTIFICATION_PAYLOAD_BYTES": "format: security bound; a notification says what happened; the application reads the rest when it is opened",
+      "MAX_NOTIFICATION_CHANNELS": "format: security bound; each channel is one more write in the transaction of the caller",
+      "MAX_RETENTION_DAYS": "format: range end"
+    },
+    "packages/core/src/notifications/service.ts": {
+      "DEFAULT_PRUNE_LIMIT": "default: retentionPrune().limit 1..10000",
+      "DEFAULT_RETENTION_DAYS": "default: CreateNotificationsOptions.retentionDays 1..MAX_RETENTION_DAYS",
+      "DEFAULT_UNREAD_LIMIT": "default: CreateNotificationsOptions.unreadCountLimit 1..1000",
+      "DEFAULT_PAGE": "format: algorithm; a list route answers this many rows when the caller names no limit from 1 to 100",
+      "MAX_NOTIFICATION_RECIPIENTS": "format: security bound; all rows are written in the transaction of the caller; use a job for more",
+      "MAX_PAGE": "format: security bound; the most rows one page of a list route holds",
+      "MAX_NAME": "format: column width; the width of the column in the shipped tables",
+      "MAX_SUBJECT_TYPE": "format: column width; the width of the column in the shipped tables",
+      "MARK_STEP": "format: algorithm; \"read all\" works in small steps so that it never holds a long write",
+      "MARK_STEPS": "format: algorithm; one \"read all\" call ends after this many steps and says that more is left",
+      "DAY_MS": "format: algorithm; a unit of time"
+    },
+    "packages/core/src/operation/approvalDefinition.ts": {
+      "MAX_REQUIRED_APPROVALS": "format: range end; OperationApprovalConfig.requiredApprovals"
+    },
+    "packages/core/src/operation/authorizationPlanEnforcement.ts": {
+      "MIN_MASKING_KEY_BYTES": "format: security bound; a shorter key makes masked values guessable",
+      "MIN_PARTIAL_MASK_LENGTH": "format: security bound; a shorter value would show most of itself, so it is masked whole"
+    },
+    "packages/core/src/operation/committedEffectFailure.ts": {
+      "MAX_RECORDED_EFFECT_FAILURES": "format: security bound; the result keeps the first failures in memory; telemetry reports every one"
+    },
+    "packages/core/src/operation/executionBudget.ts": {
+      "DEFAULT_EXECUTION_BUDGET": "rules: EXECUTION_BUDGET_RULES"
+    },
+    "packages/core/src/operation/invariantManifest.ts": {
+      "INVARIANT_MANIFEST_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/core/src/operation/nestedOperationScope.ts": {
+      "MAX_TIMER_DELAY_MS": "format: platform limit; a longer timer fires at once on every JavaScript platform",
+      "NESTED_ABANDON_GRACE_MS": "format: algorithm; the least time cancelled children get to stop when the deadline leaves none"
+    },
+    "packages/core/src/operation/operationEffect.ts": {
+      "MAX_EFFECT_NAME_LENGTH": "format: security bound; the name is a label in metrics and traces"
+    },
+    "packages/core/src/operation/pruneCount.ts": {
+      "PRUNE_COUNT_CAP": "format: algorithm; a dry run counts up to this, so it stays cheap on a large table"
+    },
+    "packages/core/src/operation/transactionRetry.ts": {
+      "DEFAULT_BACKOFF.initialMs": "default: TransactionRetryBackoff.initialMs 0..MAX_BACKOFF_DELAY_MS",
+      "DEFAULT_BACKOFF.maxMs": "ceiling: TransactionRetryBackoff.maxMs 0..MAX_BACKOFF_DELAY_MS",
+      "DEFAULT_BACKOFF.multiplier": "default: TransactionRetryBackoff.multiplier 1..10",
+      "MAX_TRANSACTION_RETRY_ATTEMPTS": "format: range end; TransactionRetryConfig.maxAttempts"
+    },
+    "packages/core/src/persistence/atomicBatchCommands.ts": {
+      "ATOMIC_BATCH_COMMAND_VERSION": "format: wire format; readers of stored or exported data check this version",
+      "MAX_DEPTH": "format: security bound; how deep a value in a batch command may nest"
+    },
+    "packages/core/src/query/cursorCodec.ts": {
+      "DEFAULT_MAX_CURSOR_BYTES": "rules: CURSOR_NUMBER_RULES"
+    },
+    "packages/core/src/query/queryBudget.ts": {
+      "DEFAULT_QUERY_BUDGET": "rules: QUERY_LIMIT_RULES",
+      "DEFAULT_MAX_SEARCHABLE_COLUMNS": "rules: QUERY_LIMIT_RULES",
+      "DEFAULT_MIN_SEARCH_CHARS": "rules: QUERY_LIMIT_RULES",
+      "TRUSTED_SCOPE_LIMITS": "format: security bound; the conditions of the framework's own scope and policies; no caller writes them",
+      "MAX_QUERY_FIELD_BYTES": "format: security bound; longer than any column name",
+      "MAX_QUERY_CURSOR_BYTES": "format: security bound; longer than any cursor the framework writes",
+      "MAX_QUERY_VALUE_BYTES": "format: security bound; one value of a filter, also inside a long \"in\" list",
+      "MAX_QUERY_TOTAL_VALUE_BYTES": "format: security bound; all values of one query together"
+    },
+    "packages/core/src/query/readConsistency.ts": {
+      "MAX_BOUNDED_STALE_LAG_MS": "format: range end; BoundedStaleDeclaration.maxLagMs"
+    },
+    "packages/core/src/quota/inMemoryStore.ts": {
+      "DEFAULT_IN_MEMORY_QUOTA_RECEIPT_TTL_MS": "default: InMemoryQuotaStoreOptions.receiptTtlMs 0..",
+      "SWEEP_INTERVAL_MS": "format: algorithm; how often finished windows are looked for; receiptTtlMs decides how long they stay"
+    },
+    "packages/core/src/quota/retention.ts": {
+      "DEFAULT_QUOTA_PRUNE_LIMIT": "default: QuotaPruneRequest.limit 1..MAX_QUOTA_PRUNE_LIMIT",
+      "MAX_QUOTA_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/quota/storage.ts": {
+      "MAX_QUOTA_KEY_LENGTH": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/core/src/read-model/defineReadModel.ts": {
+      "MAX_READ_MODEL_SOURCES": "format: security bound; every source is a query, and their rows are joined in memory",
+      "MAX_READ_MODEL_JOINS": "format: security bound; one less than the sources",
+      "MAX_READ_MODEL_SOURCE_ROWS": "format: security bound; the rows are joined in memory",
+      "MAX_READ_MODEL_OUTPUT_ROWS": "format: security bound; the rows are joined in memory",
+      "MAX_READ_MODEL_INDEXED_ROWS": "format: security bound; the rows are joined in memory"
+    },
+    "packages/core/src/read-model/executeReadModel.ts": {
+      "DEFAULT_READ_MODEL_TIMEOUT_MS": "default: ExecuteReadModelOptions.timeoutMs 1..MAX_READ_MODEL_TIMEOUT_MS",
+      "MAX_READ_MODEL_TIMEOUT_MS": "format: range end"
+    },
+    "packages/core/src/resilience/backoff.ts": {
+      "DEFAULT_BACKOFF_POLICY.maxAttempts": "ceiling: BackoffPolicy.maxAttempts 1..MAX_BACKOFF_ATTEMPTS",
+      "DEFAULT_BACKOFF_POLICY.initialDelayMs": "default: BackoffPolicy.initialDelayMs 0..MAX_BACKOFF_DELAY_MS",
+      "DEFAULT_BACKOFF_POLICY.backoffMultiplier": "default: BackoffPolicy.backoffMultiplier 1..10",
+      "DEFAULT_BACKOFF_POLICY.maxDelayMs": "ceiling: BackoffPolicy.maxDelayMs 0..MAX_BACKOFF_DELAY_MS",
+      "MAX_BACKOFF_ATTEMPTS": "format: range end",
+      "MAX_BACKOFF_DELAY_MS": "format: range end"
+    },
+    "packages/core/src/resilience/bestEffort.ts": {
+      "BEST_EFFORT_WAIT_MS": "format: algorithm; how long work whose failure changes nothing may hold up an answer"
+    },
+    "packages/core/src/resilience/resilience.ts": {
+      "DEFAULT_RETRY_BACKOFF_MS": "default: RetryPolicy.backoffMs 1..MAX_BACKOFF_DELAY_MS"
+    },
+    "packages/core/src/rules/ruleEngine.ts": {
+      "MAX_RULE_SET_RULES": "format: security bound; rules come from data and all are evaluated for each decision",
+      "MAX_RULE_NODES": "format: security bound; rules come from data and all are evaluated for each decision"
+    },
+    "packages/core/src/security/authorizedExecutionPlan.ts": {
+      "MAX_AUTHORIZATION_SNAPSHOT_DEPTH": "format: security bound; the facts of a decision are copied and hashed whole",
+      "MAX_AUTHORIZATION_SNAPSHOT_NODES": "format: security bound; the facts of a decision are copied and hashed whole"
+    },
+    "packages/core/src/security/durableExecutionAuthority.ts": {
+      "DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION": "format: wire format; readers of stored or exported data check this version",
+      "MAX_DURABLE_EXECUTION_AUTHORITY_BYTES": "format: column width; every shipped store holds an authority of this size",
+      "MAX_IDENTIFIER_BYTES": "format: security bound; longer than any id of an identity provider",
+      "MAX_DYNAMIC_FACTS": "format: security bound; the facts are stored with every job"
+    },
+    "packages/core/src/sequence/retention.ts": {
+      "DEFAULT_SEQUENCE_PRUNE_LIMIT": "default: SequencePruneRequest.limit 1..MAX_SEQUENCE_PRUNE_LIMIT",
+      "MIN_SEQUENCE_KEEP_PERIODS": "format: range end; sequenceRetentionCutoff().keepPeriods",
+      "MAX_SEQUENCE_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/serialization/hmac.ts": {
+      "BLOCK_SIZE": "format: algorithm; the block length of SHA-256"
+    },
+    "packages/core/src/spec/delegation.ts": {
+      "DEFAULT_MAX_DELEGATION_DEPTH": "format: security bound; who acts for whom stays one step long, so an audit record can name both"
+    },
+    "packages/core/src/spec/formatVersions.ts": {
+      "CANONICAL_JSON_LIMITS_V1": "format: wire format; every language that reads canonical JSON must refuse the same text"
+    },
+    "packages/core/src/spec/guarantees.ts": {
+      "GUARANTEE_CERTIFICATION_SCHEMA_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/core/src/spec/versions.ts": {
+      "ENTITY_VERSION_MIN": "format: wire format; the first version of a row"
+    },
+    "packages/core/src/telemetry/metrics.ts": {
+      "MAX_METRIC_LABEL_LENGTH": "format: security bound; a metric label is kept by the monitoring system for every value",
+      "MAX_METRIC_LABEL_VALUES": "format: security bound; more values would make the monitoring system slow and costly; later ones count as \"other\""
+    },
+    "packages/core/src/telemetry/telemetry.ts": {
+      "MAX_TELEMETRY_LOG_ATTRIBUTES": "format: security bound; log data may come from a caller",
+      "MAX_TELEMETRY_LOG_STRING_BYTES": "format: security bound; log data may come from a caller"
+    },
+    "packages/core/src/telemetry/tracing.ts": {
+      "MAX_SPAN_ATTRIBUTE_LENGTH": "format: security bound; span data may come from a caller",
+      "MAX_TRACESTATE_LENGTH": "format: wire format; the W3C trace context standard",
+      "MAX_TRACESTATE_MEMBERS": "format: wire format; the W3C trace context standard",
+      "MAX_STORED_TRACE_CONTEXT_LENGTH": "format: wire format; both W3C fields at their longest"
+    },
+    "packages/core/src/temporal/retention.ts": {
+      "DEFAULT_TEMPORAL_PRUNE_LIMIT": "default: TemporalPruneRequest.limit 1..MAX_TEMPORAL_PRUNE_LIMIT",
+      "MIN_TEMPORAL_RETENTION_MS": "format: range end; TemporalPruneRequest.olderThanMs",
+      "MAX_TEMPORAL_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/temporal/temporal.ts": {
+      "DEFAULT_MAX_REVISIONS": "default: reconstructAsOf().maxRevisions 1..",
+      "DEFAULT_PAGE_SIZE": "default: reconstructAsOf().pageSize 1.."
+    },
+    "packages/core/src/webhooks/address.ts": {
+      "MAX_WEBHOOK_URL_LENGTH": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/core/src/webhooks/delivery.ts": {
+      "MAX_WEBHOOK_BODY_BYTES": "format: security bound; every attempt builds, signs and sends the body; project fewer fields instead",
+      "MAX_ATTEMPT_HISTORY": "format: column width; a delivery keeps one line per attempt; the hard maximum of maxAttempts"
+    },
+    "packages/core/src/webhooks/management.ts": {
+      "DEFAULT_PAGE": "format: algorithm; a list route answers this many rows when the caller names no limit from 1 to 100",
+      "MAX_PAGE": "format: security bound; the most rows one page of a list route holds",
+      "DEFAULT_ROTATION_OVERLAP_MS": "format: algorithm; how long the old secret works after a rotation when the call names no overlapMs from 0 to 7 days",
+      "MAX_ROTATION_OVERLAP_MS": "format: security bound; an old secret that may have leaked must end",
+      "MAX_LIVE_SECRETS": "format: security bound; each secret is one more signature on every request"
+    },
+    "packages/core/src/webhooks/receiver.ts": {
+      "DEFAULT_MAX_WEBHOOK_RECEIVE_BYTES": "ceiling: CreateWebhookReceiverOptions.maxBodyBytes 1..MAX_WEBHOOK_RECEIVE_BYTES",
+      "MAX_WEBHOOK_RECEIVE_BYTES": "format: range end",
+      "MAX_WEBHOOK_TOLERANCE_MS": "format: range end"
+    },
+    "packages/core/src/webhooks/signature.ts": {
+      "DEFAULT_WEBHOOK_TOLERANCE_MS": "default: CreateWebhookReceiverOptions.toleranceMs 1000..MAX_WEBHOOK_TOLERANCE_MS",
+      "MAX_SIGNATURES": "format: security bound; every signature of a request costs one hash per secret",
+      "MAX_ID_LENGTH": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/core/src/webhooks/webhooks.ts": {
+      "DEFAULT_PRUNE_LIMIT": "default: retentionPrune().limit 1..10000"
+    },
+    "packages/core/src/workflow/childWorkflows.ts": {
+      "DEFAULT_MAX_WORKFLOW_CHILD_DEPTH": "ceiling: WorkflowChildOptions.maxDepth 1..MAX_WORKFLOW_CHILD_DEPTH",
+      "DEFAULT_MAX_WORKFLOW_CHILDREN_PER_PARENT": "ceiling: WorkflowChildOptions.maxChildrenPerParent 1..MAX_WORKFLOW_CHILDREN_PER_PARENT",
+      "DEFAULT_MAX_WORKFLOW_CHILD_TREE_SIZE": "ceiling: WorkflowChildOptions.maxTreeSize 1..MAX_WORKFLOW_CHILD_TREE_SIZE",
+      "DEFAULT_WORKFLOW_CHILD_SETTLE_LIMIT": "default: WorkflowChildOptions.settleLimit 1..1000",
+      "MAX_WORKFLOW_CHILD_KEY_LENGTH": "format: column width; the width of the column in the shipped tables",
+      "MAX_WORKFLOW_CHILD_ID_BYTES": "format: column width; the width of the column in the shipped tables",
+      "MAX_WORKFLOW_CHILDREN_PER_STEP": "format: security bound; all children of a step are written in one transaction",
+      "MAX_WORKFLOW_CHILD_DEPTH": "format: range end",
+      "MAX_WORKFLOW_CHILDREN_PER_PARENT": "format: range end",
+      "MAX_WORKFLOW_CHILD_TREE_SIZE": "format: range end",
+      "MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY": "format: range end; WorkflowChildOptions.settleConcurrency"
+    },
+    "packages/core/src/workflow/instanceRetention.ts": {
+      "DEFAULT_WORKFLOW_INSTANCE_PRUNE_LIMIT": "default: WorkflowInstancePruneRequest.limit 1..MAX_WORKFLOW_INSTANCE_PRUNE_LIMIT",
+      "MIN_WORKFLOW_INSTANCE_RETENTION_MS": "format: range end; WorkflowInstancePruneRequest.olderThanMs",
+      "MAX_WORKFLOW_INSTANCE_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/workflow/signalRetention.ts": {
+      "DEFAULT_WORKFLOW_SIGNAL_PRUNE_LIMIT": "default: WorkflowSignalPruneRequest.limit 1..MAX_WORKFLOW_SIGNAL_PRUNE_LIMIT",
+      "MIN_WORKFLOW_SIGNAL_RETENTION_MS": "format: range end; WorkflowSignalPruneRequest.olderThanMs",
+      "MAX_WORKFLOW_SIGNAL_PRUNE_LIMIT": "format: range end"
+    },
+    "packages/core/src/workflow/workflowDefinition.ts": {
+      "MAX_WORKFLOW_DURABLE_BYTES": "format: column width; every shipped store holds a workflow state of this size"
+    },
+    "packages/core/src/workflow/workflowDispatcher.ts": {
+      "DEFAULT_WORKFLOW_STEP_TIMEOUT_MS": "default: WorkflowDispatchOptions.stepTimeoutMs 1..MAX_WORKFLOW_STEP_TIMEOUT_MS",
+      "DEFAULT_WORKFLOW_CANCELLATION_GRACE_MS": "default: WorkflowDispatchOptions.cancellationGraceMs 0..MAX_WORKFLOW_CANCELLATION_GRACE_MS",
+      "MAX_WORKFLOW_STEP_TIMEOUT_MS": "format: range end",
+      "MAX_WORKFLOW_CLAIM_LIMIT": "format: range end; WorkflowDispatchOptions.claimLimit",
+      "MAX_WORKFLOW_CANCELLATION_GRACE_MS": "format: range end"
+    },
+    "packages/core/src/workflow/workflowStateMachine.ts": {
+      "MAX_WORKFLOW_FAILURE_MESSAGE_LENGTH": "format: column width; the width of the column in the shipped tables",
+      "MAX_SANITIZED_INPUT": "format: security bound; the error text of a dependency is cleaned; longer text is cut first"
+    },
+    "packages/core/src/workflow/workflowVersion.ts": {
+      "WORKFLOW_MODEL_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/adapters/src/bulk/index.ts": {
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkRuntime.timeoutMs 1.."
+    },
+    "packages/adapters/src/bulk/target.ts": {
+      "DEFAULT_KEYSET_PAGE_SIZE": "default: createBulkPorts().pageSize 1..100"
+    },
+    "packages/adapters/src/cache/inMemoryCacheAdapter.ts": {
+      "DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES": "default: InMemoryCacheAdapterOptions.maxEntries 1.., InMemoryCacheAdapterOptions.maxRateLimitEntries 1.., InMemoryCacheAdapterOptions.maxNonceEntries 1..",
+      "DEFAULT_SWEEP_BATCH": "default: InMemoryCacheAdapterOptions.sweepBatch 1..10000"
+    },
+    "packages/adapters/src/cache/inMemoryRateLimitStore.ts": {
+      "DEFAULT_IN_MEMORY_RATE_LIMIT_MAX_BUCKETS": "default: InMemoryRateLimitStoreOptions.maxBuckets 1..",
+      "DEFAULT_SWEEP_BATCH": "default: InMemoryRateLimitStoreOptions.sweepBatch 1..10000",
+      "CAPACITY_SWEEP_BATCH": "format: algorithm; a full store looks at this many old entries before it refuses a new one"
+    },
+    "packages/adapters/src/cache/kvCacheAdapter.ts": {
+      "KV_MIN_EXPIRATION_TTL_SECONDS": "format: platform limit; Cloudflare KV refuses a shorter lifetime",
+      "KV_MAX_TAG_MEMBERS": "ceiling: KvCacheAdapterOptions.maxTagMembers 1..100000"
+    },
+    "packages/adapters/src/cli/run.ts": {
+      "MAX_DOCUMENT_BYTES": "format: security bound; a file given to the CLI is read into memory"
+    },
+    "packages/adapters/src/drizzle-d1/d1AdminBatch.ts": {
+      "DEFAULT_MAX_BATCH_ITEMS": "format: platform limit; used when the database names no limit of its own"
+    },
+    "packages/adapters/src/drizzle-d1/d1AtomicRecordBackend.ts": {
+      "DEFAULT_MAX_RETRIES": "ceiling: D1AtomicRecordBackendConfig.maxRetries 1..1000"
+    },
+    "packages/adapters/src/drizzle-d1/d1StatementParams.ts": {
+      "D1_MAX_BOUND_PARAMETERS": "format: platform limit; D1 refuses a statement with more bound values"
+    },
+    "packages/adapters/src/drizzle-d1/drizzleIdempotencyStore.ts": {
+      "ACQUIRE_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-d1/drizzleJobStore.ts": {
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleJobStoreConfig.deadLetterSweepLimit 1..1000"
+    },
+    "packages/adapters/src/drizzle-d1/drizzleOutboxSink.ts": {
+      "D1_MAX_BOUND_PARAMETERS": "format: platform limit; D1 refuses a statement with more than 100 bound values; a few are kept free",
+      "D1_OUTBOX_RETENTION_DIALECT": "format: platform limit; D1 refuses a statement with more than 100 bound values"
+    },
+    "packages/adapters/src/drizzle-d1/drizzlePersistenceProvider.ts": {
+      "DEFAULT_MAX_BIND_PARAMS": "default: DrizzlePersistenceProviderArgs.limits.maxBindParams 1..",
+      "DEFAULT_MAX_STATEMENT_BYTES": "default: DrizzlePersistenceProviderArgs.limits.maxStatementBytes 1..",
+      "DEFAULT_MAX_BATCH_ITEMS": "default: DrizzlePersistenceProviderArgs.limits.maxBatchItems 1..",
+      "AUDIT_CHAIN_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzleAuditRetention.ts": {
+      "DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzleIdempotencyStore.ts": {
+      "VANISHED_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict",
+      "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzleJobProgressStore.ts": {
+      "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzleJobStore.ts": {
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleMySqlJobStoreOptions.deadLetterSweepLimit 1..1000",
+      "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict",
+      "LOCK_CONFLICT_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzlePersistenceProvider.ts": {
+      "KILL_REPEAT_MS": "format: algorithm; a KILL QUERY that arrives between two statements hits nothing, so it is sent again"
+    },
+    "packages/adapters/src/drizzle-mysql/drizzleWorkflowStore.ts": {
+      "MAX_CASCADE_LEVELS": "format: security bound; more levels than a workflow tree may have; ends a loop in damaged data",
+      "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/fairWalk.ts": {
+      "WALK_CHUNK": "format: algorithm; tenants read per step of the index walk; the result is the same with any size"
+    },
+    "packages/adapters/src/drizzle-mysql/mysqlAtomicBackends.ts": {
+      "MAX_RETRY_DELAY_MS": "format: algorithm; a short random wait, so transactions that collided do not start again together",
+      "LOCK_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-mysql/mysqlUtils.ts": {
+      "MAX_MYSQL_TRANSACTION_TIMEOUT_MS": "format: range end; TransactionOptions.timeoutMs"
+    },
+    "packages/adapters/src/drizzle-pg/drizzleIdempotencyStore.ts": {
+      "ACQUIRE_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-pg/drizzleJobStore.ts": {
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleJobStoreConfig.deadLetterSweepLimit 1..1000"
+    },
+    "packages/adapters/src/drizzle-pg/drizzleWorkflowStore.ts": {
+      "MAX_CASCADE_LEVELS": "format: security bound; more levels than a workflow tree may have; ends a loop in damaged data"
+    },
+    "packages/adapters/src/drizzle-pg/pgAtomicRecordBackend.ts": {
+      "LOCK_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-pg/pgOperationBinding.ts": {
+      "TIMESTAMPTZ_OID": "format: wire format; the PostgreSQL number of the type timestamptz"
+    },
+    "packages/adapters/src/drizzle-pg/rowSecurity/context.ts": {
+      "MIN_KEY_BYTES": "format: security bound; a shorter key makes the signed context guessable"
+    },
+    "packages/adapters/src/drizzle-pg/rowSecurity/definition.ts": {
+      "GENERATOR_VERSION": "format: wire format; readers of stored or exported data check this version"
+    },
+    "packages/adapters/src/drizzle-shared/cursorSortIndexes.ts": {
+      "MAX_IDENTIFIER": "format: platform limit; PostgreSQL cuts a longer name"
+    },
+    "packages/adapters/src/drizzle-shared/errors.ts": {
+      "MAX_CAUSE_DEPTH": "format: algorithm; how many wrapped errors are searched for the error of the driver"
+    },
+    "packages/adapters/src/drizzle-shared/executionAuthority.ts": {
+      "AUTHORITY_GAP_PROBE_LIMIT": "format: algorithm; the count only feeds a warning, so it stops here"
+    },
+    "packages/adapters/src/drizzle-shared/fullTextSearch.ts": {
+      "DEFAULT_MAX_RESULTS": "ceiling: FullTextPortOptions.maxResults 1..10000",
+      "DEFAULT_MAX_QUERY_BYTES": "ceiling: FullTextPortOptions.maxQueryBytes 1..65536",
+      "MAX_IDENTIFIER": "format: platform limit; PostgreSQL cuts a longer name"
+    },
+    "packages/adapters/src/drizzle-shared/governanceStores.ts": {
+      "MAX_SUBJECT_REQUESTS": "format: security bound; the requests of one person are read whole",
+      "CHUNK": "format: platform limit; one statement stays below the 100 bound values of D1",
+      "PAGE": "format: algorithm; rows read per step; the result is the same with any size"
+    },
+    "packages/adapters/src/drizzle-shared/jobScope.ts": {
+      "MAX_SCOPE_KEY_BYTES": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/adapters/src/drizzle-shared/lease.ts": {
+      "DEFAULT_CLAIM_LIMIT": "format: algorithm; a claim without a limit takes this many; one claim takes at most 100",
+      "DEFAULT_LEASE_DURATION_MS": "default: IdempotencyRequest.leaseDurationMs MIN_LEASE_DURATION_MS..MAX_LEASE_DURATION_MS",
+      "MIN_LEASE_DURATION_MS": "format: range end",
+      "MAX_LEASE_DURATION_MS": "format: range end"
+    },
+    "packages/adapters/src/drizzle-shared/legacyIdempotencyScopes.ts": {
+      "DEFAULT_LEGACY_SCOPE_BATCH_SIZE": "default: LegacyIdempotencyScopeOptions.batchSize 1..MAX_LEGACY_SCOPE_BATCH_SIZE",
+      "MAX_LEGACY_SCOPE_BATCH_SIZE": "format: range end",
+      "MAX_REPORTED_CONFLICTS": "format: algorithm; a report names the first conflicts; the count stays exact"
+    },
+    "packages/adapters/src/drizzle-shared/membership.ts": {
+      "MAX_MEMBERSHIP_ROWS": "format: security bound; with more members the field counts as unknown, so a rule on it refuses",
+      "ID_CHUNK": "format: platform limit; one statement stays below the 100 bound values of D1"
+    },
+    "packages/adapters/src/drizzle-shared/notificationStore.ts": {
+      "IDS": "format: platform limit; one statement stays below the 100 bound values of D1"
+    },
+    "packages/adapters/src/drizzle-shared/outboxTableRetention.ts": {
+      "DEFAULT_DELIVERY_CHECK_CONCURRENCY": "default: OutboxTableRetentionOptions.deliveryCheckConcurrency 1..256"
+    },
+    "packages/adapters/src/drizzle-shared/pagination.ts": {
+      "DEFAULT_PAGE_SIZE": "default: OffsetPaginationPlan.pageSize 1..DEFAULT_MAX_PAGE_SIZE",
+      "DEFAULT_MAX_PAGE_SIZE": "default: DrizzlePersistenceProviderArgs.limits.maxPageSize 1.., PgProviderArgs.limits.maxPageSize 1.., DrizzleMySqlPersistenceProviderArgs.limits.maxPageSize 1.."
+    },
+    "packages/adapters/src/drizzle-shared/predicateCompiler.ts": {
+      "MAX_EXACT_DECIMAL_DIGITS": "format: platform limit; a JavaScript number holds no more digits exactly",
+      "MYSQL_FROM_UNIXTIME_MAX": "format: platform limit; the last time the MySQL function FROM_UNIXTIME accepts",
+      "SQLITE_JSON_IN_THRESHOLD": "format: algorithm; longer lists are bound as one value, because D1 allows 100 bound values"
+    },
+    "packages/adapters/src/drizzle-shared/quotaStore.ts": {
+      "QUOTA_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
+    },
+    "packages/adapters/src/drizzle-shared/scheduleFailureCount.ts": {
+      "FAILURE_COUNT_INCREMENT_CEILING": "format: column width; the width of the column in the shipped tables"
+    },
+    "packages/adapters/src/drizzle-shared/transactionOutcome.ts": {
+      "MAX_STATEMENT_TIMEOUT_MS": "format: range end; TransactionOptions.timeoutMs"
+    },
+    "packages/adapters/src/drizzle-shared/webhookStore.ts": {
+      "PRUNE_CHUNK": "format: platform limit; one statement stays below the 100 bound values of D1"
+    },
+    "packages/adapters/src/explain/explain.ts": {
+      "DEFAULT_EXPLAIN_MIN_ROWS": "default: ExplainInput.minRows 1..1000000000, ExplainShapesInput.minRows 1..1000000000"
+    },
+    "packages/adapters/src/http/actionRoutes.ts": {
+      "MAX_BODY_BYTES": "format: security bound; the body of an action is a small form; send files as an upload"
+    },
+    "packages/adapters/src/http/createFrameworkWriteHandler.ts": {
+      "IDEMPOTENCY_LEASE_MS": "format: algorithm; renewed at a third of it while the write runs, so a long write keeps its key"
+    },
+    "packages/adapters/src/http/crudHandlers/shared.ts": {
+      "MAX_ROW_TAG_ID_BYTES": "format: algorithm; a longer id uses the cache tag of the whole entity"
+    },
+    "packages/adapters/src/http/crudHandlers/types.ts": {
+      "MAX_LIST_PAGE": "format: security bound; pagination.maxOffset is the setting; this only refuses absurd numbers early"
+    },
+    "packages/adapters/src/http/defineRead.ts": {
+      "DEFAULT_READ_MAX_ROWS": "ceiling: ReadDeclaration.maxRows 1..MAX_READ_MAX_ROWS",
+      "MAX_READ_MAX_ROWS": "format: range end"
+    },
+    "packages/adapters/src/http/filterInterop.ts": {
+      "DEFAULT_MAX_QUERY_JSON_BYTES": "format: platform limit; the bare parser refuses more than one query parameter can hold; queryLimits lowers it per entity"
+    },
+    "packages/adapters/src/http/governance.ts": {
+      "MAX_BODY_BYTES": "format: security bound; these routes take a few short fields"
+    },
+    "packages/adapters/src/http/handleFrameworkCoreError.ts": {
+      "DEFAULT_UNAVAILABLE_RETRY_AFTER_SECONDS": "format: wire format; the Retry-After of a 503 when nobody knows a better time",
+      "MAX_ISSUE_PATH_LENGTH": "format: security bound; the name of a refused field comes from the caller",
+      "MAX_ISSUE_MESSAGE_LENGTH": "format: security bound; the message may repeat what the caller sent"
+    },
+    "packages/adapters/src/http/idempotency.ts": {
+      "MAX_IDEMPOTENCY_KEY_LENGTH": "format: column width; the width of the column in the shipped tables",
+      "MAX_IDEMPOTENCY_CANONICAL_BYTES": "format: security bound; the body is hashed whole to compare a repeat with the first request",
+      "MAX_SERIALIZED_RESPONSE_BODY_BYTES": "format: security bound; the answer is stored to replay it; a larger one is not replayed",
+      "MAX_RATE_LIMIT_KEY_LENGTH": "format: security bound; the key is kept by the rate limit store"
+    },
+    "packages/adapters/src/http/machineIdentity.ts": {
+      "MAX_AUTHORIZATION_HEADER": "format: security bound; longer than any machine key, so other text is refused unread",
+      "MAX_BODY_BYTES": "format: security bound; these routes take a few short fields"
+    },
+    "packages/adapters/src/http/nodeAdapter.ts": {
+      "MAX_DRAINED_BODY_BYTES": "format: algorithm; with more unread bytes the connection is closed instead of read to the end"
+    },
+    "packages/adapters/src/http/overloadProtection.ts": {
+      "DEFAULT_STREAM_IDLE_TIMEOUT_MS": "default: OverloadProtectionOptions.streamIdleTimeoutMs 1..2147483647"
+    },
+    "packages/adapters/src/http/redact.ts": {
+      "MAX_REDACTION_DEPTH": "format: security bound; deeper parts of a logged value are left out"
+    },
+    "packages/adapters/src/http/requestBody.ts": {
+      "DEFAULT_MAX_JSON_BODY_BYTES": "ceiling: ScopedFrameworkValidation.maxBodyBytes 0..MAX_JSON_BODY_BYTES, NodeHttpAdapterOptions.maxBodyBytes 0..MAX_JSON_BODY_BYTES",
+      "MAX_JSON_BODY_BYTES": "format: range end",
+      "DEFAULT_MAX_QUERY_PARAMETER_BYTES": "format: security bound; longer than the address of a request may be on most servers",
+      "MAX_REQUEST_METADATA_LENGTH": "format: security bound; ids from headers go into logs and records",
+      "MAX_USER_AGENT_LENGTH": "format: security bound; the header goes into audit records"
+    },
+    "packages/adapters/src/libsql/statementText.ts": {
+      "MAX_REMEMBERED": "format: algorithm; a small memory of recent statements; the result is the same without it"
+    },
+    "packages/adapters/src/live-cloudflare/index.ts": {
+      "OPEN": "format: wire format; the number of the WebSocket state \"open\"",
+      "MAX_KEPT_HEADER_BYTES": "format: platform limit; Cloudflare keeps 16384 bytes per socket, and the subscriptions need the rest"
+    },
+    "packages/adapters/src/live-node/index.ts": {
+      "DEFAULT_CLOSE_TIMEOUT_MS": "default: NodeLiveOptions.closeTimeoutMs 1..600000",
+      "MAX_CONTROL_FRAMES_PER_10S": "format: security bound; no client sends more ping or pong frames"
+    },
+    "packages/adapters/src/live-postgres/index.ts": {
+      "MAX_PAYLOAD_BYTES": "format: platform limit; PostgreSQL refuses a longer NOTIFY payload"
+    },
+    "packages/adapters/src/migrate/d1.ts": {
+      "DEFAULT_LOCK_TTL_MS": "default: D1SchemaMigratorOptions.lockTtlMs 1..86400000"
+    },
+    "packages/adapters/src/node/index.ts": {
+      "DEFAULT_FORCE_EXIT_MS": "default: ShutdownSignalOptions.forceExitMs 0..",
+      "DEFAULT_EXIT_AFTER_MS": "default: ShutdownSignalOptions.exitAfterMs 0.."
+    },
+    "packages/adapters/src/node/webhookTransport.ts": {
+      "MAX_HEADER_BYTES": "format: security bound; the receiver is chosen by a tenant; larger headers fail the attempt"
+    },
+    "packages/adapters/src/openapi/bulkRoutes.ts": {
+      "DEFAULT_MAX_UPLOAD_BYTES": "default: createBulkRouteContracts().maxUploadBytes 1..",
+      "MAX_REPORT_BYTES": "format: security bound; far above the report of the largest maxErrors",
+      "MAX_PART_BYTES": "format: security bound; bounds what a client reads; one part is one page of rows"
+    },
+    "packages/adapters/src/openapi/contractSchema.ts": {
+      "MAX_DEPTH": "format: security bound; a contract is written by hand; a deeper one is a mistake",
+      "MAX_PROPERTIES": "format: security bound; a contract is written by hand; a larger one is a mistake",
+      "MAX_MEDIA_TYPES": "format: security bound; a contract is written by hand; a longer list is a mistake",
+      "TOO_LARGE_STATUS": "format: wire format; the HTTP status \"content too large\"",
+      "MAX_BRANCHES": "format: security bound; a contract is written by hand; more alternatives are a mistake"
+    },
+    "packages/adapters/src/openapi/routeContract.ts": {
+      "MAX_EXAMPLES": "format: security bound; a contract is written by hand; more examples are a mistake"
+    },
+    "packages/adapters/src/openfeature/openFeatureFlagProvider.ts": {
+      "DEFAULT_OPENFEATURE_TIMEOUT_MS": "default: ResiliencePolicy.timeoutMs 1..MAX_BACKOFF_DELAY_MS"
+    },
+    "packages/adapters/src/query-monitor/monitor.ts": {
+      "DEFAULT_MAX_SHAPES": "default: QueryMonitorOptions.maxShapes 1..",
+      "DEFAULT_REPEATED_THRESHOLD": "default: QueryMonitorOptions.repeatedThreshold 1..",
+      "SHAPE_CACHE_ENTRIES": "format: algorithm; a small memory of recent statements; the result is the same without it",
+      "SHAPE_CACHE_TEXT": "format: algorithm; longer statements are read again each time instead of being remembered",
+      "MAX_KEY_LENGTH": "format: security bound; the name of an operation is a label in the report"
+    },
+    "packages/adapters/src/query-monitor/shape.ts": {
+      "MAX_SHAPE_LENGTH": "format: security bound; a recorded statement is cut to this",
+      "MAX_STATEMENT_LENGTH": "format: security bound; a longer statement is not read, so one bulk write cannot stall a request"
+    },
+    "packages/adapters/src/query-monitor/shapeFile.ts": {
+      "QUERY_SHAPES_VERSION": "format: wire format; readers of stored or exported data check this version",
+      "MAX_SHAPE_FILE_BYTES": "format: security bound; the file is read into memory",
+      "MAX_SHAPE_FILE_QUERIES": "format: security bound; the file is read into memory"
+    },
+    "packages/adapters/src/secrets/file/atomicWrite.ts": {
+      "DEFAULT_LOCK_TIMEOUT_MS": "default: WriteOptions.lockTimeoutMs 0..600000"
+    },
+    "packages/adapters/src/secrets/file/format.ts": {
+      "MAX_FILE_BYTES": "format: security bound; the file is decrypted in memory",
+      "MAX_SECRET_VALUE_BYTES": "format: security bound; a secret is a short text or a key, not a document"
+    },
+    "packages/adapters/src/secrets/file/masterKeys.ts": {
+      "MAX_MASTER_KEY_BYTES": "format: security bound; a key file is a few lines; another file is refused"
+    },
+    "packages/adapters/src/secrets/file/secretsFile.ts": {
+      "SECRETS_RULES": "format: security bound; the file is decrypted in memory",
+      "KEY_RULES": "format: security bound; a key file is a few lines; another file is refused"
+    },
+    "packages/adapters/src/server/idempotencyFinalizer.ts": {
+      "DEFAULT_DRAIN_LIMIT": "default: drainPendingInvalidations().limit 1..100"
+    },
+    "packages/adapters/src/storage/r2ObjectStore.ts": {
+      "MAX_KEY_BYTES": "format: platform limit; R2 refuses a longer object key"
+    }
+  },
+  "rules": {
+    "OFFSET_PAGINATION_RULES": "EntityOffsetPaginationConfig",
+    "PAGE_SIZE_RULES": "EntityOffsetPaginationConfig",
+    "CURSOR_NUMBER_RULES": "EntityCursorPaginationConfig",
+    "QUERY_LIMIT_RULES": "EntityQueryLimits",
+    "INCLUDE_LIMIT_RULES": "IncludeBudget",
+    "CACHE_SETTING_RULES": "CacheSettings",
+    "EXECUTION_BUDGET_RULES": "ExecutionBudget",
+    "WEBHOOK_DELIVERY_RULES": "WebhookDeliveryPolicy",
+    "LIVE_LIMIT_RULES": "LiveLimits",
+    "LIVE_TIMING_RULES": "LiveTimings",
+    "POSTGRES_LIVE_BUS_RULES": "PostgresLiveBusOptions",
+    "WORKER_THREAD_POOL_RULES": "WorkerThreadPoolOptions",
+    "LIVE_CLIENT_RULES": "LiveClientOptions"
+  },
+  "places": {
+    "EntityOffsetPaginationConfig": {
+      "domain": "Lists and queries",
+      "on": "`pagination` of the entity, `defaults.pagination` of the runtime, `pagination` of `CRUD()`"
+    },
+    "EntityCursorPaginationConfig": {
+      "domain": "Lists and queries",
+      "on": "`pagination` of the entity with `mode: \"cursor\"`, `defaults.pagination` of the runtime"
+    },
+    "EntityQueryLimits": {
+      "domain": "Lists and queries",
+      "on": "`queryLimits` of the entity, `defaults.queryLimits` of the runtime"
+    },
+    "IncludeBudget": {
+      "domain": "Lists and queries",
+      "on": "`includes.budget` of the entity, `defaults.includes` of the runtime"
+    },
+    "ReadDeclaration": {
+      "domain": "Lists and queries",
+      "on": "`defineRead()`"
+    },
+    "OffsetPaginationPlan": {
+      "domain": "Lists and queries",
+      "on": "a direct call of `repository.findMany()`"
+    },
+    "FullTextPortOptions": {
+      "domain": "Lists and queries",
+      "on": "the full-text search port"
+    },
+    "ExecuteReadModelOptions": {
+      "domain": "Lists and queries",
+      "on": "`executeReadModel()`"
+    },
+    "ExplainInput": {
+      "domain": "Lists and queries",
+      "on": "the query explain command"
+    },
+    "ExplainShapesInput": {
+      "domain": "Lists and queries",
+      "on": "the query explain command for recorded shapes"
+    },
+    "QueryMonitorOptions": {
+      "domain": "Lists and queries",
+      "on": "`createQueryMonitor()`"
+    },
+    "CacheSettings": {
+      "domain": "Cache",
+      "on": "`cache` of the entity, `defaults.cache` of the runtime"
+    },
+    "CacheConfig": {
+      "domain": "Cache",
+      "on": "`new CacheService()`"
+    },
+    "InMemoryCacheAdapterOptions": {
+      "domain": "Cache",
+      "on": "`new InMemoryCacheAdapter()`"
+    },
+    "KvCacheAdapterOptions": {
+      "domain": "Cache",
+      "on": "`new KvCacheAdapter()`"
+    },
+    "AbacBundleCacheOptions": {
+      "domain": "Cache",
+      "on": "`createAbacBundleCache()`"
+    },
+    "InMemoryRateLimitStoreOptions": {
+      "domain": "Rate limits and quotas",
+      "on": "`new InMemoryRateLimitStore()`"
+    },
+    "InMemoryQuotaStoreOptions": {
+      "domain": "Rate limits and quotas",
+      "on": "`createInMemoryQuotaStore()`"
+    },
+    "QuotaPruneRequest": {
+      "domain": "Rate limits and quotas",
+      "on": "`prune()` of a quota store"
+    },
+    "ScopedFrameworkValidation": {
+      "domain": "HTTP",
+      "on": "`validation` of a write handler"
+    },
+    "NodeHttpAdapterOptions": {
+      "domain": "HTTP",
+      "on": "the Node HTTP adapter"
+    },
+    "OverloadProtectionOptions": {
+      "domain": "HTTP",
+      "on": "`createOverloadProtection()`"
+    },
+    "ShutdownSignalOptions": {
+      "domain": "HTTP",
+      "on": "`installShutdownSignals()`"
+    },
+    "ExecutionBudget": {
+      "domain": "Operations and transactions",
+      "on": "`executionBudget` of the operation context"
+    },
+    "TransactionRetryBackoff": {
+      "domain": "Operations and transactions",
+      "on": "`transactionRetry.backoff` of an operation"
+    },
+    "AuditValueLimits": {
+      "domain": "Operations and transactions",
+      "on": "`audit.valueLimits` of an entity or an operation"
+    },
+    "AuthorityValidationOptions": {
+      "domain": "Operations and transactions",
+      "on": "the check of a stored authority"
+    },
+    "DispatcherConfig": {
+      "domain": "Jobs and schedules",
+      "on": "the job dispatcher"
+    },
+    "BackoffPolicy": {
+      "domain": "Jobs and schedules",
+      "on": "`retry` of a delivery or a workflow step"
+    },
+    "RetryPolicy": {
+      "domain": "Jobs and schedules",
+      "on": "`retry` of a job or of a call to another service"
+    },
+    "DispatchLoopOptions": {
+      "domain": "Jobs and schedules",
+      "on": "`runDispatchLoop()`"
+    },
+    "CollectQueueMetricsArgs": {
+      "domain": "Jobs and schedules",
+      "on": "`collectQueueMetrics()`"
+    },
+    "FindPendingArgs": {
+      "domain": "Jobs and schedules",
+      "on": "`findPending()` of a job store"
+    },
+    "DrizzleJobStoreConfig": {
+      "domain": "Jobs and schedules",
+      "on": "the PostgreSQL and D1 job stores"
+    },
+    "DrizzleMySqlJobStoreOptions": {
+      "domain": "Jobs and schedules",
+      "on": "the MySQL job store"
+    },
+    "materializeDueSchedules()": {
+      "domain": "Jobs and schedules",
+      "on": "`materializeDueSchedules()`"
+    },
+    "ScheduleFailureBackoff": {
+      "domain": "Jobs and schedules",
+      "on": "`failureBackoff` of `materializeDueSchedules()`"
+    },
+    "ShutdownOptions": {
+      "domain": "Jobs and schedules",
+      "on": "`createShutdownCoordinator()`"
+    },
+    "RetentionRunnerOptions": {
+      "domain": "Retention",
+      "on": "the retention runner"
+    },
+    "JobPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of a job store"
+    },
+    "JobProgressPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of a job progress store"
+    },
+    "AuditPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of an audit store"
+    },
+    "OutboxPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of an outbox store"
+    },
+    "InboxPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of an inbox store"
+    },
+    "OutboxTablePruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of the outbox table"
+    },
+    "IdempotencyPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of an idempotency store"
+    },
+    "SequencePruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of a sequence store"
+    },
+    "TemporalPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of a history store"
+    },
+    "WorkflowInstancePruneRequest": {
+      "domain": "Retention",
+      "on": "`pruneInstances()` of a workflow store"
+    },
+    "WorkflowSignalPruneRequest": {
+      "domain": "Retention",
+      "on": "`prune()` of a workflow store"
+    },
+    "createBusinessRetentionPrunes()": {
+      "domain": "Retention",
+      "on": "`createBusinessRetentionPrunes()`"
+    },
+    "retentionPrune()": {
+      "domain": "Retention",
+      "on": "`retentionPrune()` of the webhook and the notification service"
+    },
+    "GovernanceManagementOptions": {
+      "domain": "Retention",
+      "on": "`createGovernanceManagement()`"
+    },
+    "WorkflowDispatchOptions": {
+      "domain": "Workflows",
+      "on": "the workflow dispatcher"
+    },
+    "WorkflowChildOptions": {
+      "domain": "Workflows",
+      "on": "`childWorkflows` of the workflow dispatcher"
+    },
+    "DeliverOutboxMessageArgs": {
+      "domain": "Events and webhooks",
+      "on": "`deliverOutboxMessage()`"
+    },
+    "ConsumeInboxMessageArgs": {
+      "domain": "Events and webhooks",
+      "on": "`consumeInboxMessage()`"
+    },
+    "WebhookDeliveryPolicy": {
+      "domain": "Events and webhooks",
+      "on": "`policy` of the webhook service"
+    },
+    "CreateWebhookReceiverOptions": {
+      "domain": "Events and webhooks",
+      "on": "`createWebhookReceiver()`"
+    },
+    "OutboxTableRetentionOptions": {
+      "domain": "Events and webhooks",
+      "on": "the outbox table store"
+    },
+    "activateOutboxSealing()": {
+      "domain": "Events and webhooks",
+      "on": "`activateOutboxSealing()`"
+    },
+    "LiveLimits": {
+      "domain": "Live updates",
+      "on": "`limits` of a live endpoint"
+    },
+    "LiveTimings": {
+      "domain": "Live updates",
+      "on": "`timings` of a live endpoint"
+    },
+    "NodeLiveOptions": {
+      "domain": "Live updates",
+      "on": "the live endpoint for Node.js"
+    },
+    "PostgresLiveBusOptions": {
+      "domain": "Live updates",
+      "on": "the PostgreSQL live bus"
+    },
+    "AuditKeyringOptions": {
+      "domain": "Audit",
+      "on": "`createAuditKeyring()`"
+    },
+    "AuditVerifyOptions": {
+      "domain": "Audit",
+      "on": "`verifyAuditChain()`"
+    },
+    "AuditChainerOptions": {
+      "domain": "Audit",
+      "on": "`chainAuditRecords()`"
+    },
+    "exportAuditChain()": {
+      "domain": "Audit",
+      "on": "`exportAuditChain()`"
+    },
+    "activateAuditChain()": {
+      "domain": "Audit",
+      "on": "`activateAuditChain()`"
+    },
+    "ListApprovalsInput": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "the list of approvals"
+    },
+    "ApprovalServiceOptions": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`createApprovalService()`"
+    },
+    "CreateNotificationsOptions": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`createNotifications()`"
+    },
+    "MachineIdentityConfig": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`createMachineIdentity()`"
+    },
+    "listAccounts()": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`listAccounts()` of `createMachineIdentity()`"
+    },
+    "listKeys()": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`listKeys()` of `createMachineIdentity()`"
+    },
+    "pruneKeys()": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`pruneKeys()` of `createMachineIdentity()`"
+    },
+    "reconstructAsOf()": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`reconstructAsOf()`"
+    },
+    "BulkImportOptions": {
+      "domain": "Bulk import and export",
+      "on": "`import` of a bulk definition"
+    },
+    "BulkExportOptions": {
+      "domain": "Bulk import and export",
+      "on": "`export` of a bulk definition"
+    },
+    "BulkRuntime": {
+      "domain": "Bulk import and export",
+      "on": "`bulk` of the runtime"
+    },
+    "BulkImportJobOptions": {
+      "domain": "Bulk import and export",
+      "on": "the import job"
+    },
+    "BulkExportJobOptions": {
+      "domain": "Bulk import and export",
+      "on": "the export job"
+    },
+    "BulkCleanupJobOptions": {
+      "domain": "Bulk import and export",
+      "on": "the cleanup job"
+    },
+    "createBulkPorts()": {
+      "domain": "Bulk import and export",
+      "on": "`createBulkPorts()`"
+    },
+    "createBulkRouteContracts()": {
+      "domain": "Bulk import and export",
+      "on": "`createBulkRouteContracts()`"
+    },
+    "OperationsConfig": {
+      "domain": "Command line and administration",
+      "on": "the operations file of the CLI"
+    },
+    "AdminRunOptions": {
+      "domain": "Command line and administration",
+      "on": "`--timeout` of a CLI command"
+    },
+    "AdminPageRequest": {
+      "domain": "Command line and administration",
+      "on": "a list of an administration port"
+    },
+    "ListJobsArgs": {
+      "domain": "Command line and administration",
+      "on": "the job administration port"
+    },
+    "ListWorkflowsArgs": {
+      "domain": "Command line and administration",
+      "on": "the workflow administration port"
+    },
+    "ListOutboxDeliveriesArgs": {
+      "domain": "Command line and administration",
+      "on": "the outbox administration port"
+    },
+    "WriteOptions": {
+      "domain": "Command line and administration",
+      "on": "writing the secrets file"
+    },
+    "DrizzlePersistenceProviderArgs": {
+      "domain": "Databases and platforms",
+      "on": "`limits` of the D1 persistence provider"
+    },
+    "PgProviderArgs": {
+      "domain": "Databases and platforms",
+      "on": "`limits` of the PostgreSQL persistence provider"
+    },
+    "D1AtomicRecordBackendConfig": {
+      "domain": "Databases and platforms",
+      "on": "the D1 atomic record backend"
+    },
+    "D1SchemaMigratorOptions": {
+      "domain": "Databases and platforms",
+      "on": "the D1 schema migrator"
+    },
+    "IdempotencyRequest": {
+      "domain": "Databases and platforms",
+      "on": "`tryAcquire()` of an idempotency store"
+    },
+    "LegacyIdempotencyScopeOptions": {
+      "domain": "Databases and platforms",
+      "on": "the move of old idempotency scopes"
+    },
+    "drainPendingInvalidations()": {
+      "domain": "Databases and platforms",
+      "on": "`drainPendingInvalidations()`"
+    },
+    "WorkerThreadPoolOptions": {
+      "domain": "Databases and platforms",
+      "on": "the Node.js worker thread pool"
+    },
+    "ResiliencePolicy": {
+      "domain": "Databases and platforms",
+      "on": "`resilience` of a call to another service"
+    },
+    "DrizzleMySqlPersistenceProviderArgs": {
+      "domain": "Databases and platforms",
+      "on": "`limits` of the MySQL persistence provider"
+    },
+    "LiveClientOptions": {
+      "domain": "Live updates",
+      "on": "`createLiveClient()`"
+    },
+    "OperationApprovalConfig": {
+      "domain": "Approvals, notifications and machine keys",
+      "on": "`approval` of an operation"
+    },
+    "TransactionRetryConfig": {
+      "domain": "Operations and transactions",
+      "on": "`transactionRetry` of an operation"
+    },
+    "BoundedStaleDeclaration": {
+      "domain": "Lists and queries",
+      "on": "`consistency` of a read"
+    },
+    "TransactionOptions": {
+      "domain": "Operations and transactions",
+      "on": "`runInTransaction()`"
+    },
+    "sequenceRetentionCutoff()": {
+      "domain": "Retention",
+      "on": "`sequenceRetentionPrune()`"
+    },
+    "EntityListReadConfig": {
+      "domain": "Lists and queries",
+      "on": "`list` of the entity"
+    },
+    "DeleteOptions": {
+      "domain": "Lists and queries",
+      "on": "`deleteWhere()`"
+    },
+    "LagProbeCacheOptions": {
+      "domain": "Databases and platforms",
+      "on": "the replica lag ports"
+    }
+  },
+  "names": {
+    "limit": "Rows one call reads or deletes at most.",
+    "pageSize": "Rows read at a time.",
+    "maxPageSize": "The most rows one page may have.",
+    "timeoutMs": "How long the work may take before it is stopped.",
+    "maxAttempts": "How often the work is tried, the first time included.",
+    "leaseDurationMs": "How long a worker owns what it claimed before another worker may take it. It is renewed while the work runs.",
+    "maxBodyBytes": "The largest request body that is read. A larger one is refused.",
+    "minRows": "Tables with fewer rows are reported as too small to judge.",
+    "maxBytes": "The largest file that is read.",
+    "maxRowBytes": "The largest row that is read.",
+    "initialDelayMs": "The first wait before a retry.",
+    "maxDelayMs": "The longest wait before a retry.",
+    "backoffMultiplier": "Each further wait is this many times longer.",
+    "claimLimit": "Rows one tick claims.",
+    "maxRevisions": "Changes replayed at most. With more the state is refused, not guessed.",
+    "maxRows": "Rows one run may have.",
+    "batchSize": "Rows written in one transaction.",
+    "leaseMs": "How long a worker owns the message before another worker may take it.",
+    "processedTtlMs": "How long a processed message is remembered, so that a repeat is still seen as one.",
+    "maxLagMs": "How far behind a replica may be for this read.",
+    "keepPeriods": "Counting periods that stay, the current one included.",
+    "olderThanMs": "Only rows that ended longer ago than this are deleted.",
+    "releaseGraceMs": "After a stop: how long work gets to end before its claim is given back.",
+    "unknownDefinitionMaxDeferralMs": "How long a job waits for a worker that knows its type before it is dead.",
+    "repeatedThreshold": "How often one request may run the same statement before the report names it.",
+    "flushTimeoutMs": "How long open traces and metrics have to be sent at a stop.",
+    "closeTimeoutMs": "How long pools and sockets have to close.",
+    "authorityGapCheckIntervalMs": "How often a worker looks for work that waits without a stored execution authority. 0 looks on every tick."
+  },
+  "others": {
+    "EntityListReadConfig.abacProjection": "`\"pushdown\"`; `\"pushdown\"`, `\"full\"`",
+    "DeleteOptions.maxRows": "not set; 1 or more",
+    "LagProbeCacheOptions.lagProbeTtlMs": "0; 0 or more",
+    "InMemoryCacheAdapterOptions.maxBytes": "not set; 1 or more",
+    "InMemoryCacheAdapterOptions.maxEntryBytes": "not set; 1 or more",
+    "DispatcherConfig.concurrency": "1; 1 to `claimLimit`",
+    "DispatcherConfig.claimLimit": "required; 1 to 100",
+    "WorkflowDispatchOptions.concurrency": "1; 1 to `claimLimit`",
+    "DispatchLoopOptions.pollIntervalMs": "required; 1 to 2 147 483 647",
+    "DispatchLoopOptions.maxIdleIntervalMs": "`pollIntervalMs`; `pollIntervalMs` to 2 147 483 647",
+    "DispatchLoopOptions.jitter": "0; 0 to 1",
+    "OverloadProtectionOptions.maxInFlight": "required; 1 or more"
+  }
+}

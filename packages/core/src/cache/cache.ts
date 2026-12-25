@@ -299,6 +299,7 @@ export interface CacheCapabilities {
 
 export interface CacheConfig {
   adapter?: CacheAdapter
+  /** How long a value stays when the call that writes it does not say. */
   ttlMs?: number
   debug?: boolean
   telemetry?: TelemetryPort | CacheTelemetry

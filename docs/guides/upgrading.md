@@ -472,7 +472,7 @@ To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-t
 
 ### Upgrading to 0.9.0: settings
 
-Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
+Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [settings reference](../reference/settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
 
 ### Upgrading to 0.8.0: workflow definition pinning
 

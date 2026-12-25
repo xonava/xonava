@@ -34,6 +34,7 @@ export interface CreateWebhookReceiverOptions<TResult> {
   /** The secrets that may have signed: several during a rotation. */
   readonly secrets: () => readonly string[] | Promise<readonly string[]>
   readonly verifier?: WebhookVerifier
+  /** How far the time of a message may be from now. An older message may be a replay and is refused. */
   readonly toleranceMs?: number
   readonly maxBodyBytes?: number
   /** The declared mutation that handles a message. On a store without interactive transactions it declares `atomicBatch`. */

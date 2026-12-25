@@ -77,13 +77,21 @@ export interface EntityAuditConfig {
   reasonRequired?: boolean
 }
 export interface EntityQueryLimits {
+  /** How deep the groups of a filter may nest. */
   maxPredicateDepth?: number
+  /** Conditions and groups in one filter. */
   maxPredicateNodes?: number
+  /** Alternatives in one "or" group. */
   maxOrBranches?: number
+  /** Values in one "in" list. */
   maxInValues?: number
+  /** Fields a list may be sorted by at once. */
   maxSortFields?: number
+  /** Fields one query may read. */
   maxProjectionFields?: number
+  /** The longest search text, in UTF-8 bytes. */
   maxSearchBytes?: number
+  /** Columns one search looks in. More make every search slower. */
   maxSearchableColumns?: number
   /** The shortest search text a list accepts, in characters (default 2). */
   minSearchChars?: number
@@ -91,6 +99,7 @@ export interface EntityQueryLimits {
   maxFilterJsonBytes?: number
   /** The longest `sorting` parameter, in UTF-8 bytes (default and maximum 65536). */
   maxSortJsonBytes?: number
+  /** A list whose filter matches more rows than this is refused. */
   maxCount?: number
 }
 export interface EntitySearchStrategy {

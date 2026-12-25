@@ -23,7 +23,9 @@ export const MAX_AUDIT_VALUE_DEPTH_CEILING = 256
 
 /** How much of a before/after value one audit record keeps; the rest becomes `"[truncated]"`. Both default to today's limits. */
 export interface AuditValueLimits {
+  /** Values, objects and lists kept of one audited value; the rest is written as "[truncated]". */
   maxNodes?: number
+  /** How deep an audited value is kept; deeper parts are written as "[truncated]". */
   maxDepth?: number
 }
 

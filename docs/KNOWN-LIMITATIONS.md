@@ -397,7 +397,7 @@ None at present.
 
 ### Settings (0.9)
 
-- **One reference table.** Every performance setting, its default, where it is set and what it bounds is in [performance settings](reference/performance-settings.md). A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
+- **One reference table.** Every setting, its default, its range and where it is set is in [settings](reference/settings.md), written from the source code. A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
 - **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.

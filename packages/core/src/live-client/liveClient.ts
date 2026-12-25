@@ -1,5 +1,6 @@
 // Runs in a browser: it may import only files that import nothing of a server (importGraph.test.ts proves it).
 import { ConfigurationError } from "../domain/errors"
+import { resolveNumberSetting, settingsWithDefaults, type SettingRules } from "../domain/settings"
 import { systemClock, type TimerClock } from "../kernel/clock"
 import { LIVE_CLOSE_CODES, LIVE_PROTOCOL, type LiveClientFrame, type LiveServerFrame } from "../live/liveProtocol"
 
@@ -58,8 +59,9 @@ export interface LiveClientOptions {
   readonly clock?: TimerClock
   /** From 0 to below 1. Default `Math.random`. */
   readonly random?: () => number
-  /** The wait before attempt n is random between 0 and `baseDelayMs * 2^n`, at most `maxDelayMs`. Defaults 1000 and 30000. */
+  /** The wait before attempt n is random between 0 and `baseDelayMs * 2^n`, at most `maxDelayMs`. */
   readonly baseDelayMs?: number
+  /** The longest wait before the client connects again. */
   readonly maxDelayMs?: number
   /** How long a connection may take until the server is ready. Default 15000. */
   readonly connectTimeoutMs?: number
@@ -91,6 +93,13 @@ export interface LiveClient {
 /** A connection that lasted this long was a good one: the next wait starts small again. */
 const STABLE_MS = 10_000
 const MAX_TIMER_MS = 2_147_483_647
+
+type LiveClientTimings = Required<Pick<LiveClientOptions, "baseDelayMs" | "maxDelayMs" | "connectTimeoutMs" | "gapSpreadMs" | "minIntervalMs">>
+const LIVE_CLIENT_RULES: SettingRules<LiveClientTimings> = Object.freeze({
+  baseDelayMs: { default: 1_000, min: 1, max: MAX_TIMER_MS }, maxDelayMs: { default: 30_000, min: 1, max: MAX_TIMER_MS },
+  connectTimeoutMs: { default: 15_000, min: 1, max: MAX_TIMER_MS }, gapSpreadMs: { default: 1_000, min: 0, max: MAX_TIMER_MS },
+  minIntervalMs: { default: 0, min: 0, max: MAX_TIMER_MS },
+})
 
 interface Watch {
   readonly listener: Listener
@@ -138,12 +147,6 @@ function merge(first: LiveChange, second: LiveChange): LiveChange {
   return { reason: first.reason === "subscribed" || second.reason === "subscribed" ? "subscribed" : "gap" }
 }
 
-function milliseconds(name: string, value: number | undefined, fallback: number, min = 0): number {
-  if (value === undefined) return fallback
-  if (!Number.isSafeInteger(value) || value < min || value > MAX_TIMER_MS) throw new ConfigurationError(`Live client refused: ${name} must be a whole number of milliseconds from ${min} to ${MAX_TIMER_MS}. Fix: pass a valid ${name}, or remove it for the default.`)
-  return value
-}
-
 function checkedUrl(value: string): string {
   let url: URL | undefined
   try { url = new URL(value) } catch { /* refused below */ }
@@ -175,11 +178,7 @@ class Client implements LiveClient {
   private readonly Socket: LiveClientSocketConstructor
   private readonly clock: TimerClock
   private readonly random: () => number
-  private readonly baseDelayMs: number
-  private readonly maxDelayMs: number
-  private readonly connectTimeoutMs: number
-  private readonly gapSpreadMs: number
-  private readonly minIntervalMs: number
+  private readonly timings: LiveClientTimings
 
   private readonly shared = new Map<string, Shared>()
   private readonly bySub = new Map<string, Shared>()
@@ -200,18 +199,15 @@ class Client implements LiveClient {
     this.Socket = Socket
     this.clock = options.clock ?? systemClock
     this.random = options.random ?? Math.random
-    this.baseDelayMs = milliseconds("baseDelayMs", options.baseDelayMs, 1_000, 1)
-    this.maxDelayMs = milliseconds("maxDelayMs", options.maxDelayMs, 30_000, 1)
-    this.connectTimeoutMs = milliseconds("connectTimeoutMs", options.connectTimeoutMs, 15_000, 1)
-    this.gapSpreadMs = milliseconds("gapSpreadMs", options.gapSpreadMs, 1_000)
-    this.minIntervalMs = milliseconds("minIntervalMs", options.minIntervalMs, 0)
+    const { baseDelayMs, maxDelayMs, connectTimeoutMs, gapSpreadMs, minIntervalMs } = options
+    this.timings = settingsWithDefaults("Live client", LIVE_CLIENT_RULES, { baseDelayMs, maxDelayMs, connectTimeoutMs, gapSpreadMs, minIntervalMs }) as LiveClientTimings
   }
 
   subscribe(topic: string, params: Readonly<Record<string, string>>, onChange: (change: LiveChange) => void, options: LiveSubscribeOptions = {}): () => void {
     if (this.state === "closed") throw new ConfigurationError("Live subscription refused: the client is closed. Fix: create a new client.")
     if (typeof onChange !== "function") throw new ConfigurationError("Live subscription refused: it has no onChange, so no change could be reported. Fix: pass the function that reads again.")
     const listener: Listener = {
-      onChange, onEnd: options.onEnd, minIntervalMs: milliseconds("minIntervalMs", options.minIntervalMs, this.minIntervalMs),
+      onChange, onEnd: options.onEnd, minIntervalMs: resolveNumberSetting("Live subscription minIntervalMs", { default: this.timings.minIntervalMs, min: 0, max: MAX_TIMER_MS }, options.minIntervalMs),
       watches: new Map(), active: true, started: false, pending: undefined, timer: undefined, timerAt: 0, lastCallAt: -Infinity,
     }
     this.listeners.add(listener)
@@ -349,7 +345,7 @@ class Client implements LiveClient {
     socket.onclose = ({ code }: { readonly code: number }) => { this.lost(code) }
     // A close always follows an error.
     socket.onerror = () => undefined
-    this.after(this.connectTimeoutMs, () => { this.lost() })
+    this.after(this.timings.connectTimeoutMs, () => { this.lost() })
   }
 
   private after(ms: number, run: () => void): void {
@@ -388,7 +384,7 @@ class Client implements LiveClient {
       return
     }
     if (wasStable) this.attempt = 0
-    const limit = Math.min(this.maxDelayMs, this.baseDelayMs * 2 ** this.attempt)
+    const limit = Math.min(this.timings.maxDelayMs, this.timings.baseDelayMs * 2 ** this.attempt)
     // More attempts than this change nothing: the wait has long been the longest one.
     this.attempt = Math.min(this.attempt + 1, 31)
     this.state = "waiting"
@@ -426,7 +422,7 @@ class Client implements LiveClient {
       return
     }
     if (frame.type === "gap") {
-      for (const listener of this.listeners) this.report(listener, { reason: "gap" }, this.random() * this.gapSpreadMs)
+      for (const listener of this.listeners) this.report(listener, { reason: "gap" }, this.random() * this.timings.gapSpreadMs)
       return
     }
     const shared = "sub" in frame ? this.bySub.get(frame.sub) : undefined
