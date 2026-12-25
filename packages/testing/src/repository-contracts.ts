@@ -64,10 +64,10 @@ export function runRepositoryContractTests(
     })
 
     it("FindMany serves a query as large as the given budget allows", async () => {
-      await repo.insert({ id: "budget-a", name: "budget", value: 1 })
-      const filter = Predicate.in("id", ["budget-a", ...Array.from({ length: 149 }, (_, index) => `budget-none-${index}`)])
+      await repo.insert({ id: "budget-a", name: "budget-a", value: 1 })
+      const filter = Predicate.in("name", ["budget-a", ...Array.from({ length: 149 }, (_, index) => `budget-none-${index}`)])
       const result = await repo.findMany({ filter, budget: { ...DEFAULT_QUERY_BUDGET, maxInValues: 150 } })
-      expect(result.rows.map((row) => row.id)).toEqual(["budget-a"])
+      expect(result.rows.map((row) => row.name)).toEqual(["budget-a"])
     })
 
     it("FindMany leaves the total absent unless an offset request asks for it", async () => {
