@@ -44,6 +44,8 @@ The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0140-from-013x) has th
 - An update or delete whose URL spelled the record's id in another letter case left the cached detail answer in place.
 - On D1, a predicate that compares a text column with a `Date` was refused by the database. It now binds the ISO text.
 - The D1 job store replaces U+0000 in failure text with U+FFFD, as the PostgreSQL one does.
+- On PostgreSQL, the pruning of finished workflows could, depending on table statistics, read the whole workflow table to check for
+  unfinished parents. It now always looks each parent up by its key.
 
 ## [0.13.0] — 2026-12-25
 

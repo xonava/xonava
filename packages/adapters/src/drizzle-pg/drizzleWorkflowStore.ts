@@ -262,7 +262,8 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   private instanceConditions(alias: string, statuses: string): string {
     const workflows = `${this.schema}.workflows`
     const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
-    return `${notHeld(pgHoldTables(this.schema), { tenant: `(${alias}.execution_scope ->> 'tenantId')` }, false)} AND ${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+    // OFFSET 0 keeps the parent check a lookup by key for each row. Without it the planner may make it a join that reads the whole table for unfinished parents.
+    return `${notHeld(pgHoldTables(this.schema), { tenant: `(${alias}.execution_scope ->> 'tenantId')` }, false)} AND ${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}) OFFSET 0)`
   }
   /**
    * Dry run: how many instances `pruneInstances` would select now, at most `cap`; reads only, takes no lock. A parent whose children are in the same
@@ -283,7 +284,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const { olderThanMs, limit } = validateWorkflowInstancePrune(request)
     const workflows = `${this.schema}.workflows`
     const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
-    // A root has no parent, so its parent check finds no row and passes: no `parent_id IS NULL OR` guard, which would make the planner hash every unfinished instance.
+    // A root has no parent, so its parent check finds no row and passes without a guard of its own.
     const conditions = (alias: string, statuses: string) => this.instanceConditions(alias, statuses)
     const prunable = (alias: string) => conditions(alias, finished)
     // One ordered, limited read per finished status: each walks `(status, updated_at)` in order and stops after `limit` rows, so a batch reads about
