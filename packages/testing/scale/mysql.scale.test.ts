@@ -2,7 +2,7 @@ import mysql from "mysql2/promise"
 import { afterAll, beforeAll } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
-import { createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore,
+import { DrizzleMySqlQuotaStore, createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore,
   DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore, createDrizzleMySqlAuditRetention, createDrizzleMySqlOutboxTableRetention, DrizzleMySqlEntityRegistry, createDrizzleMySqlPersistenceProvider,
   createMySqlFullTextSearchPort, createMySqlInboxStore, createMySqlOutboxStore, mySqlFullTextIndexSql, mySqlPrefixSearchIndexSql, mysqlCursorSortIndexSql, registerMySqlApprovalEntities
 } from "@xonava/adapters/drizzle-mysql"
@@ -90,7 +90,7 @@ beforeAll(async () => {
   for (const statement of [...mysqlCursorSortIndexSql(itemsEntity as never), ...mySqlPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...mySqlFullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await planner.query(statement)
   await planner.query("DROP TABLE IF EXISTS scale_sealed")
   await planner.query("CREATE TABLE scale_sealed (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, secret VARCHAR(400) NOT NULL, secret_index VARCHAR(120), KEY scale_sealed_index_idx (tenant_id, secret_index), KEY scale_sealed_tenant_idx (tenant_id, id)) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
-  await seedScaleTables(dialect, { jobs: "jobs", schedules: "schedules", workflows: "workflows", workflowUpdatedAt: "updated_at", audit: "audit", outboxEvents: "outbox", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "atomic_records", inboxRecords: null, webhookDeliveries: "webhook_deliveries", notifications: "framework_notifications", approvals: "approval_proposals" }, sizes)
+  await seedScaleTables(dialect, { jobs: "jobs", schedules: "schedules", workflows: "workflows", workflowUpdatedAt: "updated_at", audit: "audit", outboxEvents: "outbox", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "atomic_records", inboxRecords: null, webhookDeliveries: "webhook_deliveries", notifications: "framework_notifications", quotaWindows: "quota_windows", quotaReceipts: "quota_receipts", approvals: "approval_proposals" }, sizes)
   await planner.query("CREATE TABLE scale_links (id VARCHAR(100) NOT NULL, row_id VARCHAR(100) NOT NULL, member_id VARCHAR(100) NOT NULL, PRIMARY KEY (row_id, member_id), KEY scale_links_member_idx (member_id, row_id)) ENGINE=InnoDB")
   for (const statement of SEED_SCALE_LINKS) await planner.query(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
   await seedApiKeys(dialect, "api_keys", sizes.jobs)
@@ -127,6 +127,7 @@ const scenarios = [...machineIdentityScenarios(providerOf as never), ...buildSce
   seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
   webhooks: createDrizzleMySqlWebhookStore(drizzle(pool) as never, schema),
   notifications: createDrizzleMySqlNotificationStore(drizzle(pool) as never, schema),
+  quota: new DrizzleMySqlQuotaStore(pool as never),
   fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })]
 defineScaleSuite({ label: "mysql", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

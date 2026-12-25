@@ -22,6 +22,8 @@ export interface PruneStores {
   workflowInstances(): Promise<number>
   temporal(): Promise<number>
   sequence(): Promise<number>
+  quota(): Promise<number>
+  quotaReceipts(): Promise<number>
   inbox(): Promise<number>
   approvals(): Promise<number>
   apiKeys(): Promise<number>
@@ -92,6 +94,8 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
       { name: "workflowInstances", table: "workflows", tied: true, seed: [["workflows", workflow]] },
       { name: "temporal", table: "temporalRevisions", tied: true, seed: [["temporalRevisions", { ...history, kind: "created", state: json({ total: 1 }) }], ["temporalSnapshots", { ...history, state: json({ total: 1 }) }]] },
       { name: "sequence", table: "sequences", tied: true, seed: [["sequences", { scopeId: scopeId("t1"), name: "invoice", period: "2000", value: 1 }]] },
+      { name: "quota", table: "quotaWindows", tied: true, seed: [["quotaWindows", { bucket: "b1", scopeId: scopeId("t1"), quotaKey: "exports", used: 1, resetAtMs: 1 }]] },
+      { name: "quotaReceipts", table: "quotaReceipts", tied: true, seed: [["quotaReceipts", { receiptKey: "r1", scopeId: scopeId("t1"), bucket: "b1", amount: 1, quotaLimit: 1, used: 1, resetAtMs: 1, released: 0 }]] },
       { name: "approvals", table: "approvals", tied: true, seed: [["approvals", proposal("a1", "rejected")]] },
       { name: "apiKeys", table: "apiKeys", tied: true, seed: [["apiKeys", { id: "key1", scopeId: scopeId("t1"), accountId: "sa1", secretHash: "h", lastFour: "abcd", scopes: [], createdBy: "c1", createdAt: OLD, expiresAt: OLD, revision: 1 }]] },
       { name: "notifications", table: "notifications", tied: true, seed: [["notifications", notification("ntf_1", "c1")]] },
@@ -102,7 +106,7 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
 
   const count = async (table: string): Promise<number> => (await (harness().db as Db).select().from(harness().tables[table]!)).length
 
-  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "inbox", "approvals", "notifications", "apiKeys", "webhookDeliveries"] as const)("a hold stops the %s prune until it is released", async (name) => {
+  it.each(["jobs", "jobProgress", "idempotency", "audit", "outboxTable", "workflowSignals", "workflowInstances", "temporal", "sequence", "quota", "quotaReceipts", "inbox", "approvals", "notifications", "apiKeys", "webhookDeliveries"] as const)("a hold stops the %s prune until it is released", async (name) => {
     const { db, tables, holds: store, prunes } = harness()
     const found = cases().find((entry) => entry.name === name)!
     await harness().reset()

@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage", "0024_notifications"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage", "0024_notifications", "0025_quotas"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -36,6 +36,8 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "temporal_revisions",
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
+  quotaWindows: "quota_windows",
+  quotaReceipts: "quota_receipts",
   serviceAccounts: "service_accounts",
   apiKeys: "api_keys",
   machineIdentityClaims: "machine_identity_claims",
@@ -399,6 +401,25 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAt),
   ])
 
+  const quotaWindows = table(names.quotaWindows, {
+    bucket: text("bucket").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    quotaKey: text("quota_key").notNull(),
+    used: bigintNumber("used").notNull(),
+    resetAtMs: bigintNumber("reset_at_ms").notNull(),
+  }, (t) => [check(`${names.quotaWindows}_used_check`, sql.raw("used >= 0")), index(`${names.quotaWindows}_reset_idx`).on(t.resetAtMs)])
+
+  const quotaReceipts = table(names.quotaReceipts, {
+    receiptKey: text("receipt_key").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    bucket: text("bucket").notNull(),
+    amount: bigintNumber("amount").notNull(),
+    quotaLimit: bigintNumber("quota_limit").notNull(),
+    used: bigintNumber("used").notNull(),
+    resetAtMs: bigintNumber("reset_at_ms").notNull(),
+    released: integer("released").notNull(),
+  }, (t) => [index(`${names.quotaReceipts}_reset_idx`).on(t.resetAtMs)])
+
   const sequences = table(names.sequences, {
     scopeId: text("scope_id").notNull(),
     name: text("name").notNull(),
@@ -613,7 +634,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, auditChainHeads, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, auditChainHeads, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, quotaWindows, quotaReceipts, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceGate, governanceRequests, governanceSubjectKeys }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -639,6 +660,8 @@ export const xonavaTemporalHeads: PgFrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: PgFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: PgFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: PgFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaQuotaWindows: PgFrameworkSchema["quotaWindows"] = defaults.quotaWindows
+export const xonavaQuotaReceipts: PgFrameworkSchema["quotaReceipts"] = defaults.quotaReceipts
 export const xonavaServiceAccounts: PgFrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
 export const xonavaApiKeys: PgFrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: PgFrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims
