@@ -28,7 +28,7 @@ function build(entityPagination: Record<string, unknown> | undefined, runtimePag
     entity: { name: "page", primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, version: { type: "number" } } },
     entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
     routes: { create: false, update: false, delete: false },
-    listDefaults: { sortColumn: "id" }, sortableColumns: ["id"],
+    listDefaults: { sortColumn: "id" }, sortableColumns: ["id"], filterableColumns: ["id"],
     validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
     ...(entityPagination ? { pagination: entityPagination } : {}),
   } as never)
@@ -121,6 +121,28 @@ describe("CRUD() with runtime defaults", () => {
     expect((await list(build(undefined, undefined, false, { queryLimits: { maxSortJsonBytes: 5 } }).handlers, `?sorting=${encodeURIComponent('[{"id":"id"}]')}`)).status).toBe(400)
     expect((await list(build(undefined, undefined, false, { queryLimits: { maxCount: 24 } }).handlers)).status).toBe(400)
     expect((await list(build(undefined, undefined, false, { queryLimits: { maxCount: 25 } }).handlers)).status).toBe(200)
+  })
+
+  it("lets a raised limit through every step: the parser, the plan check and the repository", async () => {
+    const wide = (count: number) => encodeURIComponent(JSON.stringify({ logic: "OR", conditions: Array.from({ length: count }, (_, index) => ({ field: "id", operator: "eq", value: `r${index}` })) }))
+    const values = (count: number) => encodeURIComponent(JSON.stringify({ conditions: [{ field: "id", operator: "in", value: Array.from({ length: count }, (_, index) => `r${index}`) }] }))
+    let deep: Record<string, unknown> = { field: "id", operator: "eq", value: "r01" }
+    for (let level = 0; level < 8; level += 1) deep = { logic: "AND", conditions: [deep, { field: "id", operator: "eq", value: "r01" }] }
+    const nested = encodeURIComponent(JSON.stringify(deep))
+    const raised = build(undefined, undefined, false, { queryLimits: { maxPredicateNodes: 80, maxPredicateDepth: 9, maxOrBranches: 60, maxInValues: 150 } })
+    const standard = build(undefined, undefined)
+    for (const query of [wide(60), values(150), nested]) {
+      expect((await list(raised.handlers, `?filters=${query}`)).status, query.slice(0, 60)).toBe(200)
+      expect((await list(standard.handlers, `?filters=${query}`)).status, query.slice(0, 60)).toBe(400)
+    }
+    for (const query of [wide(61), values(151)]) expect((await list(raised.handlers, `?filters=${query}`)).status).toBe(400)
+    expect(raised.repository.findMany.mock.lastCall![0]).toMatchObject({ budget: { maxPredicateNodes: 80, maxPredicateDepth: 9, maxOrBranches: 60, maxInValues: 150, maxProjectionFields: 50 } })
+  })
+
+  it("never narrows the repository's own check below what the framework adds", async () => {
+    const lowered = build(undefined, undefined, false, { queryLimits: { maxProjectionFields: 1, maxInValues: 2 } })
+    expect((await list(lowered.handlers)).status).toBe(200)
+    expect(lowered.repository.findMany.mock.lastCall![0]).not.toHaveProperty("budget")
   })
 
   it("counts a route by the application's rate limit when the entity has none", async () => {

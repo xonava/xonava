@@ -131,6 +131,7 @@ export function isContentNode(node: ContractNode): node is ContractContentNode {
 
 const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/
 const MAX_MEDIA_TYPES = 16
+const TOO_LARGE_STATUS = 413
 const MAX_BRANCHES = 64
 
 function content(kind: "binary" | "text", options: ContractContentOptions<readonly [string, ...string[]]>): ContractNode {
@@ -146,7 +147,7 @@ function content(kind: "binary" | "text", options: ContractContentOptions<readon
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new ConfigurationError(`${kind}() maxBytes must be a positive integer.`)
   if (lengthRequired !== undefined && typeof lengthRequired !== "boolean") throw new ConfigurationError(`${kind}() lengthRequired must be a boolean.`)
   if (tooLarge !== undefined && tooLarge !== 400 && tooLarge !== 413) throw new ConfigurationError(`${kind}() tooLarge must be 400 or 413.`)
-  return { kind, mediaTypes: Object.freeze([...mediaTypes].sort()), maxBytes, lengthRequired: lengthRequired === true, tooLarge: tooLarge ?? 413 }
+  return { kind, mediaTypes: Object.freeze([...mediaTypes].sort()), maxBytes, lengthRequired: lengthRequired === true, tooLarge: tooLarge ?? TOO_LARGE_STATUS }
 }
 
 /** A branch of a `oneOf`: an object that holds the discriminator property. */

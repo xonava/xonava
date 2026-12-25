@@ -1,3 +1,4 @@
+import {DEFAULT_MAX_PAGE_SIZE} from "../drizzle-shared/pagination"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
 import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
@@ -170,7 +171,7 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
   // conditionalAbacUpdate: updateOneWhere ANDs the compiled predicate into the single UPDATE statement.
   // transactionTimeouts: session max_execution_time/innodb_lock_wait_timeout plus a KILL QUERY watchdog,
   // which needs a pool to send KILL from a separate connection.
-  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,durableCodecs:true,...(args.fieldEncryption?{fieldEncryption:args.fieldEncryption}:{}),returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.savepoint":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,durableCodecs:true,...(args.fieldEncryption?{fieldEncryption:args.fieldEncryption}:{}),returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??DEFAULT_MAX_PAGE_SIZE,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.savepoint":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
   // The semantic batch opens its own transaction, so only the provider outside one offers it.
   const capabilities:PersistenceCapabilities=args.auditInline!==undefined&&args.auditSealer!==undefined?{...baseCapabilities,auditInlineLink:true}:baseCapabilities
   const rootCapabilities:PersistenceCapabilities={...capabilities,semanticAtomicBatch:true}

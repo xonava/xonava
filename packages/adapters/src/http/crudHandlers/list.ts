@@ -36,7 +36,7 @@ import { DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE } from "@xonava/core/entity"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
-import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
+import { DEFAULT_QUERY_BUDGET, type QueryBudget, assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
   buildStructuralScope,
   deriveSecurityCachePartition,
@@ -128,6 +128,11 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(queryLimits)
+  // The request is held to `queryBudget` before it gets here. The repository's own check only has to let a raised limit through; a
+  // lowered one would refuse the columns the framework adds itself.
+  const repositoryBudget = (Object.keys(DEFAULT_QUERY_BUDGET) as (keyof QueryBudget)[]).some((key) => queryBudget[key] > DEFAULT_QUERY_BUDGET[key])
+    ? compileQueryBudget(Object.fromEntries(Object.entries(DEFAULT_QUERY_BUDGET).map(([key, value]) => [key, Math.max(value, queryBudget[key as keyof QueryBudget])])))
+    : undefined
   // A full-text list asks its SearchPort for the matching keys and reads only those rows, under the same structural, ABAC and
   // caller predicates as any list. The keys travel as one `in` list, so the port may never return more than the plan allows.
   const searchPort = options.searchStrategy?.kind === "fullText" ? options.searchPort : undefined
@@ -382,6 +387,7 @@ export function createListHandler<
             ...(sort ? { sort } : {}),
             ...(repositoryProjection ? { projection: repositoryProjection } : {}),
             ...(input.query.consistency ? { consistency: input.query.consistency } : {}),
+            ...(repositoryBudget ? { budget: repositoryBudget } : {}),
             pagination: cursorConfig
               ? { kind: "cursor", direction: cursorPayload?.direction ?? "after", ...(cursorPayload ? { values: cursorPayload.values } : {}), limit: input.query.limit ?? input.query.pageSize }
               : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, ...(totalsPlan.repositoryTotal ? { includeTotal: true } : {}), ...(totalsPlan.probeNextPage ? { probeNextPage: true } : {}) },

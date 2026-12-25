@@ -160,7 +160,7 @@ export function predicateFromFilterCondition(
   condition: unknown,
   allowedFields?: string[],
   fieldMetaMap?: Record<string, FilterFieldMeta>,
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   if (!isRecord(condition) || typeof condition.field !== "string" || condition.field.length === 0) {
     throw new ValidationError("Filter condition must include a non-empty field")
@@ -212,15 +212,19 @@ export function predicateFromFilterCondition(
     return value === undefined ? predicate : { ...predicate, value }
 }
 
-const MAX_NESTING_DEPTH = DEFAULT_QUERY_BUDGET.maxPredicateDepth
-const MAX_CONDITIONS = DEFAULT_QUERY_BUDGET.maxPredicateNodes
+/** What one filter may be, before it is a query plan. `maxPredicateDepth` and `maxPredicateNodes` are the entity's `queryLimits`. */
+export interface FilterGroupLimits {
+  maxFilterValueBytes?: number
+  maxPredicateDepth?: number
+  maxPredicateNodes?: number
+}
 
 export function predicateFromFilterGroup(
   group: FilterGroup,
   allowedFields?: string[],
   fieldMetaMap?: Record<string, FilterFieldMeta>,
   depth = 0,
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   const state = { count: 0 }
   return parseFilterGroup(group, allowedFields, fieldMetaMap, depth, state, limits)
@@ -232,10 +236,10 @@ function parseFilterGroup(
   fieldMetaMap?: Record<string, FilterFieldMeta>,
   depth = 0,
   state: { count: number } = { count: 0 },
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   if (!isRecord(group)) throw new ValidationError("Filter group must be an object")
-  if (depth > MAX_NESTING_DEPTH) throw new ValidationError("Filter nesting depth exceeds the maximum")
+  if (depth > (limits?.maxPredicateDepth ?? DEFAULT_QUERY_BUDGET.maxPredicateDepth)) throw new ValidationError("Filter nesting depth exceeds the maximum")
   if (group.logic !== undefined && group.logic !== "AND" && group.logic !== "OR") {
     throw new ValidationError("Filter group logic must be AND or OR")
   }
@@ -245,14 +249,15 @@ function parseFilterGroup(
   if (group.search !== undefined && typeof group.search !== "string") {
     throw new ValidationError("Filter search must be a string")
   }
+  const maxConditions = limits?.maxPredicateNodes ?? DEFAULT_QUERY_BUDGET.maxPredicateNodes
   const conditions: unknown[] = Array.isArray(group.conditions) ? group.conditions : []
 
   const predicates: PredicateNode[] = []
 
   if (conditions.length > 0) {
     for (const condition of conditions) {
-      if (++state.count > MAX_CONDITIONS) {
-        throw new ValidationError(`Filter condition count exceeds the maximum of ${MAX_CONDITIONS}`)
+      if (++state.count > maxConditions) {
+        throw new ValidationError(`Filter condition count exceeds the maximum of ${maxConditions}`)
       }
       if (isFilterGroup(condition)) {
         const nested = parseFilterGroup(condition, allowedFields, fieldMetaMap, depth + 1, state, limits)
@@ -302,12 +307,11 @@ export function searchToPredicate(
     : Predicate.or(...predicates)
 }
 
-export interface SearchLimits {
+export interface SearchLimits extends FilterGroupLimits {
   maxSearchBytes?: number
   maxSearchableColumns?: number
   minSearchChars?: number
   maxFilterJsonBytes?: number
-  maxFilterValueBytes?: number
 }
 
 function parseFiltersObject(filters: string, limits: SearchLimits): Record<string, unknown> {
