@@ -26,6 +26,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./drizzle-mysql` | `drizzle-orm mysql2` |
 | `./drizzle-d1` | `drizzle-orm` (needs a Cloudflare runtime that provides a D1 binding) |
 | `./libsql` | `drizzle-orm @libsql/client` (used with `./drizzle-d1`) |
+| `./live-node` | `ws` |
 | `./express` | `express` (TypeScript users also add `@types/express`) |
 | `./fastify` | `fastify` |
 | `./hono` | `hono` (4 or 5) |

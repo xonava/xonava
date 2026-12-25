@@ -63,6 +63,7 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/resilience` | Retry, circuit-breaker and bulkhead policy |
 | `@xonava/core/rules` | Deterministic, versioned, and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
+| `@xonava/core/live` | Live updates: signals to connected clients over an authorized connection, and the bus between processes |
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/secrets` | Opaque secret contract |

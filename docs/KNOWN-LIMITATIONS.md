@@ -790,3 +790,23 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   is seen by the later part only.
 - The schedule exclusion provider reads the calendar in one time zone, set on the provider. Schedules in several zones that
   need their own local date need one provider each.
+
+## Live updates (0.14)
+
+- **Signals can be lost and repeated.** There is no replay. A client reads everything again after a `gap` and after connecting.
+- **A lost permission stays in use until the next check** (at most two times `recheckMs`), unless the application calls
+  `revokeLiveConnections`. The recheck sees only what `resolveContext` and `authorize` see: a session trusted until it expires is not
+  noticed as ended.
+- **Whoever may subscribe learns when something changed.** Equal answers hide whether a topic or record exists, but the time an
+  `authorize` function takes is not hidden.
+- **Limits are per process**, the one per caller included. Anonymous callers cannot connect.
+- **A check that ignores its `signal` goes on running** after its time limit. Its connection is closed; its work is not stopped.
+- **The PostgreSQL bus** sends every message to every process. It is not for high rates: PostgreSQL has one notification queue for the
+  whole server, and commits that notify wait for each other. It does not work through a transaction pooler. Every role that can connect
+  to the database can notify on the channel, and so can end connections.
+- **On Cloudflare** the bytes that wait for a slow client are not known, so `outboundBytes` is not enforced. The rate limit of a client
+  starts again after hibernation. One object serves one scope, with a soft limit of 1,000 requests per second. The adapter is proven in
+  the local runtime (workerd through Miniflare), hibernation included, and not on deployed Workers. In that runtime the client saw a
+  close that comes from a revocation or an alarm about ten seconds late, also without this adapter. Nothing is sent on the connection
+  in that time. Whether a deployed Worker behaves the same is not known.
+- There is no adapter for MySQL as a bus, and none for a message broker.

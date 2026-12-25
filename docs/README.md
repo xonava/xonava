@@ -22,6 +22,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 - [Find slow and repeated queries](guides/find-slow-queries.md): per-route statement statistics and index advice
 - [Access through related rows](guides/access-through-related-rows.md): "only the appointments you are assigned to", through a link table
 - [libSQL](guides/libsql.md): the D1 stores on a libSQL file or server
+- [Live updates](guides/live-updates.md): tell connected clients that something changed, on Node and Cloudflare
 - [Business calendar](guides/business-calendar.md): business days, working hours and deadlines in any time zone
 - [Roadmap](ROADMAP.md): what shipped by release, the pace, and what comes next (0.13 and beyond)
 - [Changelog](../CHANGELOG.md): notable changes by release

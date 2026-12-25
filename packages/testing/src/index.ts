@@ -43,6 +43,8 @@ export type {
   AtomicRollbackContractOptions,
   TenantOccContractOptions,
 } from "./contracts/shared-conformance"
+export { runLiveBusContractTests } from "./contracts/live-bus"
+export type { LiveBusHarness } from "./contracts/live-bus"
 export { runSecretProviderConformanceTests } from "./contracts/secret-provider"
 export type { SecretProviderHarness } from "./contracts/secret-provider"
 export { machineIdentityRequest, runMachineIdentityContractTests, type MachineIdentityContractHarness } from "./machine-identity-contracts"
