@@ -5,7 +5,7 @@ import { JobIdempotencyConflictError, PermanentJobError, type JobDefinition, typ
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
 import { settingsWithDefaults, type SettingRules } from "../domain/settings"
-import { MAX_DELIVERY_RETRY_DELAY_MS } from "../events/durability/delivery"
+import { MAX_BACKOFF_DELAY_MS } from "../resilience/backoff"
 import type { FieldEncryption } from "../encryption/fieldEncryption"
 import { createDurableExecutionAuthority } from "../security/durableExecutionAuthority"
 import { signWebhook } from "./signature"
@@ -40,10 +40,10 @@ export type ResolvedWebhookPolicy = Required<WebhookDeliveryPolicy>
 
 export const WEBHOOK_DELIVERY_RULES: SettingRules<WebhookDeliveryPolicy> = Object.freeze({
   maxAttempts: { default: 8, min: 1, max: MAX_ATTEMPT_HISTORY },
-  delayMs: { default: 5_000, min: 1, max: MAX_DELIVERY_RETRY_DELAY_MS },
+  delayMs: { default: 5_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
   backoffMultiplier: { default: 4, min: 1, max: 100 },
-  maxDelayMs: { default: 6 * 3_600_000, min: 1, max: MAX_DELIVERY_RETRY_DELAY_MS },
-  maxRetryAfterMs: { default: 3_600_000, min: 1, max: MAX_DELIVERY_RETRY_DELAY_MS },
+  maxDelayMs: { default: 6 * 3_600_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
+  maxRetryAfterMs: { default: 3_600_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
   autoPauseAfter: { default: 20, min: 1, max: 10_000 },
   timeoutMs: { default: 15_000, min: 1, max: 600_000 },
   maxEndpointsPerTenant: { default: 20, min: 1, max: 100 },
