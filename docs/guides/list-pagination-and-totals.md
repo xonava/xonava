@@ -57,8 +57,8 @@ it is refused at the first request with a message that says so, rather than coun
 ## Deep pages
 
 `maxOffset` (default 10 000 rows) is the deepest row an offset page may start at: page `p` of size `s` starts at `(p - 1) * s`.
-A deeper page is refused with a 400, because the database still reads and discards every skipped row. If an entity also sets
-`queryLimits.maxOffset` (or a public list sets its `limits.maxOffset`), the tighter limit applies. To read further than the limit,
+A deeper page is refused with a 400, because the database still reads and discards every skipped row. If a public list also sets
+its `limits.maxOffset`, the tighter limit applies. To read further than the limit,
 page by cursor, which costs the same on the millionth row as on the first.
 
 ## What changed in 0.9
@@ -67,4 +67,14 @@ The default total is now `"bounded"`, and `maxOffset` now defaults to 10 000. To
 `pagination: { strategy: "offset", total: "exact", maxOffset: <your limit> }`. Responses that carry `rowCount` still do; they now
 also carry `rowCountCapped`.
 
-Every performance setting, with its default and where it is set, is in the [settings reference](../reference/settings.md).
+## One setting for all lists
+
+Set `defaults.pagination` on the runtime. Every offset list takes it, and an entity overrides each value on its own:
+
+```ts
+const runtime = { ...services, defaults: { pagination: { pageSize: 25, totalCap: 5_000 } } }
+```
+
+`pageSize` is 10 and `maxPageSize` is 100 unless you change them. A page never has more than 100 rows.
+
+Every setting, with its default, its range and where it is set, is in the [settings reference](../reference/settings.md).

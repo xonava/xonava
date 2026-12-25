@@ -395,6 +395,13 @@ None at present.
 - **`includeLimits.keysPerQuery` and `includeLimits.pageSize`** (default and ceiling 100, the repository's limits) set the keys per `in` lookup and the related rows per page; lower values send more, smaller statements, each counted in `maxQueries`.
 - **Not done in 0.9.** (1) Request bodies are still parsed before authentication, because the CSRF and body-check order is specified and tested (TM8) and moving it changes which error a refused caller sees; it needs a decision on that order. (2) MySQL create, update and claims keep their read-backs and per-row statements (no `RETURNING`), and the D1 and MySQL schedule claims keep their statement counts. (3) Canonical JSON still takes its passes.
 
+### Settings (0.15)
+
+- **What `defaults` covers.** The runtime's `defaults` hold cache, rate limit, pagination, query limits and includes. Every other setting has one place. `defaults` never turn a cache on.
+- **Page size.** A page holds at most 100 rows. The setting can only lower it.
+- **What the check proves.** `verify` reads every number from the source and refuses one without a class. It compares a range with the code where the code names the default, the smallest and the largest value together. A range that is checked by hand-written conditions is copied into `docs/governance/settings.json` and covered by the tests of that part only.
+- **The CLI does not print settings.** `describeSettings()` does, because the CLI does not load the entities of an application.
+
 ### Settings (0.9)
 
 - **One reference table.** Every setting, its default, its range and where it is set is in [settings](reference/settings.md), written from the source code. A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.

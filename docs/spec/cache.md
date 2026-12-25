@@ -28,7 +28,7 @@ A CRUD cache MUST use per-entity and per-row invalidation instead of the tenant-
 
 ### Choosing what is cached
 
-An entity's cache section MAY turn the cache off for one read route (`list: false`, `detail: false`), set the expiry of one route (`list.ttlMs`, `detail.ttlMs`) and set a size limit (`maxEntryBytes`). Each is enforced by the core cache service and the read routes, so it MUST mean the same over every adapter, and no adapter takes an option for it. An unknown key, a value that is not a positive safe integer, and a section that turns both routes off MUST be refused when the entity is defined. Omitted settings change nothing.
+The runtime's `defaults.cache` gives `ttlMs` and `maxEntryBytes` for every entity that has a cache section; it never turns a cache on. An entity's cache section MAY turn the cache off for one read route (`list: false`, `detail: false`), set the expiry of one route (`list.ttlMs`, `detail.ttlMs`) and set a size limit (`maxEntryBytes`). Each is enforced by the core cache service and the read routes, so it MUST mean the same over every adapter, and no adapter takes an option for it. An unknown key, a value that is not a positive safe integer, and a section that turns both routes off MUST be refused when the entity is defined. Omitted settings change nothing.
 
 - A route that is off MUST read fresh data and MUST NOT call the cache adapter for its answers. A rate limit that counts in the same adapter is separate and stays.
 - Writes MUST keep advancing the tags of both routes, also when one is off: during a rolling deployment a process of the previous version may still hold its answers.

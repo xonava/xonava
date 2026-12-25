@@ -297,6 +297,23 @@ table. Apply it also when you do not use [quotas](quotas.md).
 | MySQL      | `0027_quotas.sql`  | After `0026`                          |
 | D1, libSQL | `0026_quotas.sql`  | After `0025`                          |
 
+**Settings have one name each.** A time ends in `Ms`, a size ends in `Bytes`, a limit starts with `max`. Rename:
+
+| Where | Before | Now |
+|-------|--------|-----|
+| `new CacheService()` | `defaultTtlMs` | `ttlMs` |
+| `validation` of a write handler | `bodyMaxBytes` | `maxBodyBytes` |
+| entity | `queryLimits.maxOffset` | `pagination.maxOffset` |
+| `limits` of a live endpoint | `connections`, `connectionsPerPrincipal`, `subscriptionsPerConnection` | `maxConnections`, `maxConnectionsPerPrincipal`, `maxSubscriptionsPerConnection` |
+| `limits` of a live endpoint | `inboundBytes`, `inboundMessagesPer10s`, `outboundBytes` | `maxInboundBytes`, `maxInboundMessagesPer10s`, `maxOutboundBytes` |
+| `createWebhookReceiver()` and a custom verifier | `toleranceSeconds: 300` | `toleranceMs: 300_000` |
+| body of the webhook secret rotation | `overlapSeconds: 3600` | `overlapMs: 3_600_000` |
+| `createDrizzleMySqlPersistenceProvider()` | `maxPageSize` | `limits.maxPageSize` |
+
+**More values are checked.** Every setting now has a range, and an unknown name is refused when the application starts. The message
+names the allowed range. All names and ranges are in the [settings reference](../reference/settings.md). The new `defaults` of the
+runtime set a value once for all entities.
+
 ### Upgrading to 0.14.0: from 0.13.x
 
 Apply one migration before deploying; the schema version check lists it. It creates `framework_notifications` and
