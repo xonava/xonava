@@ -317,6 +317,14 @@ describe("where a statement runs", () => {
     expect(results.map((error) => (error as Error).message)).toEqual(["failed", "failed", "failed", "failed"])
   })
 
+  it("a loop of local calls lets timers run", async () => {
+    let fired = false
+    setTimeout(() => { fired = true }, 0)
+    let calls = 0
+    while (!fired && calls < 10_000) { await db.prepare("SELECT 1").all(); calls += 1 }
+    expect(fired).toBe(true)
+  })
+
   it("does not take a truthy value for the declaration", async () => {
     const { client: remote, calls } = scripted()
     await createLibsqlDatabase(remote, { singleNode: "false" as never }).prepare("SELECT 1").all()

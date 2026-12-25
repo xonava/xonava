@@ -139,10 +139,16 @@ async function check(client: LibsqlClient): Promise<LocalFile> {
 const LOCK_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED"])
 const isLockFailure = (error: unknown): boolean => LOCK_CODES.has(String((error as { code?: unknown } | null)?.code))
 
-/** The calls of one local client, in turn. They block the process while they run, so waiting for each other costs nothing. */
+/** Lets timers and sockets run. */
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve) })
+
+/**
+ * The calls of one local client, in turn. They block the process while they run, so waiting for each other costs nothing. A local call
+ * never waits for the event loop by itself: without the yield, a loop of calls would keep every timer and request from running.
+ */
 const turns = new WeakMap<LibsqlClient, Promise<unknown>>()
 function inTurn<T>(client: LibsqlClient, work: () => Promise<T>): Promise<T> {
-  const turn = (turns.get(client) ?? Promise.resolve()).then(work)
+  const turn = (turns.get(client) ?? Promise.resolve()).then(yieldToEventLoop).then(work)
   turns.set(client, turn.catch(() => undefined))
   return turn
 }
