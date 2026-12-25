@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import { createVerifiedScopeResolution } from "@xonava/core/security"
 import { bindEntity, bindRoute, type UnboundRuntime } from "../routeBindings"
-import { applicationWorld, mutationOf, ordersWith, publicRead, readOf, LIMIT } from "./applicationFixture"
+import { CRUD } from "../crud"
+import { applicationWorld, mutationOf, ordersWith, publicRead, readOf, LIMIT, send } from "./applicationFixture"
 
 const orders = ordersWith()
 let runtime: UnboundRuntime
@@ -68,5 +69,21 @@ describe("bindEntity", () => {
     expect(() => bindEntity(runtime, ordersWith({ routes: { detail: false } }), { path: "/a", publicRoutes: ["detail"] })).toThrow("publicRoutes names detail, which the entity turns off")
     expect(() => bindEntity(runtime, { ...orders } as never, { path: "/a" })).toThrow("defineEntity()")
     expect(() => bindEntity(runtime, ordersWith({ routes: { list: false, detail: false, create: false, update: false, delete: false } }), { path: "/a" })).toThrow("turns every route off")
+  })
+})
+
+describe("a binding that changes after its handler was built", () => {
+  it("does not open a private list, nor serve a public one as private", async () => {
+    const { runtime } = applicationWorld()
+    const catalog = ordersWith({ publicRead, rateLimit: { list: LIMIT } })
+    const anonymous = () => send("GET", "/orders", { user: undefined })
+    const isPrivate = bindEntity(runtime, catalog, { path: "/orders" }), isPublic = bindEntity(runtime, catalog, { path: "/orders", publicRoutes: ["list"] })
+    for (const [from, to] of [[isPrivate, isPublic], [isPublic, isPrivate]] as const) {
+      const routeBindings = { ...from.requestNormalization.routeBindings } as Record<string, unknown>
+      const { list } = CRUD(catalog, { ...from, requestNormalization: { ...from.requestNormalization, routeBindings } } as never)
+      expect((await list(anonymous())).status).toBe(from === isPublic ? 200 : 401)
+      routeBindings.list = to.requestNormalization.routeBindings.list
+      expect((await list(anonymous())).status).toBe(500)
+    }
   })
 })

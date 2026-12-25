@@ -93,6 +93,27 @@ describe("createApplication", () => {
     expect((await handle(send("PATCH", "/orders/1", { body: { title: "x" }, version: 1 }))).status).toBeGreaterThanOrEqual(400)
     expect(world.rows().get("1")!.title).toBe("a")
   })
+
+  it("holds one entity to its own page limits, and shows its protected fields and examples in the document", async () => {
+    const limited = everything(world, { entities: { orders: { definition: orders, path: "/orders", pagination: { maxOffset: 1 }, update: { protectedFields: ["title"] }, examples: { record: { example: { id: "example-1", tenantId: "t1", owner: "alice", title: "x", version: 1 } } } } } })
+    const page = "/orders?page=2&pageSize=2"
+    expect((await limited.handle(send("GET", page))).status).toBe(400)
+    expect((await everything(world).handle(send("GET", page))).status).toBe(200)
+    expect(JSON.stringify(limited.openapi)).toContain("example-1")
+    const patch = (application: any) => Object.keys(application.openapi.components.schemas.OrderUpdateInput.properties)
+    expect(patch(everything(world))).toContain("title")
+    expect(patch(limited)).not.toContain("title")
+  })
+
+  it("uses the named scope resolver for every route when several fit", () => {
+    const { requestNormalization } = world.runtime
+    const [tenant] = [...requestNormalization.resolverBindings.values()]
+    const runtime = { ...world.runtime, requestNormalization: { ...requestNormalization, resolverBindings: new Map([["tenant", tenant], ["other", { ...tenant, key: "other" }]]) } }
+    expect(() => everything(world, { runtime })).toThrow("can all resolve one")
+    const { routes } = everything(world, { runtime, scopeResolvers: { tenant: "other" } })
+    expect(routes).toHaveLength(7)
+    for (const { binding } of routes) expect(binding.scopeResolution.resolverKey).toBe("other")
+  })
 })
 
 describe("the request handler of an application", () => {

@@ -3,6 +3,7 @@ import { contractSchema as s } from "../../openapi/contractSchema"
 import { defineRouteContract } from "../../openapi/routeContract"
 import type { CrudRuntime } from "../crud"
 import { createMutationHandler } from "../createMutationHandler"
+import { createReadHandler } from "../createReadHandler"
 import { defineMutation, isDefinedMutation, MAX_MUTATION_BODY_BYTES } from "../defineMutation"
 import { bindRoute } from "../routeBindings"
 import { applicationWorld, LIMIT, mutationOf, ordersWith, readOf, send, type ApplicationWorld } from "./applicationFixture"
@@ -97,6 +98,15 @@ describe("a mutation", () => {
 
   it("answers only what the output declares, with the declared status", async () => {
     expect(await serve(mutationOf(orders))()).toEqual({ status: 202, body: { id: "1", title: "new", version: 2 } })
+  })
+
+  it("needs the capability it names, and a read does too", async () => {
+    const capability = { skipCapabilityCheck: undefined, customCapabilityKey: "sales.rename" }
+    const mutation = mutationOf(orders, capability), read = readOf(orders, capability)
+    const rename = () => createMutationHandler(bindRoute(world.runtime, mutation), mutation)(send("POST", "/orders/1/rename", { body: { title: "n" } }), { params: Promise.resolve({ id: "1" }) })
+    const titled = () => createReadHandler(bindRoute(world.runtime, read), read)(send("GET", "/orders/titled/a"), { params: Promise.resolve({ title: "a" }) })
+    expect([(await rename()).status, (await titled()).status]).toEqual([403, 403])
+    expect(world.rows().get("1")!.title).toBe("a")
   })
 
   it("refuses input the contract does not declare", async () => {
