@@ -2,7 +2,7 @@ import { ConfigurationError } from "../../domain/errors"
 import type { SecretProvider, SecretReference } from "../../secrets/secrets"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { hmacSha256Hex } from "../../serialization/hmac"
-import type { AuditRecord } from "./audit"
+import { AUDIT_ERASED_TEXT, type AuditRecord } from "./audit"
 
 /**
  * Tamper-evident audit records (0.10). What this proves, what it does not, and the design are in docs/spec/audit-chain.md.
@@ -20,8 +20,6 @@ export const AUDIT_ACTIVATION_SCOPE = "@activation"
 /** Fields whose content may be erased without breaking the chain; each is covered by a salted keyed digest, not by its content. */
 export const AUDIT_ERASABLE_FIELDS = ["actorId", "resourceId", "oldValue", "newValue", "metadata", "reason"] as const
 export type AuditErasableField = (typeof AUDIT_ERASABLE_FIELDS)[number]
-/** What an erased text field holds; erased JSON fields hold null. */
-export const AUDIT_ERASED_TEXT = "[erased]"
 
 const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/
 const MIN_KEY_BYTES = 32
