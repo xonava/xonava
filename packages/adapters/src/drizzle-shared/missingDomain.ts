@@ -22,7 +22,7 @@ export function missingDomainError(error: unknown, database: FrameworkDatabase):
     const { code, errno, message, cause } = current as { code?: unknown; errno?: unknown; message?: unknown; cause?: unknown }
     const table = typeof message === "string" && (codes === undefined || codes.includes(code) || codes.includes(errno)) ? name.exec(message)?.[1] : undefined
     const domain = table === undefined ? undefined : FRAMEWORK_TABLE_DOMAINS[database].get(table)
-    if (domain !== undefined && domain !== "reference") {
+    if (domain !== undefined) {
       return new ConfigurationError(`The table ${table!} does not exist: the domain ${domain} was not applied to this database. Fix: run \`${addDomainsCommand([domain])}\`.`, { domain, table: table! })
     }
     current = cause

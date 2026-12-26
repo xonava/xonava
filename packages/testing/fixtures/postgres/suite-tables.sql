@@ -1,5 +1,4 @@
--- Domain reference. Tables no shipped store uses. The framework's own test suites and examples write to them.
-INSERT INTO framework_test.xonava_schema_version (migration_id) VALUES ('reference') ON CONFLICT (migration_id) DO NOTHING;
+-- Tables of the test suites. The framework does not ship them; no store of @xonava/adapters uses them.
 CREATE TABLE IF NOT EXISTS framework_test.audit (
   id text NOT NULL,
   tenant_id text NOT NULL,
@@ -63,4 +62,3 @@ CREATE TABLE IF NOT EXISTS framework_test.records (
   CONSTRAINT records_pkey PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS records_tenant_idx ON framework_test.records (tenant_id, id);
-INSERT INTO framework_test.xonava_schema_version (migration_id) VALUES ('reference/0001_baseline') ON CONFLICT (migration_id) DO NOTHING;
