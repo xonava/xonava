@@ -9,7 +9,7 @@ const { outboxEvents: outbox } = createD1FrameworkSchema()
 
 describe("D1 outbox appendMany", () => {
   let fixture: D1Fixture
-  beforeAll(async () => { fixture = await openShippedD1Database() })
+  beforeAll(async () => { fixture = await openShippedD1Database(["events"]) })
   afterAll(async () => { await fixture?.close() })
   defineOutboxAppendManyScenarios({
     label: "d1",

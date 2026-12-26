@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, pgHoldTables, type HeldBy } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
@@ -108,4 +109,6 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
     }
     return { jobId: row.job_id, attempt: row.attempt, sequence: Number(row.sequence), ...(row.percent === null ? {} : { percent: Number(row.percent) }), ...(row.checkpoint === null ? {} : { checkpoint: row.checkpoint }), updatedAt: new Date(row.updated_at).toISOString() }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }

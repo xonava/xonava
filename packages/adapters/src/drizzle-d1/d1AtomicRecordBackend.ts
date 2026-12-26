@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
@@ -118,4 +119,6 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     }
     throw new Error("D1 atomic-record batch exceeded retry budget")
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }

@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type { AuditRecord, AuditSealer, AuditSink, AuditSinkFactory } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { ConfigurationError } from "@xonava/core/domain"
@@ -42,6 +43,8 @@ export class DrizzleAuditSink implements AuditSink {
     })
     if (record.link === "transaction") queueAuditLink(this.transaction!, pgAuditInlineDialect, this.table, this.inline!, record)
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 export function createDrizzleAuditSinkFactory(

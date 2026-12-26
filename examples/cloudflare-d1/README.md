@@ -6,7 +6,7 @@ The [`hono-postgres`](../hono-postgres) application on a Cloudflare Worker and D
 | --- | --- |
 | `src/worker.ts` | The Worker entry point, with demo bearer tokens |
 | `src/app.ts` | D1 persistence and routes as a Hono app |
-| `src/migrate.ts`, `migrations/` | The framework's D1 migrator (`@xonava/adapters/migrate`), then the application's own migrations, one statement at a time |
+| `src/migrate.ts`, `migrations/` | The framework's D1 migrator (`@xonava/adapters/migrate`) for the domains the application uses, then the application's own migrations, one statement at a time |
 | `src/dev.ts` | Runs the bundled Worker on Miniflare with a local D1 database in `.state/` |
 | `scripts/bundle.mjs` | Bundles the Worker (`dist/worker.js`) and the local runner |
 | `wrangler.toml` | The deployment configuration |

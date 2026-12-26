@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs"
 import { jobFence, workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
-import { fileURLToPath } from "node:url"
 import { beforeEach, describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError, FencedOutError, ForbiddenError, StaleClaimError, createFencingToken, encodeExecutionScopeId, fencingResource } from "@xonava/core/domain"
 import { createAuthorizedExecutionPlan } from "@xonava/core/security"
@@ -12,7 +10,7 @@ import {
 } from "@xonava/adapters/drizzle-d1"
 import { assertLeaseBackendTime } from "../../drizzle-shared/fencedLeaseStore"
 import { createFakeD1, type FakeD1 } from "../../__tests__/support/fakeD1"
-import { applyFrameworkMigrations } from "./sqliteFixture"
+import { applyFrameworkMigrations, domainStatements } from "./sqliteFixture"
 
 let d1: FakeD1
 beforeEach(() => {
@@ -256,8 +254,8 @@ describe("D1 sequence store", () => {
 
 describe("D1 job progress store", () => {
   const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 1 }
-  // The shipped jobs table (migration 0010), with the one job the fence checks.
-  const JOBS_DDL = readFileSync(fileURLToPath(new URL("../../../../testing/fixtures/d1/migrations/0010_remaining_framework_tables.sql", import.meta.url)), "utf8").split("\n").find((line) => line.startsWith("CREATE TABLE IF NOT EXISTS jobs "))!
+  // The shipped jobs table, with the one job the fence checks.
+  const JOBS_DDL = domainStatements("jobs").find((line) => /^CREATE TABLE IF NOT EXISTS [`"]?jobs\b/.test(line))!
   const addJob = (leaseOffsetMs = 60_000, id = "j1", status = "running") => {
     d1.sqlite.exec(JOBS_DDL)
     d1.sqlite.exec(`INSERT INTO jobs (id, job_type, job_version, scope, payload, status, run_at, idempotency_scope, fingerprint, lease_owner, claim_token, attempts, lease_expires_at, created_at) VALUES ('${id}','t',1,'system','{}','${status}',0,'s','f','w1','tok',1, CAST(unixepoch('subsec')*1000 AS INTEGER) + ${leaseOffsetMs}, 0)`)

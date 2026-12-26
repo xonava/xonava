@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { domainStatements } from "../../drizzle-d1/__tests__/sqliteFixture"
 import { describe, expect, it } from "vitest"
 import { drizzle as d1 } from "drizzle-orm/d1"
 import { drizzle as mysql } from "drizzle-orm/mysql-proxy"
@@ -17,11 +17,7 @@ const schema = createD1FrameworkSchema()
 
 async function sqliteDatabase() {
   const binding = createFakeD1()
-  binding.sqlite.exec("CREATE TABLE xonava_schema_version (migration_id text PRIMARY KEY, applied_at_ms integer NOT NULL)")
-  for (const name of ["0022_data_governance", "0025_notifications"]) {
-    const sql = readFileSync(new URL(`../../../migrations/d1/${name}.sql`, import.meta.url), "utf8")
-    for (const line of sql.split("\n")) if (line.includes("framework_notification") || line.includes("framework_governance_holds")) binding.sqlite.exec(line)
-  }
+  for (const domain of ["base", "legal-holds", "notifications"]) for (const statement of domainStatements(domain)) binding.sqlite.exec(statement)
   return { binding, db: d1(binding as never) }
 }
 
@@ -77,7 +73,7 @@ describe("erasure", () => {
     ])
     await store.setPreference(owner("u1"), { type: "note", channel: "email", enabled: false }, "2030-01-01T00:00:00.000Z")
     await store.setPreference(owner("u2"), { type: "note", channel: "email", enabled: false }, "2030-01-01T00:00:00.000Z")
-    const counts = await createDrizzleD1GovernanceScrubber(db as never, { notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }).scrub({ tenantId: "t1", resources: input.resources ?? [], terms: input.terms ?? [] } as never)
+    const counts = await createDrizzleD1GovernanceScrubber(db as never, { schemaVersion: schema.schemaVersion, notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }).scrub({ tenantId: "t1", resources: input.resources ?? [], terms: input.terms ?? [] } as never)
     const left = ((await db.select({ id: schema.notifications.id }).from(schema.notifications)) as { id: string }[]).map((row) => row.id).sort()
     return { counts, left, choices: await db.select().from(schema.notificationPreferences) }
   }

@@ -37,7 +37,7 @@ describe("D1 job progress store differential", () => {
     })),
   }
 
-  beforeAll(async () => { fixture = await openShippedD1Database() })
+  beforeAll(async () => { fixture = await openShippedD1Database(["jobs"]) })
   afterAll(async () => { await fixture?.close() })
 
   defineJobProgressRegressions(driver)

@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
@@ -23,6 +24,8 @@ export class DrizzlePgSequenceStore implements SequenceStore, SequenceRetentionP
     const result = await this.db.query(`WITH gone AS (DELETE FROM ${sequences} WHERE (scope_id, name, period) IN (SELECT scope_id, name, period FROM ${sequences} WHERE name = $1 AND period < $2 AND ${notHeld(pgHoldTables(this.schema), { scope: `${sequences}.scope_id` })} LIMIT $3) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [name, beforePeriod, limit])
     return { deleted: Number(result.rows[0]?.deleted ?? 0) }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 /** DDL for this store in the given schema. */
 export function postgresSequenceSchemaSql(schema = "public"): string {

@@ -99,7 +99,7 @@ describe("D1 workflow store admin port", () => {
 
 describe("D1 workflow store version migration on a real SQLite engine", () => {
   let d1: FakeD1
-  beforeEach(() => { d1 = createFakeD1([]); applyFrameworkMigrations(d1); d1.sqlite.exec("ALTER TABLE framework_workflows ADD COLUMN authority TEXT") })
+  beforeEach(() => { d1 = createFakeD1([]); applyFrameworkMigrations(d1) })
   const store = () => new DrizzleD1WorkflowStore(d1 as never)
   const TENANT = { kind: "tenant", tenantId: "t1" } as const
   const registry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as object), v2: true }) }])

@@ -15,7 +15,7 @@ const { auditRecords: audit, auditChainMarkers: markers } = createPgFrameworkSch
 describe("PostgreSQL tamper-evident audit chain", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 16 })
   const db = drizzle(pool)
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["audit"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   // Records reach PostgreSQL through the persistence provider's semantic batch, the path an operation takes; the sealer is the provider's.
   const providers = new Map<AuditSealer | undefined, SemanticAtomicBatchProvider>()

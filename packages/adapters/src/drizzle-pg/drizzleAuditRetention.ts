@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { auditNotHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
@@ -50,6 +51,8 @@ export class DrizzlePgAuditRetention implements AuditRetentionPort {
     const result = await this.db.delete(this.table).where(sql`${this.id} = ANY(ARRAY(SELECT ${this.id} FROM ${this.table} WHERE ${expired}${extra === undefined ? sql`` : sql` AND ${extra}`} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
     return getAffectedRows(result)
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 export function createDrizzlePgAuditRetention(db: DrizzleSessionLike, table: AnyPgTable, chain?: PgAuditRetentionChain): AuditRetentionPort {

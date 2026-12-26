@@ -1,13 +1,9 @@
-import { readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration } from "../../fixtures/mysql/bootstrap.js"
-import { applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
 import { defineLifecycleDifferential, defineLifecycleRegressions, printCoverage, type JobStoreDifferentialDriver, type RawJobRow } from "../shared/jobStoreDifferential.js"
 import { defineJobFencing } from "../shared/fencingContracts.js"
@@ -60,16 +56,7 @@ describe("MySQL job store differential", () => {
     await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
-    const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
-    for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
-      const match = /^CREATE TABLE (?:IF NOT EXISTS )?(jobs|job_executions)\b/.exec(statement)
-      if (match) await pool.query(statement)
-    }
-    await applyMySqlJobScopeKeyMigration(pool)
-    await applyMySqlJobClaimOrderMigration(pool)
-    await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
-    // The dispatcher only claims jobs that carry execution authority, so the table needs the 0010 column (jobs only: no schedules or workflows here).
-    await pool.query("ALTER TABLE jobs ADD COLUMN authority MEDIUMTEXT NULL")
+    await applyShippedMySqlMigrations(pool, ["jobs"])
   })
   afterAll(async () => {
     printCoverage("mysql")

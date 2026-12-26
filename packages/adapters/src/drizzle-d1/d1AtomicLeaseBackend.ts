@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { uuidv7 } from "uuidv7"
 import type { LeaseResourceKey } from "@xonava/core/events"
 import { FencedLeaseStore, type AtomicLeaseBackend, type StoredLease } from "../drizzle-shared/fencedLeaseStore"
@@ -50,6 +51,8 @@ export class D1AtomicLeaseBackend implements AtomicLeaseBackend {
     const row = await this.database.prepare(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key = ?) AS lease, ${NOW_MS} AS now_ms`).bind(this.key(resource)).first<{ lease: string | null; now_ms: number }>()
     return { lease: row?.lease ? JSON.parse(row.lease) as StoredLease : null, backendNow: new Date(row!.now_ms) }
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 /** @param tableOrOptions a table name or `{tables?: {leases?}, maxRetries?}`. */

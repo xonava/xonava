@@ -4,8 +4,10 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { createDrizzleMySqlAuditChain, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { auditCommand, type InteractiveTransactionProvider, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
-import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
+import { mysqlCertificationUrl, openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
 import { defineAuditInlineScenarios, inlineKeyring, inlineSealer } from "../shared/auditInline.js"
+
+useOnlyMySqlDomains(["audit"])
 
 const { audit, auditChainMarkers: markers, auditChainHeads: heads } = createMySqlFrameworkSchema()
 

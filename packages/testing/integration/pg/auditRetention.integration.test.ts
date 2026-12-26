@@ -13,7 +13,7 @@ const { auditRecords: audit } = createPgFrameworkSchema({ schema: SCHEMA })
 
 describe("PostgreSQL audit retention", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["audit"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineAuditRetentionScenarios({
     label: "postgres",

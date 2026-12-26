@@ -4,8 +4,7 @@ Webhooks are in `@xonava/core/webhooks`. The rules they follow are in [the speci
 
 ## Before you start
 
-Apply the webhook migration of your database (PostgreSQL `0020_webhooks.sql`, MySQL `0022_webhooks.sql`, D1
-`0021_webhooks.sql`). You also need [field encryption](field-encryption.md) (signing secrets are sealed with it), a job
+Apply the `webhooks` domain (`xonava migrate apply` does it by default). You also need [field encryption](field-encryption.md) (signing secrets are sealed with it), a job
 store and dispatcher, the outbox relay, and an audit sink.
 
 ## The composition

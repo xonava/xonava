@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { ExecutionScopeId } from "@xonava/core/domain"
@@ -64,6 +65,8 @@ export class DrizzleMySqlSequenceStore implements SequenceStore, SequenceRetenti
       try { const [result] = await this.connection.query(sql, [name, beforePeriod, limit]); return { deleted: Number((result as { affectedRows?: number }).affectedRows ?? 0) } } catch (error) { if (!isMySqlDeadlock(error) || attempt >= 5) throw error }
     }
   }
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 /** DDL for this store, honouring the same database/table options as the store. */
 export function mysqlSequenceSchemaSql(options: DrizzleMySqlSequenceStoreOptions = {}): string { const t = resolveMySqlTables(MYSQL_SEQUENCE_STORE_TABLES, options); return MYSQL_SEQUENCE_SCHEMA_SQL.replace("EXISTS sequences(", `EXISTS ${t.sequences}(`) }

@@ -27,7 +27,7 @@ export const db = drizzle(database) // hand this to the drizzle-d1 stores and pr
 
 ## Apply the migrations
 
-libSQL uses the D1 migration files as they are. Pass the same database to the D1 migrator, and `xonava migrate` and `xonava doctor` work through it:
+libSQL uses the D1 migration files as they are, and takes the same `domains` choice ([persistence setup](persistence-setup.md#choose-the-domains-you-need)). Pass the same database to the D1 migrator, and `xonava migrate` and `xonava doctor` work through it:
 
 ```ts
 import { createD1SchemaMigrator } from "@xonava/adapters/migrate"

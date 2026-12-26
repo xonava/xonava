@@ -2,7 +2,9 @@ import {describe,expect,it} from "vitest"
 import { workflowFence } from "../../src/fence-fixtures"
 import {applyWorkflowStep} from "@xonava/core/workflow"
 import {DrizzleMySqlWorkflowStore} from "@xonava/adapters/drizzle-mysql"
-import {openMySqlFixture} from "./database.js"
+import {openMySqlFixture,useOnlyMySqlDomains} from "./database.js"
+
+useOnlyMySqlDomains(["workflows"])
 
 describe("workflow store",()=>{
   it("fences transitions and deduplicates signals",async()=>{

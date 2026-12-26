@@ -7,30 +7,40 @@ import { PG_FRAMEWORK_MIGRATIONS } from "../../drizzle-pg/schema/frameworkSchema
 import { retargetPgMigration } from "../pg"
 import { d1Statements, failureMessage, mysqlStatements, readShippedMigration, type MigrationDialect } from "../sources"
 
-const onDisk = (dialect: MigrationDialect): string[] => readdirSync(fileURLToPath(new URL(`../../../migrations/${dialect}`, import.meta.url))).filter((name) => name.endsWith(".sql")).map((name) => name.slice(0, -4)).sort()
+const root = (dialect: MigrationDialect): string => fileURLToPath(new URL(`../../../migrations/${dialect}`, import.meta.url))
+const onDisk = (dialect: MigrationDialect): string[] => readdirSync(root(dialect), { recursive: true }).map(String).filter((name) => name.endsWith(".sql")).map((name) => name.slice(0, -4)).sort()
 
 describe("shipped migration lists", () => {
   it("name exactly the files the package ships, per dialect, in file order", () => {
-    expect(onDisk("postgres")).toEqual([...PG_FRAMEWORK_MIGRATIONS])
-    expect(onDisk("mysql")).toEqual([...MYSQL_FRAMEWORK_MIGRATIONS])
-    expect(onDisk("d1")).toEqual([...D1_FRAMEWORK_MIGRATIONS])
+    expect(onDisk("postgres")).toEqual([...PG_FRAMEWORK_MIGRATIONS].sort())
+    expect(onDisk("mysql")).toEqual([...MYSQL_FRAMEWORK_MIGRATIONS].sort())
+    expect(onDisk("d1")).toEqual([...D1_FRAMEWORK_MIGRATIONS].sort())
   })
 
-  it("record themselves: every file from the version migration on inserts its own id", () => {
-    for (const [dialect, ids, version] of [["postgres", PG_FRAMEWORK_MIGRATIONS, "0006_schema_version"], ["mysql", MYSQL_FRAMEWORK_MIGRATIONS, "0007_schema_version"], ["d1", D1_FRAMEWORK_MIGRATIONS, "0006_schema_version"]] as const) {
-      for (const id of ids.slice(ids.indexOf(version))) expect(readShippedMigration(dialect, id, ids), `${dialect} ${id}`).toContain(`'${id}'`)
+  it("record the domain before its first table and the file after its last", () => {
+    for (const [dialect, ids] of [["postgres", PG_FRAMEWORK_MIGRATIONS], ["mysql", MYSQL_FRAMEWORK_MIGRATIONS], ["d1", D1_FRAMEWORK_MIGRATIONS]] as const) {
+      for (const id of ids) {
+        const source = readShippedMigration(dialect, id, ids)
+        const domain = id.split("/")[0]!
+        const marker = source.indexOf(`'${domain}'`), own = source.indexOf(`'${id}'`)
+        const creates = [...source.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)/gm)].map((match) => match.index)
+        expect(marker, `${dialect} ${id}`).toBeGreaterThan(0)
+        expect(own, `${dialect} ${id}`).toBeGreaterThan(Math.max(marker, ...creates))
+        // The base domain creates the table it is recorded in.
+        if (domain !== "base") expect(marker, `${dialect} ${id}`).toBeLessThan(Math.min(...creates))
+      }
     }
   })
 })
 
 describe("readShippedMigration", () => {
   it("reads a shipped file and refuses anything else, whatever it looks like", () => {
-    expect(readShippedMigration("postgres", "0001_framework", PG_FRAMEWORK_MIGRATIONS)).toContain("CREATE SCHEMA")
-    for (const id of ["../0001_framework", "0001_framework.sql", "9999_missing", "", "0001_framework\u0000", "/etc/passwd", "0001_FRAMEWORK"]) {
+    expect(readShippedMigration("postgres", "base/0001_baseline", PG_FRAMEWORK_MIGRATIONS)).toContain("CREATE SCHEMA")
+    for (const id of ["../base/0001_baseline", "base/../base/0001_baseline", "base/0001_baseline.sql", "0001_baseline", "base/9999_missing", "", "base/0001_baseline\u0000", "/etc/passwd", "base/0001_BASELINE"]) {
       expect(() => readShippedMigration("postgres", id, PG_FRAMEWORK_MIGRATIONS), id).toThrow(/Unknown postgres framework migration/)
     }
-    // An id that is well formed but not in the list this build ships is refused, even when a file of that name exists in another dialect.
-    expect(() => readShippedMigration("postgres", "0003_schedule_next_run_nullable", PG_FRAMEWORK_MIGRATIONS)).toThrow(/Unknown/)
+    // A well-formed id of a file that exists is still refused when the build's list does not name it.
+    expect(() => readShippedMigration("postgres", "cache/0001_baseline", ["base/0001_baseline"])).toThrow(/Unknown/)
   })
 
   it("never echoes an unsafe id back verbatim", () => {

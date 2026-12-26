@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { withoutNul } from "../drizzle-shared/withoutNul"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
@@ -777,6 +778,8 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       return historyFailure(error)
     }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 export function createDrizzleJobStore(db: DrizzleSessionLike, config: DrizzleJobStoreConfig): DrizzleJobStore {

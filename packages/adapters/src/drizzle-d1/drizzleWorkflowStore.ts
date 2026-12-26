@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
@@ -206,4 +207,6 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{ return decodeSignal(await this.db.prepare("SELECT id,instance_id,name,payload,delivered_at_ms FROM framework_workflow_signals WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1").bind(instanceId,name).first()) }
   /** The receipt with this id for this instance, pending or consumed. */
   async getSignalById(instanceId:string,signalId:string):Promise<WorkflowSignal|null>{ return decodeSignal(await this.db.prepare("SELECT id,instance_id,name,payload,delivered_at_ms FROM framework_workflow_signals WHERE instance_id=? AND id=?").bind(instanceId,signalId).first()) }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }

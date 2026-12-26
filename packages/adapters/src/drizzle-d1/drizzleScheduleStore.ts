@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { d1ClaimTokens } from "./d1ClaimTokens"
 import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
@@ -237,6 +238,8 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     const result = await this.db.update(this.config.schedulesTable).set({ lastStatus: "idle", leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(and(eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, fence.owner), eq(schedules.claimToken!, fence.token), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds())))
     return getAffectedRows(result) > 0
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 export function createDrizzleScheduleStore(db: DrizzleSessionLike, config: DrizzleScheduleStoreConfig, platformTimezone?: string): DrizzleScheduleStore {

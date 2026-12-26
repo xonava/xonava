@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type { NotificationStore } from "@xonava/core/notifications"
 import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import { createSqlNotificationStore, type NotificationTables } from "../drizzle-shared/notificationStore"
@@ -13,7 +14,7 @@ const defaultTables: NotificationTables = { notifications: xonavaNotifications, 
 export function createDrizzleD1NotificationStore(database: object, tables: NotificationTables = defaultTables): NotificationStore {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = database as any
-  return createSqlNotificationStore({
+  return explainMissingDomain(createSqlNotificationStore({
     db,
     tables,
     holds: D1_HOLD_TABLES,
@@ -22,5 +23,5 @@ export function createDrizzleD1NotificationStore(database: object, tables: Notif
     insertIgnore: (table, rows) => db.insert(table).values(rows).onConflictDoNothing(),
     upsert: (table, target, values, set) => db.insert(table).values(values).onConflictDoUpdate({ target, set }),
     affected: getAffectedRows,
-  })
+  }), "d1")
 }

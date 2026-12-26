@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
@@ -58,6 +59,8 @@ export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unk
   async saveSnapshot(value: TemporalSnapshot<T>): Promise<void> { const s = validateTemporalSnapshot(value); await this.db.query(`INSERT INTO ${this.schema}.temporal_snapshots(scope_id,entity_type,entity_id,revision,occurred_at,state) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, [s.scopeId, s.entityType, s.entityId, s.revision, s.occurredAt, s.state === null ? null : JSON.stringify(s.state)]) }
   async latestSnapshot(resource: TemporalResource, asOf: Date): Promise<TemporalSnapshot<T> | null> { const result = await this.db.query(`SELECT * FROM ${this.schema}.temporal_snapshots WHERE scope_id=$1 AND entity_type=$2 AND entity_id=$3 AND occurred_at<=$4 ORDER BY revision DESC LIMIT 1`, [resource.scopeId, resource.entityType, resource.entityId, asOf]); const row = result.rows[0]; return row ? validateTemporalSnapshot({ ...resource, revision: Number(row.revision), occurredAt: pgDate(row.occurred_at), state: row.state == null ? null : json<T>(row.state) }) : null }
   async revisions(resource: TemporalResource, options: { afterRevision: number; asOf: Date; limit: number }): Promise<TemporalRevisionPage<T>> { const result = await this.db.query(`SELECT * FROM ${this.schema}.temporal_revisions WHERE scope_id=$1 AND entity_type=$2 AND entity_id=$3 AND revision>$4 AND occurred_at<=$5 ORDER BY revision LIMIT $6`, [resource.scopeId, resource.entityType, resource.entityId, options.afterRevision, options.asOf, options.limit + 1]); return { items: result.rows.slice(0, options.limit).map(decode<T>), hasMore: result.rows.length > options.limit } }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 /** DDL for this store in the given schema. */

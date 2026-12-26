@@ -1,4 +1,6 @@
 import type { AdminSchemaPorts } from "@xonava/core/admin"
+import type { FrameworkDomain } from "../drizzle-shared/frameworkDomains"
+import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../drizzle-shared/frameworkSchema"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "../drizzle-mysql/schema/frameworkSchema"
 import { assertMySqlFrameworkSchemaColumns, readMySqlFrameworkMigrations } from "../drizzle-mysql/frameworkSchemaVersion"
 import { mysqlIdentifier } from "../drizzle-mysql/mysqlIdentifiers"
@@ -18,9 +20,10 @@ export interface MySqlSchemaMigratorOptions {
   readonly pool: MySqlMigrationPool
   /** The database holding the framework tables (default: the connection's current database, which is where the reference files create them). */
   readonly database?: string
+  /** The domains whose tables this database gets (default: every domain). The domains they need are added. */
+  readonly domains?: readonly FrameworkDomain[]
 }
 
-const PROBE_TABLE = "records"
 const rowsOf = (result: unknown): Record<string, unknown>[] => (Array.isArray(result) && Array.isArray(result[0]) ? result[0] : []) as Record<string, unknown>[]
 
 /** The named lock text of the database the connection is on: 14 + 40 characters, inside MySQL's 64-character limit. */
@@ -28,15 +31,15 @@ export const MYSQL_LOCK_NAME_SQL = "CONCAT('xonava_schema:', LEFT(SHA2(DATABASE(
 
 /**
  * The MySQL schema migrator: reads `xonava_schema_version` (the same reading as `assertMySqlFrameworkSchemaVersion`) and applies the
- * shipped reference files in order, statement by statement (MySQL commits DDL implicitly, so a file is not atomic), holding a
- * `GET_LOCK` named lock so that a second applier is refused rather than raced. The files are not re-runnable after a partial
- * failure: the failure report names the migration, and the schema version table never records a migration that did not finish.
+ * files of the selected domains in order, statement by statement, holding a `GET_LOCK` named lock so that a second applier is refused
+ * rather than raced. MySQL commits every DDL statement, so a run can stop inside a file. The domain is recorded before its first table
+ * and the file after its last, so the next run knows the tables are its own and completes them (`CREATE TABLE IF NOT EXISTS`).
  */
 export function createMySqlSchemaMigrator(options: MySqlSchemaMigratorOptions): AdminSchemaPorts {
   const database = options.database === undefined ? undefined : mysqlIdentifier(options.database, "database name")
   const shipped = MYSQL_FRAMEWORK_MIGRATIONS
   const driver: SchemaDriver = {
-    dialect: "mysql", shipped, versionMigration: "0007_schema_version",
+    dialect: "mysql", shipped, ...(options.domains === undefined ? {} : { domains: options.domains }),
     async session(exclusive, work) {
       const connection = await options.pool.getConnection()
       let locked = false
@@ -49,12 +52,14 @@ export function createMySqlSchemaMigrator(options: MySqlSchemaMigratorOptions): 
           locked = true
         }
         const session: SchemaSession = {
-          async read() {
+          async read(tables) {
             const recorded = await readMySqlFrameworkMigrations(connection, {})
-            const probe = rowsOf(await connection.query("SELECT 1 AS present FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?", [PROBE_TABLE]))
-            return { recorded, hasFrameworkTables: probe.length > 0 }
+            const found = tables.length === 0 ? [] : rowsOf(await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)", [tables]))
+            return { recorded, tables: found.map((row) => String(row.name)) }
           },
-          columns: () => assertMySqlFrameworkSchemaColumns(connection, {}),
+          columns: (domains) => assertMySqlFrameworkSchemaColumns(connection, { domains }),
+          indexes: async () => rowsOf(await connection.query("SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()")).map((row) => String(row.name)),
+          async record(ids) { await connection.query(`INSERT IGNORE INTO \`${FRAMEWORK_SCHEMA_VERSION_TABLE}\` (migration_id) VALUES ?`, [ids.map((id) => [id])]) },
           async apply(id) { for (const statement of mysqlStatements(readShippedMigration("mysql", id, shipped))) await connection.query(statement) },
           holdsLock: async () => true,
         }

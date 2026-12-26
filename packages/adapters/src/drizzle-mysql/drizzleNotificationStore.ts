@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sql } from "drizzle-orm"
 import { getTableConfig, type AnyMySqlTable } from "drizzle-orm/mysql-core"
 import type { NotificationStore } from "@xonava/core/notifications"
@@ -24,5 +25,5 @@ export function createDrizzleMySqlNotificationStore(database: MySqlDatabaseLike,
     upsert: (table, _key, values, set) => db.insert(table).values(values).onDuplicateKeyUpdate({ set }),
     affected: getMySqlAffectedRows,
   })
-  return { ...store, bind: (persistence) => createDrizzleMySqlNotificationStore(mySqlSessions.resolve(persistence), tables) }
+  return explainMissingDomain({ ...store, bind: (persistence) => createDrizzleMySqlNotificationStore(mySqlSessions.resolve(persistence), tables) }, "mysql")
 }

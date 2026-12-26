@@ -1,6 +1,7 @@
 import { D1_FRAMEWORK_MIGRATIONS } from "../drizzle-d1/schema/frameworkSchema"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "../drizzle-mysql/schema/frameworkSchema"
 import { PG_FRAMEWORK_MIGRATIONS } from "../drizzle-pg/schema/frameworkSchema"
+import { migrationsOf, resolveFrameworkDomains } from "../drizzle-shared/frameworkDomains"
 import { readShippedMigration, type MigrationDialect } from "./sources"
 
 const SHIPPED: Readonly<Record<MigrationDialect, readonly string[]>> = { postgres: PG_FRAMEWORK_MIGRATIONS, mysql: MYSQL_FRAMEWORK_MIGRATIONS, d1: D1_FRAMEWORK_MIGRATIONS }
@@ -18,10 +19,11 @@ const ON_TABLE = /\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)/y
 
 interface FrameworkIndex { readonly migration: string; readonly table: string | undefined }
 
-function frameworkIndexes(dialect: MigrationDialect): ReadonlyMap<string, FrameworkIndex> {
+/** The named indexes these shipped migrations leave in place. */
+export function indexesOfMigrations(dialect: MigrationDialect, ids: readonly string[]): ReadonlyMap<string, FrameworkIndex> {
   const shipped = SHIPPED[dialect]
   const live = new Map<string, FrameworkIndex>()
-  for (const id of shipped) {
+  for (const id of ids) {
     const source = readShippedMigration(dialect, id, shipped).split("\n").filter((line) => !line.trim().startsWith("--")).join("\n")
     const tables = [...source.matchAll(TABLE)]
     for (const match of source.matchAll(OPERATION)) {
@@ -37,12 +39,12 @@ function frameworkIndexes(dialect: MigrationDialect): ReadonlyMap<string, Framew
   return live
 }
 
-/** The named indexes the shipped migrations leave in place for one dialect, each with the migration that creates it. */
-export function frameworkIndexNames(dialect: MigrationDialect): ReadonlyMap<string, string> {
-  return new Map([...frameworkIndexes(dialect)].map(([name, index]) => [name, index.migration]))
+/** The named indexes of the selected domains (default: every domain), each with the migration that creates it. */
+export function frameworkIndexNames(dialect: MigrationDialect, domains?: readonly string[]): ReadonlyMap<string, string> {
+  return new Map([...indexesOfMigrations(dialect, migrationsOf(SHIPPED[dialect], resolveFrameworkDomains(domains)))].map(([name, index]) => [name, index.migration]))
 }
 
 /** The table each of those indexes is on, so a catalog can be asked in the schema that table is in. */
-export function frameworkIndexTables(dialect: MigrationDialect): ReadonlyMap<string, string> {
-  return new Map([...frameworkIndexes(dialect)].flatMap(([name, index]) => (index.table === undefined ? [] : [[name, index.table] as const])))
+export function frameworkIndexTables(dialect: MigrationDialect, domains?: readonly string[]): ReadonlyMap<string, string> {
+  return new Map([...indexesOfMigrations(dialect, migrationsOf(SHIPPED[dialect], resolveFrameworkDomains(domains)))].flatMap(([name, index]) => (index.table === undefined ? [] : [[name, index.table] as const])))
 }

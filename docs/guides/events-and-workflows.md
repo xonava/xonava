@@ -42,4 +42,4 @@ const scheduleReport: OperationDefinition = {
 - The job type and version must be registered, in the schedule's scope, and the payload must pass its `decodePayload`. A bad cron expression, an unknown time zone or an expression with no future occurrence is a `ValidationError`.
 - `disableScheduleFromOperation` stops a schedule of the operation's own scope. There is no enable or update: create a new id to replace one.
 - A platform or system operation may create a tenant schedule by passing `scope: { kind: "tenant", tenantId }`; no operation can widen its scope.
-- A schedule table without the `authority` column (migration `0009`/`0010`) refuses the create. Schedules a host writes by hand remain valid; see [known limitations](../KNOWN-LIMITATIONS.md#jobs-and-schedules).
+- A schedule table without the `authority` column refuses the create. Schedules a host writes by hand remain valid; see [known limitations](../KNOWN-LIMITATIONS.md#jobs-and-schedules).

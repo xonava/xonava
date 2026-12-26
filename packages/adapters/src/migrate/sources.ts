@@ -4,11 +4,11 @@ import { ConfigurationError } from "@xonava/core/domain"
 
 export type MigrationDialect = "postgres" | "mysql" | "d1"
 
-const ID = /^\d{4}_[a-z0-9_]+$/
+const ID = /^[a-z][a-z-]*\/\d{4}_[a-z0-9_]+$/
 
-/** Reads one shipped reference migration (`migrations/<dialect>/<id>.sql` of the package). The id must be one the build ships; it is never a path. */
+/** Reads one shipped reference migration (`migrations/<dialect>/<domain>/<file>.sql` of the package). The id must be one the build ships; it is never a path. */
 export function readShippedMigration(dialect: MigrationDialect, id: string, shipped: readonly string[]): string {
-  if (!ID.test(id) || !shipped.includes(id)) throw new ConfigurationError(`Unknown ${dialect} framework migration "${id.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}", which this build does not ship. Fix: use one of the migration ids the build ships (see the package migrations directory).`)
+  if (!ID.test(id) || !shipped.includes(id)) throw new ConfigurationError(`Unknown ${dialect} framework migration "${id.replace(/[^A-Za-z0-9_/-]/g, "").slice(0, 64)}", which this build does not ship. Fix: use one of the migration ids the build ships (see the package migrations directory).`)
   const url = new URL(`../../migrations/${dialect}/${id}.sql`, import.meta.url)
   try { return readFileSync(fileURLToPath(url), "utf8") } catch (error) { throw new ConfigurationError(`The shipped ${dialect} migration ${id} cannot be read, so the package installation is incomplete. Fix: reinstall @xonava/adapters.`, error) }
 }

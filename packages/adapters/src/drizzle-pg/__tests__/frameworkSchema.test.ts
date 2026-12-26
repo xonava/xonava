@@ -5,6 +5,7 @@ import * as schemaEntry from "../schema"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS, PG_FRAMEWORK_TABLES } from "../schema"
 import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck, createPgSchemaGuard, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type PgSchemaVersionClient } from "../frameworkSchemaVersion"
 import { describePgTable } from "../../__tests__/support/describeDrizzleTable"
+import { FRAMEWORK_DOMAINS } from "../../drizzle-shared/frameworkDomains"
 
 const rejection = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
@@ -39,7 +40,7 @@ describe("PostgreSQL framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness", "0017_audit_reason", "0018_approvals", "0019_machine_identity", "0020_webhooks", "0021_data_governance", "0022_trace_context", "0023_audit_coverage", "0024_notifications", "0025_quotas"])
+    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(FRAMEWORK_DOMAINS.map((domain) => `${domain}/0001_baseline`))
     expect(Object.isFrozen(PG_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(PG_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -67,6 +68,11 @@ describe("PostgreSQL framework schema", () => {
   })
 })
 
+const DOMAINS = FRAMEWORK_DOMAINS.join(", ")
+const COMMAND = "Fix: run `xonava migrate apply --yes`, or name in `domains` only the domains this application uses."
+const named = (key: string) => `framework schema check failed for datasource ${key}: ${noSchema("public.xonava_schema_version").replace("Fix: run", `Fix: for datasource ${key}, run`)}`
+const noSchema = (table: string) => `PostgreSQL framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${DOMAINS}). ${COMMAND}`
+
 describe("assertPgFrameworkSchemaVersion", () => {
   const all = PG_FRAMEWORK_MIGRATIONS.map((migration_id) => ({ migration_id }))
 
@@ -91,26 +97,27 @@ describe("assertPgFrameworkSchemaVersion", () => {
   it("names the missing table and every required migration without reading it", async () => {
     for (const present of [false, undefined, "t"]) {
       const client = scripted(present)
-      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), "PostgreSQL framework schema version table framework_test.xonava_schema_version is missing, so the schema version cannot be verified (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_workflow_children, 0013_indexes_and_retention, 0014_dispatch_indexes, 0015_audit_chain, 0016_tenant_fairness, 0017_audit_reason, 0018_approvals, 0019_machine_identity, 0020_webhooks, 0021_data_governance, 0022_trace_context, 0023_audit_coverage, 0024_notifications, 0025_quotas). Fix: apply the reference migrations.")
+      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), noSchema("framework_test.xonava_schema_version"))
       expect(client.calls).toHaveLength(1)
     }
   })
 
-  it("names the migrations that are not recorded", async () => {
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.slice(0, 4))), "PostgreSQL framework schema is missing reference migrations: 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_workflow_children, 0013_indexes_and_retention, 0014_dispatch_indexes, 0015_audit_chain, 0016_tenant_fairness, 0017_audit_reason, 0018_approvals, 0019_machine_identity, 0020_webhooks, 0021_data_governance, 0022_trace_context, 0023_audit_coverage, 0024_notifications, 0025_quotas (not recorded in public.xonava_schema_version). Fix: apply the reference migrations.")
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, [])), `PostgreSQL framework schema is missing reference migrations: ${PG_FRAMEWORK_MIGRATIONS.join(", ")} (not recorded in public.xonava_schema_version). Fix: apply the reference migrations.`)
+  it("names the domains that are not recorded, with their migrations", async () => {
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.filter((row) => !/^(cache|quotas)\//.test(row.migration_id)))), `PostgreSQL framework schema is missing the domains cache, quotas (not recorded in public.xonava_schema_version: cache/0001_baseline, quotas/0001_baseline). ${COMMAND}`)
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, [])), `PostgreSQL framework schema is missing the domains ${DOMAINS} (not recorded in public.xonava_schema_version: ${PG_FRAMEWORK_MIGRATIONS.join(", ")}). ${COMMAND}`)
   })
 
-  it("checks an explicit list of required migrations", async () => {
-    await expect(assertPgFrameworkSchemaVersion(scripted(true, [{ migration_id: "0001_framework" }]), { requiredMigrations: ["0001_framework"] })).resolves.toBeUndefined()
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, []), { requiredMigrations: ["0008_next"] }), "PostgreSQL framework schema is missing reference migrations: 0008_next (not recorded in public.xonava_schema_version). Fix: apply the reference migrations.")
+  it("checks only the selected domains and the ones they need", async () => {
+    const held = ["base", "legal-holds", "jobs"].map((name) => ({ migration_id: `${name}/0001_baseline` }))
+    await expect(assertPgFrameworkSchemaVersion(scripted(true, held), { domains: ["jobs"] })).resolves.toBeUndefined()
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, held), { domains: ["schedules"] }), "PostgreSQL framework schema is missing the domains schedules (not recorded in public.xonava_schema_version: schedules/0001_baseline). Fix: run `xonava migrate apply --domains schedules --yes`, or name in `domains` only the domains this application uses.")
   })
 
   it("rejects unsafe names and malformed required lists before querying", async () => {
     const client = scripted(true, all)
     await rejection(assertPgFrameworkSchemaVersion(client, { schema: "a;b" }), "Unsafe PostgreSQL schema name")
     await rejection(assertPgFrameworkSchemaVersion(client, { table: "a\"b" }), "Unsafe PostgreSQL table name")
-    await rejection(assertPgFrameworkSchemaVersion(client, { requiredMigrations: [] }), "PostgreSQL required framework migrations must be a non-empty list of distinct migration ids")
+    await rejection(assertPgFrameworkSchemaVersion(client, { domains: [] as never }), "Framework domains must be a non-empty list")
     expect(client.calls).toEqual([])
   })
 
@@ -121,13 +128,13 @@ describe("assertPgFrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_test", "xonava_schema_version"])
-    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing, so the schema version cannot be verified (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_workflow_children, 0013_indexes_and_retention, 0014_dispatch_indexes, 0015_audit_chain, 0016_tenant_fairness, 0017_audit_reason, 0018_approvals, 0019_machine_identity, 0020_webhooks, 0021_data_governance, 0022_trace_context, 0023_audit_coverage, 0024_notifications, 0025_quotas). Fix: apply the reference migrations.")
+    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), noSchema("public.xonava_schema_version"))
   })
 
   it("keys the startup check per datasource and names the datasource in its failure", async () => {
     const check = createPgFrameworkSchemaCheck(scripted(false), { datasourceKey: "reporting" })
     expect(check.key).toBe("framework-schema-version:reporting")
-    await rejection(check.check(), "framework schema check failed for datasource reporting: PostgreSQL framework schema version table public.xonava_schema_version is missing, so the schema version cannot be verified (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + "). Fix: for datasource reporting, apply the reference migrations.")
+    await rejection(check.check(), named("reporting"))
   })
 
   it("provides a guard that checks once, fails closed while the schema is behind, and adds no query after it passed", async () => {
@@ -137,7 +144,7 @@ describe("assertPgFrameworkSchemaVersion", () => {
     const guard = createPgSchemaGuard(live, { datasourceKey: "primary" })
     expect(guard.datasourceKey).toBe("primary")
     expect(guard.startupCheck.key).toBe("framework-schema-version:primary")
-    const missing = "framework schema check failed for datasource primary: PostgreSQL framework schema version table public.xonava_schema_version is missing, so the schema version cannot be verified (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + "). Fix: for datasource primary, apply the reference migrations."
+    const missing = named("primary")
     await rejection(guard.assert(), missing)
     await rejection(guard.assert(), missing)
     present = true

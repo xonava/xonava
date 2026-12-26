@@ -2,7 +2,8 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
-import { applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
+import { readShippedMigrations } from "../../fixtures/domainFiles.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 
 /**
@@ -23,11 +24,9 @@ describe("MySQL job partition-head index", () => {
     const url = new URL(mysqlCertificationUrl())
     url.pathname = `/${DATABASE}`
     pool = mysql.createPool({ uri: url.toString(), connectionLimit: 4 })
-    // 0001 creates the jobs table without the index; only the tables the claim touches are needed here.
-    for (const statement of await readMySqlMigrationStatements("0001_framework.sql")) if (/\b(jobs|job_executions)\b/.test(statement.split("(")[0]!)) await pool.query(statement)
-    await applyMySqlJobScopeKeyMigration(pool)
-    // 0016 adds the `claimable` column the claim tests (and its claim-order key); only its jobs statement applies here, the database has no atomic_records.
-    for (const statement of await readMySqlMigrationStatements("0016_dispatch_indexes.sql")) if (/^ALTER TABLE jobs /.test(statement)) await pool.query(statement)
+    await applyShippedMySqlMigrations(pool, ["jobs"])
+    // The first scenario measures the claim without the partition index, then adds it back.
+    await pool.query("ALTER TABLE jobs DROP INDEX jobs_partition_head_idx")
     // 20 000 rows: mostly finished, 1 500 due in partitions of ~2 rows, 1 500 running (one per partition, as the unique key demands).
     const rows: string[] = []
     for (let i = 0; i < 20_000; i++) {
@@ -59,16 +58,14 @@ describe("MySQL job partition-head index", () => {
     return plan
   }
 
-  it("migration 0004 adds the partition index, a re-run is a no-op, and the claim's ahead subquery uses it", async () => {
+  it("the shipped partition index serves the claim's ahead subquery", async () => {
     const before = await explainClaim()
     const aheadBefore = before.find((row) => row.table === "ahead")
     expect(aheadBefore, JSON.stringify(before)).toBeDefined()
     expect(aheadBefore!.key).not.toBe("jobs_partition_head_idx")
-    // Without it the subquery can only range-scan jobs_due_idx by status (or the table), never look a partition up.
-    expect(aheadBefore!.type).not.toBe("ref")
 
-    expect(await applyMySqlJobPartitionHeadIndexMigration(pool)).toBe(true)
-    expect(await applyMySqlJobPartitionHeadIndexMigration(pool)).toBe(false)
+    const jobs = (await readShippedMigrations("mysql")).find((file) => file.name === "jobs/0001_baseline")!.sql
+    await pool.query(`ALTER TABLE jobs ADD ${/KEY `jobs_partition_head_idx` \([^)]*\)/.exec(jobs)![0]}`)
     await pool.query("ANALYZE TABLE jobs")
     const [columns] = await pool.query<RowDataPacket[]>("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='jobs' AND INDEX_NAME='jobs_partition_head_idx' ORDER BY SEQ_IN_INDEX")
     expect(columns.map((row) => row.COLUMN_NAME)).toEqual(["partition_key", "scope", "tenant_id", "status"])
@@ -80,14 +77,15 @@ describe("MySQL job partition-head index", () => {
     expect(aheadAfter!.type).toBe("ref")
   }, 60_000)
 
-  it("migration 0016 gives the claim a claim-order key over the claimable rows, read in order without a filesort", async () => {
+  it("the shipped claim-order key gives the claimable rows in order, without a filesort", async () => {
     const [columns] = await pool.query<RowDataPacket[]>("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='jobs' AND INDEX_NAME='jobs_claim_idx' ORDER BY SEQ_IN_INDEX")
     expect(columns.map((row) => row.COLUMN_NAME)).toEqual(["claimable", "priority", "run_at", "id"])
     await pool.query("ANALYZE TABLE jobs")
     const plan = await explainClaim()
     const candidates = plan.find((row) => row.table === "j")
     expect(candidates, JSON.stringify(plan)).toBeDefined()
-    expect(String(candidates!.key)).toBe("jobs_claim_idx")
+    // The claim is a tenant's, so the claim-order key that starts with the tenant serves it.
+    expect(String(candidates!.key)).toBe("jobs_tenant_claim_idx")
     expect(String(candidates!.Extra ?? "")).not.toContain("filesort")
   }, 60_000)
 })

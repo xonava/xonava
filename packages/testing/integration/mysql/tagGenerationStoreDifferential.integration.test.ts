@@ -2,7 +2,7 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlTagGenerationStore } from "@xonava/adapters/drizzle-mysql"
-import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   defineConcurrentInvalidation, defineKvConcurrentInvalidation, defineKvGenerationDifferential, defineTagGenerationDifferential, defineTagGenerationRegressions,
@@ -10,12 +10,6 @@ import {
 } from "../shared/tagGenerationStoreDifferential.js"
 
 const DATABASE = uniqueMySqlDatabase("tag_generation")
-
-// The shipped cache_generations DDL: the table of 0001_framework.sql with 0006_byte_exact_identifiers.sql, created in an isolated database.
-async function generationsDdl(): Promise<string[]> {
-  const statements = [...await readMySqlMigrationStatements("0001_framework.sql"), ...await readMySqlMigrationStatements("0006_byte_exact_identifiers.sql")]
-  return statements.filter((statement) => /^(?:CREATE TABLE IF NOT EXISTS|ALTER TABLE) cache_generations\b/.test(statement))
-}
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())
@@ -42,7 +36,7 @@ describe("MySQL tag generation store differential", () => {
     await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
-    for (const statement of await generationsDdl()) await pool.query(statement)
+    await applyShippedMySqlMigrations(pool, ["cache"])
   })
   afterAll(async () => {
     await pool.end()

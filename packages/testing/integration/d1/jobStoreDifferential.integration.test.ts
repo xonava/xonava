@@ -49,7 +49,7 @@ describe("D1 job store differential", () => {
   })
 
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["jobs"])
   })
   afterAll(async () => { printCoverage("d1"); await fixture?.close() })
 

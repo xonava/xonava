@@ -5,8 +5,10 @@ import { createDrizzleMySqlAuditChain, createDrizzleMySqlAuditRetention, createD
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import type { AuditKeyring, AuditSealer } from "@xonava/core/events"
 import { auditCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
-import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
+import { mysqlCertificationUrl, openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
 import { defineAuditChainScenarios } from "../shared/auditChain.js"
+
+useOnlyMySqlDomains(["audit"])
 
 const { audit, auditChainMarkers: markers } = createMySqlFrameworkSchema()
 

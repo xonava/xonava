@@ -1,8 +1,7 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzlePgWorkflowStore } from "@xonava/adapters/drizzle-pg"
-import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
-import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
+import { applyShippedPgMigrations } from "../../fixtures/postgres/bootstrap.js"
 import { pgCertificationUrl } from "./database.js"
 import { defineStoreContractDifferential, printCoverage, type DbReceipt, type WorkflowStoreDriver } from "../shared/workflowStoreDifferential.js"
 import { defineWorkflowConcurrency } from "../shared/workflowStoreDifferentialConcurrency.js"
@@ -27,7 +26,7 @@ describe("PostgreSQL workflow store differential", () => {
 
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-    for (const name of POSTGRES_FIXTURE_MIGRATIONS) await pool.query(await readPostgresMigration(name, SCHEMA))
+    await applyShippedPgMigrations(pool, SCHEMA, ["workflows"])
   })
   afterAll(async () => { printCoverage("postgres"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 

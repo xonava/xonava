@@ -36,6 +36,20 @@ ones you use, at the versions in the adapters' `package.json`:
 
 For example: `npm install drizzle-orm pg @types/pg`.
 
+## 3. Create the framework's tables
+
+If you use a database adapter, create the framework's own tables once per database and again after each upgrade:
+
+```ts
+import { createPgSchemaMigrator } from "@xonava/adapters/migrate"
+import { Pool } from "pg"
+
+await createPgSchemaMigrator({ pool: new Pool({ connectionString: process.env.DATABASE_URL }) }).apply()
+```
+
+You get the tables of every domain. [Persistence setup](persistence-setup.md#choose-the-domains-you-need) shows how to take only the
+domains you use, such as `domains: ["jobs", "audit"]`.
+
 ## Certificates
 
 `@xonava/adapters` ships guarantee certificate sets for PostgreSQL, MySQL and D1 under

@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import {
-  createDrizzlePersistenceProvider, createDrizzlePgAuditChain, createDrizzlePgGovernanceRequestStore, createDrizzlePgGovernanceScrubber, registerPgGovernanceEntities, createDrizzlePgLegalHoldStore, createDrizzlePgSubjectKeyStore, DrizzleEntityRegistry,
+  createDrizzlePersistenceProvider, createDrizzlePgAuditChain, createDrizzlePgGovernanceRequestStore, createDrizzlePgGovernanceScrubber, pgGovernanceScrubTables, registerPgGovernanceEntities, createDrizzlePgLegalHoldStore, createDrizzlePgSubjectKeyStore, DrizzleEntityRegistry,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
@@ -41,7 +41,7 @@ describe("PostgreSQL subject export, erasure and retention", () => {
     holds: createDrizzlePgLegalHoldStore(db, tables.governanceHolds),
     requests: createDrizzlePgGovernanceRequestStore(db, tables.governanceRequests),
     keys: createDrizzlePgSubjectKeyStore(db, tables.governanceSubjectKeys),
-    scrubber: (auditKeyring) => createDrizzlePgGovernanceScrubber(db, { audit: tables.auditRecords, outbox: tables.outboxEvents, idempotency: tables.idempotencyReceipts, jobs: tables.jobs, temporalHeads: tables.temporalHeads, temporalRevisions: tables.temporalRevisions, temporalSnapshots: tables.temporalSnapshots }, { auditKeyring }),
+    scrubber: (auditKeyring) => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(tables), { auditKeyring }),
     chain: (keyring) => createDrizzlePgAuditChain({ db, table: tables.auditRecords, markers: tables.auditChainMarkers, keyring }),
     insert: async (table, row) => { await db.insert(inserts[table]).values(row as never) },
     dump: async () => JSON.stringify(await Promise.all((await names()).map(async (name) => (await pool.query(`SELECT * FROM ${name}`)).rows))),

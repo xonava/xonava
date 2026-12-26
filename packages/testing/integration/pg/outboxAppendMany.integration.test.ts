@@ -13,7 +13,7 @@ const { outboxEvents: outbox } = createPgFrameworkSchema({ schema: SCHEMA })
 
 describe("PostgreSQL outbox appendMany", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["events"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineOutboxAppendManyScenarios({
     label: "postgres",
