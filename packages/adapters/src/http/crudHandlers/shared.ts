@@ -1,9 +1,7 @@
-import type { GetOrSetOptions } from "@xonava/core/cache"
+import { securityCachePartition, type GetOrSetOptions } from "@xonava/core/cache"
 import { liveEntityMessages, type LiveBus, type LiveEntityRef } from "@xonava/core/live"
-import { requestIo } from "../requestIo"
-import type { WriteHandlerLive } from "../createFrameworkWriteHandler"
+import type { WriteHandlerLive } from "../writeRoute"
 import { collectPredicateFields } from "@xonava/core/domain"
-import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import { structuralScopeFor, type EntityRateLimitSetting } from "@xonava/core/entity"
@@ -23,7 +21,6 @@ import {
 } from "@xonava/core/domain"
 import { createReadOnlyPersistenceProvider, createTenantScopedPersistenceProvider, encodeTenantCacheTag, type PersistenceProvider } from "@xonava/core/persistence"
 import type { insertCommand } from "@xonava/core/persistence"
-import { CacheBackedRateLimitStore } from "../../cache"
 import type {
   CrudMutationHookContext,
   CrudPostCommitHookContext,
@@ -41,7 +38,8 @@ import type {
   ReadOperationContext,
   RepresentationContext,
 } from "@xonava/core/operation"
-import type { FrameworkRequestNormalization } from "../../server"
+import type { AbacBundle, FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
+import type { EndpointRateLimit } from "../requestAdmission"
 import { normalizeFrameworkRequest } from "../scopeResolution"
 import type { PublicReadAccess } from "./publicRead"
 import type {
@@ -151,25 +149,15 @@ export function deriveSecurityCachePartition(args: {
   /** The partition of a public read (policies and projection); present exactly when the route is public. */
   publicPartition?: string | undefined
 }): { canCache: boolean; partition: string } {
-  // Representation hook output is request-dependent. Until a reviewed
-  // variance contract exists, never share a representation-hook execution.
-  if (args.hasRepresentationHook) {
-    return { canCache: false, partition: "" }
-  }
-  // An anonymous result is shared only under a public read's own partition, which binds its policies and projection; an
-  // anonymous caller of any other route (which is refused before it reads) and an authenticated caller of a public one share nothing.
-  if ((args.context.identity.actor.kind === "anonymous") !== (args.publicPartition !== undefined)) return { canCache: false, partition: "" }
-  if (args.publicPartition !== undefined) return { canCache: true, partition: args.publicPartition }
-  const digest = args.bundle?.securityDigest
-  if (!digest || digest.trim().length === 0) {
-    return { canCache: false, partition: "" }
-  }
-  const scopeKey = args.cacheScopeKey
-  const hasScopeKey = Boolean(scopeKey && scopeKey.trim().length > 0)
-  return {
-    canCache: hasScopeKey,
-    partition: `abac:${digest}:${hasScopeKey ? scopeKey : "default"}`,
-  }
+  return securityCachePartition({
+    anonymous: args.context.identity.actor.kind === "anonymous",
+    securityDigest: args.bundle?.securityDigest,
+    cacheScopeKey: args.cacheScopeKey,
+    // Representation hook output is request-dependent. Until a reviewed
+    // variance contract exists, never share a representation-hook execution.
+    requestDependent: args.hasRepresentationHook,
+    publicPartition: args.publicPartition,
+  })
 }
 
 export function canUseOwnerBypass(
@@ -189,7 +177,6 @@ export function authorizeFrameworkModule(args: {
   capabilityKey?: string
   context: RequestContext
   bundle?: import("../../server").AbacBundle | null
-  evaluateAbacAction?: boolean
 }): { ownerBypass: boolean } {
   assertIdentityAllowsAction(args.context.identity, args.moduleKey, args.action)
   const customFacts = args.deps.resolveModuleAuthorizationFacts?.({
@@ -210,8 +197,26 @@ export function authorizeFrameworkModule(args: {
     action: args.action,
     ...(args.capabilityKey !== undefined ? { capabilityKey: args.capabilityKey } : {}),
     ...(args.bundle !== undefined ? { bundle: args.bundle } : {}),
-    ...(args.evaluateAbacAction !== undefined ? { evaluateAbacAction: args.evaluateAbacAction } : {}),
   })
+}
+
+/** The caller's permissions for a module. A missing bundle, or one the framework did not verify, is a refusal. */
+export async function resolveVerifiedBundle(deps: FrameworkAdapterDeps, moduleKey: string, context: RequestContext): Promise<AbacBundle> {
+  const bundle = await deps.resolveAbacBundle({ moduleKey, context })
+  if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
+  assertVerifiedAbacBundle(bundle)
+  return bundle
+}
+
+/**
+ * Judges an anonymous read of a public route: the same module authorization as an authenticated read, with the verified bundle of the
+ * declared public policies, so an entity whose policies grant no read is refused.
+ */
+export function authorizePublicRead(args: { readonly deps: FrameworkAdapterDeps; readonly moduleKey: string; readonly context: RequestContext; readonly publicAccess: PublicReadAccess }): AbacBundle {
+  const { deps, moduleKey, context, publicAccess: { bundle } } = args
+  if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal, and this caller is not one. Fix: route authenticated callers to the non-public route.")
+  authorizeFrameworkModule({ deps, moduleKey, action: "read", context, bundle })
+  return bundle
 }
 
 export function auditEmit<
@@ -303,14 +308,8 @@ export async function resolveActionScopeForContext<
 ): Promise<PredicateNode | undefined> {
   if (context.identity.actor.kind === "anonymous" || canUseOwnerBypass(options.adapterDeps, options.scope.scope, context))
     return undefined
-  const bundle = await options.adapterDeps.resolveAbacBundle({
-    moduleKey: options.moduleKey,
-    context,
-  })
-  if (!bundle)
-    throw new ForbiddenError("ABAC authorization bundle unavailable")
-  assertVerifiedAbacBundle(bundle)
-  return bundle ? createAbacAuthorizer(bundle).assertCollectionAction(action).scope : undefined
+  const bundle = await resolveVerifiedBundle(options.adapterDeps, options.moduleKey, context)
+  return createAbacAuthorizer(bundle).assertCollectionAction(action).scope
 }
 
 /**
@@ -342,9 +341,7 @@ export async function enforceFinalWrite<
   }
   if (args.context.identity.actor.kind === "anonymous" || canUseOwnerBypass(args.options.adapterDeps, args.options.scope.scope, args.context))
     return
-  const bundle = await args.options.adapterDeps.resolveAbacBundle({ moduleKey: args.options.moduleKey, context: args.context })
-  if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-  assertVerifiedAbacBundle(bundle)
+  const bundle = await resolveVerifiedBundle(args.options.adapterDeps, args.options.moduleKey, args.context)
   createAbacAuthorizer(bundle).assertWrite({ action: args.action, record: args.record, changedFields: args.changedFields })
 }
 
@@ -499,16 +496,15 @@ export function resolveOperationRequestContext(
   return context
 }
 
-export function normalizeEntityRateLimitSetting(setting: EntityRateLimitSetting): {
-  config: RateLimitConfig
-  consistency: NonNullable<EntityRateLimitSetting["consistency"]>
-  policy?: Pick<RateLimitPolicy, "failureMode">
-} {
-  const { max, timeWindow, consistency, failureMode, algorithm, cost } = setting
+/** An entity's or a read's rate limit setting, as admission takes it. */
+export function entityRateLimit(setting: (EntityRateLimitSetting & { readonly key?: EndpointRateLimit["key"] }) | undefined): EndpointRateLimit | undefined {
+  if (setting === undefined) return undefined
+  const { max, timeWindow, consistency, failureMode, algorithm, cost, key } = setting
   return {
-    config: { max, timeWindow, ...(algorithm!==undefined?{algorithm}:{}), ...(cost!==undefined?{cost}:{}) },
+    config: { max, timeWindow, ...(algorithm !== undefined ? { algorithm } : {}), ...(cost !== undefined ? { cost } : {}) },
     consistency,
-    ...(failureMode !== undefined ? { policy: { failureMode } } : {}),
+    ...(failureMode !== undefined ? { failureMode } : {}),
+    ...(key !== undefined ? { key } : {}),
   }
 }
 
@@ -730,76 +726,18 @@ export function createShared<
 ): Pick<
   CrudShared<TRow, A, B, L, D>,
   | "buildReadTags"
-  | "enforceReadRateLimit"
   | "enforceReadAccess"
   | "buildReadScope"
   | "resolveReadScopeForContext"
 > {
   const deps = options.adapterDeps
   const buildReadTags = (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => buildCrudReadTags(options.cache.tag, context, resolveCacheInvalidation(options, bundle), id)
-  const enforceReadRateLimit = async (
-    route: "list" | "detail",
-    config:
-      import("@xonava/core/entity").EntityRateLimitSetting | undefined,
-    request: Request,
-    context: RequestContext
-  ) => {
-    const anonymous = context.identity.actor.kind === "anonymous"
-    // An anonymous read is always limited per client; a route without a limit was refused when it was built, and this is the backstop.
-    if (!config) {
-      if (anonymous) throw new ConfigurationError(`Public route "${route}" of "${options.moduleKey}" has no rate limit, so anonymous callers would be unlimited. Fix: declare rateLimit.${route} on the entity.`)
-      return
-    }
-    const ip = getRequestIp(request, deps.resolveClientIp, deps.resolveHttpMetadata)
-    // With no client identity every anonymous caller would share one bucket: refuse instead of limiting everyone together.
-    if (anonymous && ip === "unknown") throw new ForbiddenError("The client could not be identified")
-    const key = `${context.scopeId}:${context.identity.actor.id}:${options.moduleKey}:${anonymous ? "public:" : ""}${route}:${ip}`
-    const normalized = normalizeEntityRateLimitSetting(config)
-    if (normalized.consistency === "atomic" && !options.getRateLimitStore) {
-      throw new ConfigurationError("Atomic rate limiting requires an atomic rate-limit store")
-    }
-    const store: RateLimitStore = normalized.consistency === "atomic"
-      ? await options.getRateLimitStore!()
-      : new CacheBackedRateLimitStore(await options.getCacheAdapter())
-    await enforceRateLimit({ store, key, ...normalized, io: requestIo(context) })
-  }
-  const enforceReadAccess = async (
-    _request: Request | undefined,
-    context: RequestContext,
-    publicAccess?: PublicReadAccess,
-  ) => {
-    if (publicAccess !== undefined) {
-      // The same module authorization as an authenticated read (entitlements of the resolved scope, ABAC bundle), with the
-      // verified bundle of the declared public policies and the action evaluated, so an entity whose policies grant no read is refused.
-      if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal, and this caller is not one. Fix: route authenticated callers to the non-public route.")
-      authorizeFrameworkModule({ deps, moduleKey: options.moduleKey, action: "read", context, bundle: publicAccess.bundle, evaluateAbacAction: true })
-      return publicAccess.bundle
-    }
-    let abacBundle
-    if (
-      context.identity.actor.kind !== "anonymous" &&
-       !canUseOwnerBypass(deps, options.scope.scope, context)
-    ) {
-      abacBundle =
-        (await deps.resolveAbacBundle({
-          moduleKey: options.moduleKey,
-          context,
-        })) ?? undefined
-      if (!abacBundle)
-         throw new ForbiddenError("ABAC authorization bundle unavailable")
-       assertVerifiedAbacBundle(abacBundle)
-    } else if (context.identity.actor.kind === "anonymous" && capabilityMode.enabled)
-      throw new ForbiddenError("This operation is not permitted")
-    authorizeFrameworkModule({
-      deps,
-      moduleKey: options.moduleKey,
-      action: "read",
-      ...(capabilityMode.enabled ? { capabilityKey: capabilityMode.key! } : {}),
-      context,
-      ...(abacBundle !== undefined ? { bundle: abacBundle } : {}),
-      evaluateAbacAction: false,
-    })
-    return abacBundle
+  /** The read permission of an entity that a request reaches through another route: an included relation, or what a custom read returns. */
+  const enforceReadAccess = async (context: RequestContext, publicAccess?: PublicReadAccess): Promise<AbacBundle> => {
+    if (publicAccess !== undefined) return authorizePublicRead({ deps, moduleKey: options.moduleKey, context, publicAccess })
+    const bundle = await resolveVerifiedBundle(deps, options.moduleKey, context)
+    authorizeFrameworkModule({ deps, moduleKey: options.moduleKey, action: "read", ...(capabilityMode.enabled ? { capabilityKey: capabilityMode.key! } : {}), context, bundle })
+    return bundle
   }
   const buildReadScope = (
     bundle: import("../../server").AbacBundle | undefined
@@ -820,17 +758,10 @@ export function createShared<
        canUseOwnerBypass(deps, options.scope.scope, context)
     )
       return { filter: undefined }
-     const bundle = await deps.resolveAbacBundle({
-         moduleKey: options.moduleKey,
-         context,
-      })
-      if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-      assertVerifiedAbacBundle(bundle)
-      return buildReadScope(bundle)
+    return buildReadScope(await resolveVerifiedBundle(deps, options.moduleKey, context))
   }
   return {
     buildReadTags,
-    enforceReadRateLimit,
     enforceReadAccess,
     buildReadScope,
     resolveReadScopeForContext,

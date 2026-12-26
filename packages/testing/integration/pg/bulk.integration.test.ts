@@ -32,5 +32,5 @@ defineBulkSuite("PostgreSQL", {
   idempotencyPort: (() => idempotency) as never,
   jobs: () => jobs,
   progress: () => progress,
-  reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.items, ${SCHEMA}.job_progress, ${SCHEMA}.jobs, ${SCHEMA}.job_executions, ${SCHEMA}.idempotency CASCADE`) },
+  reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.items, ${SCHEMA}.job_progress, ${SCHEMA}.jobs, ${SCHEMA}.job_executions, ${SCHEMA}.idempotency_receipts CASCADE`) },
 })

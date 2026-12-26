@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import type { ExecutionScopeId } from "@xonava/core/domain"
 import { validateSequencePrune, type SequencePruneRequest, type SequencePruneResult, type SequenceRetentionPort, type SequenceStore } from "@xonava/core/sequence"
@@ -23,5 +24,7 @@ export class DrizzleD1SequenceStore implements SequenceStore, SequenceRetentionP
     if (!Number.isSafeInteger(value) || value < 1) throw new Error("D1 sequence batch allocation failed")
     return value
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 export const D1_SEQUENCE_SCHEMA_SQL = "CREATE TABLE IF NOT EXISTS framework_sequences(scope_id TEXT NOT NULL,name TEXT NOT NULL,period TEXT NOT NULL,value INTEGER NOT NULL CHECK(value>0),PRIMARY KEY(scope_id,name,period));"

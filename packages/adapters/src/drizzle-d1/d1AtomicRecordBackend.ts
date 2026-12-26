@@ -1,16 +1,21 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
+const DEFAULT_MAX_RETRIES = 16
+
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
 export interface D1Statement { bind(...values: unknown[]): D1Statement; first<T>(): Promise<T | null>; all?<T>(): Promise<{ readonly results?: readonly T[] }>; run(): Promise<D1Result> }
-export interface D1AtomicDatabase { prepare(sql: string): D1Statement; batch<T = D1Result>(statements: readonly D1Statement[]): Promise<T[]> }
+export interface D1AtomicDatabase { prepare(sql: string): D1Statement; batch(statements: readonly D1Statement[]): Promise<D1Result[]> }
 
 export interface D1AtomicRecordBackendConfig<TKey> {
   readonly database: D1AtomicDatabase
   readonly table: string
   readonly encodeKey: (key: TKey) => string
+  /** Tries of one compare-and-swap before the write is refused as contended. Default 16. */
   readonly maxRetries?: number
 }
 
@@ -18,9 +23,11 @@ export interface D1AtomicRecordBackendConfig<TKey> {
 export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend<TKey, TRecord> {
   readonly transactional = false
   private readonly table: string
+  private readonly maxRetries: number
   constructor(private readonly config: D1AtomicRecordBackendConfig<TKey>) {
     if (!IDENTIFIER.test(config.table)) throw new Error("Unsafe atomic-record table name")
     this.table = config.table
+    this.maxRetries = resolveNumberSetting("D1AtomicRecordBackend maxRetries", { default: DEFAULT_MAX_RETRIES, min: 1, max: 1_000 }, config.maxRetries)
   }
   async read(key: TKey): Promise<TRecord | null> {
     const row = await this.config.database.prepare(`SELECT record FROM ${this.table} WHERE record_key = ?`).bind(this.config.encodeKey(key)).first<{ record: string }>()
@@ -76,14 +83,14 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
 
   async transact<TResult>(key: TKey, transition: Parameters<AtomicRecordBackend<TKey, TRecord>["transact"]>[1]): Promise<TResult> {
     const recordKey = this.config.encodeKey(key)
-    for (let attempt = 0; attempt < (this.config.maxRetries ?? 16); attempt += 1) {
+    for (let attempt = 0; attempt < this.maxRetries; attempt += 1) {
       const row = await this.config.database.prepare(`SELECT record, revision, CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms FROM ${this.table} WHERE record_key = ?`).bind(recordKey).first<{ record: string; revision: number; now_ms: number }>()
       const nowMs = row?.now_ms ?? (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
       const outcome = await transition(row ? JSON.parse(row.record) as TRecord : null, new Date(nowMs), uuidv7)
       const statement = row
         ? this.config.database.prepare(`UPDATE ${this.table} SET record = ?, revision = revision + 1 WHERE record_key = ? AND revision = ?`).bind(JSON.stringify(outcome.record), recordKey, row.revision)
         : this.config.database.prepare(`INSERT OR IGNORE INTO ${this.table} (record_key, record, revision) VALUES (?, ?, 1)`).bind(recordKey, JSON.stringify(outcome.record))
-      const [result] = await this.config.database.batch<D1Result>([statement])
+      const [result] = await this.config.database.batch([statement])
       if ((result?.meta?.changes ?? 0) === 1) return outcome.result as TResult
     }
     throw new Error("D1 atomic-record transition exceeded retry budget")
@@ -97,7 +104,7 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
    */
   async transactBatch<TResult>(key: TKey, businessStatements: readonly D1Statement[], transition: (current: TRecord | null, backendNow: Date) => { readonly record: TRecord; readonly result: TResult }): Promise<TResult> {
     const recordKey = this.config.encodeKey(key)
-    for (let attempt = 0; attempt < (this.config.maxRetries ?? 16); attempt += 1) {
+    for (let attempt = 0; attempt < (this.config.maxRetries ?? DEFAULT_MAX_RETRIES); attempt += 1) {
       const row = await this.config.database.prepare(`SELECT record, revision, CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms FROM ${this.table} WHERE record_key = ?`).bind(recordKey).first<{ record: string; revision: number; now_ms: number }>()
       const nowMs = row?.now_ms ?? (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
       const outcome = transition(row ? JSON.parse(row.record) as TRecord : null, new Date(nowMs))
@@ -118,4 +125,6 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     }
     throw new Error("D1 atomic-record batch exceeded retry budget")
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }

@@ -1,6 +1,6 @@
 # HTTP framework adapters
 
-The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, `@xonava/adapters/express`, `@xonava/adapters/fetch`, and `@xonava/adapters/next` entry points bind the existing Fetch-based `CRUD()` and `createFrameworkWriteHandler()` handlers to Fastify 5, Hono 4 or 5, Express 5, plain Fetch runtimes (Bun, Deno, Cloudflare Workers), and the Next.js App Router. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
+The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, `@xonava/adapters/express`, `@xonava/adapters/fetch`, and `@xonava/adapters/next` entry points bind the existing Fetch-based `CRUD()`, `createReadHandler()` and `createMutationHandler()` handlers to Fastify 5, Hono 4 or 5, Express 5, plain Fetch runtimes (Bun, Deno, Cloudflare Workers), and the Next.js App Router. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
 
 Install only the framework you use. Framework dependencies are optional peers and are not imported by `@xonava/adapters` or `@xonava/adapters/http`. Express TypeScript users also need `@types/express` 5. Node adapters require Node 22 or later; Hono's entry point uses Web APIs and has no Node transport imports.
 
@@ -141,7 +141,7 @@ To integrate Node peer addresses, set `runtime.adapterDeps.resolveHttpMetadata` 
 
 ## Validation schemas
 
-Entity `validation` schemas (`idParams`, `createBody`, `updateBody`, `listQuery`) and the `params`, `query`, and `body` schemas of `createFrameworkWriteHandler` accept either a schema with Zod-style `parse` and `parseAsync` methods or any [Standard Schema](https://standardschema.dev) v1, such as Valibot, ArkType, or Effect Schema. `parseJsonBodySafely` accepts the same.
+Entity `validation` schemas (`idParams`, `createBody`, `updateBody`, `listQuery`) and the `params`, `query`, and `body` schemas of a route contract accept either a schema with Zod-style `parse` and `parseAsync` methods or any [Standard Schema](https://standardschema.dev) v1, such as Valibot, ArkType, or Effect Schema. `parseJsonBodySafely` accepts the same.
 
 - A schema with both `parse` and `parseAsync` is used as it is, so Zod schemas behave exactly as before.
 - Any other Standard Schema is adapted by `toValidationSchema` from `@xonava/core/domain`. A failure throws `SchemaValidationError`, a `ValidationError` that carries the issues. Every adapter answers it like a Zod failure: 400 `VALIDATION_ERROR` with `details` holding each issue's `code` (`invalid`), dotted `path`, and `message`, truncated as for Zod.
@@ -158,26 +158,25 @@ Whether a write takes an `Idempotency-Key` is the policy its operation declares,
 | `{ mode: "derived", key: (input) => string }` | refused | The key is derived from the validated input and goes through the same scope, fingerprint and store path as a client key. A supplied header answers 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`; a derived key that is empty, padded with whitespace or longer than 255 characters answers 400 `VALIDATION_ERROR` before any idempotency I/O. |
 | `{ mode: "forbidden" }` | refused | No receipt is acquired and the idempotency port is never touched. A supplied header answers 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`. |
 
-The built-in create, update and delete operations declare `required`, so `CRUD()` always needs an `Idempotency-Key` and `createIdempotencyPort`. The old `scope.idempotency` option (`{ required }`, optional by default for custom write handlers) was removed in 0.6.0; setting it is a `ConfigurationError` that names `idempotency` on the operation. A `required` or `derived` write handler also needs `resolveResourceIdentity` and `recoverCommittedResponse`. A `derived` handler must not configure `resolveExistingRecord` (a `ConfigurationError`): its key is derived before any record read so a retry replays even when the row is gone; use `required` there. Nested operations and jobs are not subject to the policy; it only governs how a transport obtains the key.
+The built-in create, update and delete operations declare `required`, so `CRUD()` always needs an `Idempotency-Key` and `createIdempotencyPort`. The old `scope.idempotency` option (`{ required }`, optional by default for custom write handlers) was removed in 0.6.0; setting it is a `ConfigurationError` that names `idempotency` on the operation. A `required` or `derived` mutation also needs `resource` and `recover`. A `derived` one must not configure `loadExisting` (a `ConfigurationError`): its key is derived before any record read so a retry replays even when the row is gone; use `required` there. Nested operations and jobs are not subject to the policy; it only governs how a transport obtains the key.
 
 ## Business actions
 
-A write that is not a plain create, update or delete is a business action. Register a route binding for it, grant the action in the module catalog and the ABAC policies, and pass the name as `action`:
+A write that is not a plain create, update or delete is a business action. Grant the action in the module catalog and the ABAC policies, and pass the name as `action` ([custom endpoints](../guides/custom-endpoints.md)):
 
 ```ts
-const approve = createFrameworkWriteHandler({
-  adapterDeps,
-  requestNormalization, // routeBindings includes an `approve` binding
-  scope: { scope: "tenant" },
+const approveInvoice = defineMutation({
+  contract: approveInvoiceContract, // from defineRouteContract
   moduleKey: "billing.invoices",
-  action: "approve", // routeKey defaults to the action
+  action: "approve",
   customCapabilityKey: "billing.invoices.approve",
-  createPersistence,
-  definition: approveInvoiceOperation, // key matches the binding's operationKey
-  resolveInput,
-  resolveResourceIdentity,
-  recoverCommittedResponse,
+  operation: approveInvoiceOperation,
+  toInput: ({ input }) => ({ id: input.params.id }),
+  resource: ({ input }) => ({ entity: "invoice", id: input.id }),
+  recover,
+  changes: [invoiceDefinition],
 })
+const approve = createMutationHandler(bindRoute(runtime, approveInvoice), approveInvoice)
 
 // Keep generic updates away from the fields only approve may change.
 const handlers = CRUD(invoiceDefinition, { ...runtime, update: { protectedFields: ["status", "approvedAt"] } })
@@ -185,11 +184,11 @@ const handlers = CRUD(invoiceDefinition, { ...runtime, update: { protectedFields
 
 `CRUD()` also checks explicit cache key prefixes across the resources it is given. Pass the other compiled entity definitions of the application as `resources` in the runtime, the same list to every `CRUD()` call of the set; a duplicate prefix fails construction with a `ConfigurationError` naming both entities. Entities in a Drizzle registry are checked when they are registered, so include them in `resources` to compare them with `CRUD()` resources.
 
-`approve` is admitted only by its own grant (an `update` grant does not imply it), a missing binding or a reserved name (`read`, `manage`, `create`, `update`, `delete`) fails at construction, and a generic update that touches a `protectedFields` entry is refused with 403. See [Business actions](../spec/operations.md#business-actions-normative).
+`approve` is admitted only by its own grant (an `update` grant does not imply it), a reserved name (`read`, `manage`, `create`, `update`, `delete`) fails at construction, and a generic update that touches a `protectedFields` entry is refused with 403. See [Business actions](../spec/operations.md#business-actions-normative).
 
 ## Committed responses in custom write handlers
 
-A write handler that returns the row it changed must build that response from a fresh read, not from the value `execute` returned: the response has to honour the caller's read scope and field-read overrides, and an idempotent recovery after a crash has to produce the same bytes as the first response. `readCommittedRecord` is the function built-in create and update use for both. Call it from the operation's `after` hook and from `recoverCommittedResponse`:
+A write handler that returns the row it changed must build that response from a fresh read, not from the value `execute` returned: the response has to honour the caller's read scope and field-read overrides, and an idempotent recovery after a crash has to produce the same bytes as the first response. `readCommittedRecord` is the function built-in create and update use for both. Call it from the operation's `after` hook and from `recover`:
 
 ```ts
 import { readCommittedRecord } from "@xonava/adapters/http"
@@ -206,17 +205,17 @@ const read = (context: RequestContext, id: string, committedVersion?: number) =>
     ...(committedVersion !== undefined ? { committedVersion } : {}),
   })
 
-const approve = createFrameworkWriteHandler({
+const approveInvoice = defineMutation({
   // ...
-  definition: {
+  operation: {
     // ...
     after: async ({ operation, result }) => {
       const committed = await read(operation.request!, result.id, result.version)
       return committed.kind === "record" ? { record: committed.record } : { success: true }
     },
   },
-  resolveResourceIdentity: ({ input }) => ({ entity: "invoice", id: input.id, version: input.expectedVersion + 1 }),
-  recoverCommittedResponse: async ({ resource, context }) => {
+  resource: ({ input }) => ({ entity: "invoice", id: input.id, version: input.expectedVersion + 1 }),
+  recover: async ({ resource, context }) => {
     const committed = await read(context, resource.id, resource.version)
     return committed.kind === "record" ? { record: committed.record } : null
   },
@@ -232,7 +231,7 @@ Arguments: `entity` is the descriptor (its `versionField` and declared fields); 
 | `revision-unavailable` | The row is readable but its stored version is not `committedVersion`. The newer revision is never substituted. |
 | `deleted` | No row with this id exists in the structural scope. |
 
-These are internal outcomes, not HTTP responses. Do not let an unauthorized client tell `outside-read-scope` from `deleted`: answer both with the same response (built-in create and update return `{ "success": true, "reason": "CREATED_OUTSIDE_READ_SCOPE" }` or `UPDATED_OUTSIDE_READ_SCOPE` and no entity content). In `recoverCommittedResponse`, return `null` for every kind other than `record`; the framework then stores a stable 409 for the receipt. Separating `deleted` from `outside-read-scope` costs one extra read, issued only when the scoped read finds nothing and only with the structural scope (tenant, application and active-row filters), never an unscoped read.
+These are internal outcomes, not HTTP responses. Do not let an unauthorized client tell `outside-read-scope` from `deleted`: answer both with the same response (built-in create and update return `{ "success": true, "reason": "CREATED_OUTSIDE_READ_SCOPE" }` or `UPDATED_OUTSIDE_READ_SCOPE` and no entity content). In `recover`, return `null` for every kind other than `record`; the framework then stores a stable 409 for the receipt. Separating `deleted` from `outside-read-scope` costs one extra read, issued only when the scoped read finds nothing and only with the structural scope (tenant, application and active-row filters), never an unscoped read.
 
 ## Hand-written endpoints
 
@@ -252,13 +251,14 @@ const bundle = await adapterDeps.resolveAbacBundle({ moduleKey: "shop.orders", c
 admitModuleAction({ adapterDeps, moduleKey: "shop.orders", action: "assignWarehouse", context, bundle })
 ```
 
+- For a JSON read, prefer `defineRead` and `createReadHandler`, which do all of this and apply field rules, the output contract and the cache ([custom endpoints](../guides/custom-endpoints.md)). The two helpers are for handlers the wrappers do not cover, such as a download.
 - `resolveEndpointRequestContext({ request, routeKey, normalization, adapterDeps?, requestMetadata?, pathParameters? })` returns the trusted `RequestContext` (trusted session, scope resolution, admission evidence) exactly as CRUD and write handlers build it. A missing route binding is a `ConfigurationError`; a request without a login on a route that does not allow anonymous callers is refused with 401.
 - `admitModuleAction({ adapterDeps, moduleKey, action, context, bundle, capabilityKey? })` applies the module and ABAC collection admission CRUD uses. A missing, unverified or other-module bundle, a deny, and a disabled module, action or capability are refused with 403. A conditional grant admits, because the per-record condition belongs to the action itself.
-- `routeBindings` needs only the keys you use. The five CRUD keys (`list`, `detail`, `create`, `update`, `delete`) are required only by a CRUD handler whose route is enabled; `CRUD(...)` throws a `ConfigurationError` naming the missing key at construction. See [supporting reads](../guides/supporting-reads.md) for a complete example.
+- `routeBindings` needs only the keys you use. The five CRUD keys (`list`, `detail`, `create`, `update`, `delete`) are required only by a CRUD handler whose route is enabled; `CRUD(...)` throws a `ConfigurationError` naming the missing key at construction. 
 
 ## Method and body matrix
 
-Every write handler (CRUD `create`, `update` and `delete`, and `createFrameworkWriteHandler`) reads its body only after the caller has passed the checks that need none, in this order, and the first failure wins:
+Every write handler (CRUD `create`, `update` and `delete`, and a declared mutation) reads its body only after the caller has passed the checks that need none, in this order, and the first failure wins:
 
 1. Overload protection, when configured (503).
 2. Path and query parameters (400). Route parameters can decide the scope, so they are validated first.
@@ -266,9 +266,9 @@ Every write handler (CRUD `create`, `update` and `delete`, and `createFrameworkW
 3. Session resolution and scope admission (401, 403).
 4. `assertValidCsrf`, for every non-public write route (403). It runs before the anonymous 401, so a forged request gets the same answer whoever sends it, and before any write, reservation or rate-limit count.
 5. Anonymous caller (401), then the ABAC bundle and module action (403).
-6. Rate limit (429).
+6. Feature flag (404 or 403), rate limit (429), then quota (429), each when declared. A required `Idempotency-Key` is checked before the quota is counted (400). With a derived key the quota is counted after the body.
 7. The body: size, encoding, contract, content type, JSON and schema, as below.
-8. `Idempotency-Key` headers, replay, input resolution, then the operation with its record and field rules.
+8. Replay, input resolution, then the operation with its record and field rules.
 
 So a 401, 403 or 429 now wins over a 400, 413 or 415 about the body (until 0.9 the body was read first). Refusals are read by `parseJsonBodySafely`'s rules (`packages/adapters/src/http/requestBody.ts`) are mapped by `createFrameworkErrorHandler` (`packages/adapters/src/http/handleFrameworkCoreError.ts`). List and detail handlers never read a body: they parse only the query and path parameters.
 
@@ -279,7 +279,7 @@ So a 401, 403 or 429 now wins over a 400, 413 or 415 about the body (until 0.9 t
 | create (`POST /`) | Yes when `createBody` is declared; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 | update (`PATCH /:id`) | Yes when `updateBody` is declared; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 | delete (`DELETE /:id`) | No contract; only checked | Passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `BODY_NOT_ACCEPTED` | 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
-| custom write (`createFrameworkWriteHandler`) | Yes when `validation.body` is set; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
+| declared mutation (`createMutationHandler`) | Yes when the contract has a body; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 
 Within step 7 the checks run in this order:
 

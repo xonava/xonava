@@ -161,13 +161,13 @@ describe("cache input validation", () => {
 
   it("validates configuration and per-call TTLs", async () => {
     const adapter = createAdapter()
-    const ttlConfig = "Cache defaultTtlMs must be a positive safe integer"
+    const ttlConfig = "Cache ttlMs must be a positive safe integer"
     for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => cacheOf(adapter, { defaultTtlMs: bad })).toThrow(ConfigurationError)
-      expect(() => cacheOf(adapter, { defaultTtlMs: bad })).toThrow(ttlConfig)
+      expect(() => cacheOf(adapter, { ttlMs: bad })).toThrow(ConfigurationError)
+      expect(() => cacheOf(adapter, { ttlMs: bad })).toThrow(ttlConfig)
       expect(() => cacheOf(adapter, { maxInFlight: bad })).toThrow("Cache maxInFlight must be a positive safe integer")
     }
-    expect(() => cacheOf(adapter, { defaultTtlMs: 1, maxInFlight: 1 })).not.toThrow()
+    expect(() => cacheOf(adapter, { ttlMs: 1, maxInFlight: 1 })).not.toThrow()
 
     const cache = cacheOf(adapter)
     const ttlMessage = "Cache TTL must be a positive safe integer"
@@ -180,7 +180,7 @@ describe("cache input validation", () => {
     expect(adapter.set).toHaveBeenLastCalledWith("k", "v", 120_000)
     await cache.getOrSet("other", async () => "x", [], 5)
     expect(adapter.set).toHaveBeenLastCalledWith("other", "x", 5)
-    await cacheOf(adapter, { defaultTtlMs: 77 }).getOrSet("third", async () => "y")
+    await cacheOf(adapter, { ttlMs: 77 }).getOrSet("third", async () => "y")
     expect(adapter.set).toHaveBeenLastCalledWith("third", "y", 77)
   })
 })

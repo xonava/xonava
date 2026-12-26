@@ -28,7 +28,7 @@ const seed = async (...ids: string[]) => {
 const update = (id: string) => updateCommand({ entity: semanticContractDescriptor as never, id, values: { status: "done" } })
 
 beforeAll(async () => {
-  fixture = await openShippedD1Database()
+  fixture = await openShippedD1Database(["idempotency"])
   await fixture.db.exec("CREATE TABLE assertion_retention_rows (id TEXT PRIMARY KEY, status TEXT NOT NULL, owner_id TEXT NOT NULL, version INTEGER NOT NULL)")
   const registry = new DrizzleEntityRegistry().register(semanticContractDescriptor, rows, { id: rows.id, status: rows.status, ownerId: rows.ownerId, version: rows.version })
   provider = createDrizzlePersistenceProvider({

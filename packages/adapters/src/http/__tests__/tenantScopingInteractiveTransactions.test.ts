@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/unbound-method, @typescript-eslint/no-unnecessary-type-assertion */
 import { describe, expect, it, vi } from "vitest"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { FrameworkAdapterDeps, TrustedFrameworkSession } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { createTenantScopedPersistenceProvider, type PersistenceProvider, type EntityDescriptor } from "@xonava/core/persistence"
@@ -74,7 +74,7 @@ function createHandler(session: TrustedFrameworkSession, repo: InternalDynamicRe
     resolveModuleAuthorizationFacts: allowAllModuleFacts,
   }
 
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(session, "test.module"),
     scope: { scope: session.scope.kind },

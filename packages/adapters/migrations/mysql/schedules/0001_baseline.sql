@@ -1,0 +1,37 @@
+-- Domain schedules. Recurring schedules. A due schedule adds a job, so this needs the jobs domain.
+INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('schedules');
+CREATE TABLE IF NOT EXISTS `schedules` (
+  `id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `scope` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `scope_key` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `job_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `job_version` int NOT NULL,
+  `tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `payload` json NOT NULL,
+  `cron_expression` varchar(100) NOT NULL,
+  `timezone` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `enabled` tinyint(1) NOT NULL DEFAULT '1',
+  `overlap_policy` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `misfire_policy` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `next_run_at` datetime(3) DEFAULT NULL,
+  `last_run_at` datetime(3) DEFAULT NULL,
+  `last_status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `last_error` text,
+  `worker_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `lease_expires_at` datetime(3) DEFAULT NULL,
+  `claim_token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `paused` tinyint(1) NOT NULL DEFAULT '0',
+  `effective_from` datetime(3) DEFAULT NULL,
+  `effective_until` datetime(3) DEFAULT NULL,
+  `remaining_occurrences` int DEFAULT NULL,
+  `calendar_exclusion_key` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `owner` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `description` varchar(255) DEFAULT NULL,
+  `failure_count` int NOT NULL DEFAULT '0',
+  `authority` mediumtext,
+  `quarantined_at` datetime(3) DEFAULT NULL,
+  `quarantine_reason` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `schedules_due_idx` (`enabled`,`next_run_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('schedules/0001_baseline');

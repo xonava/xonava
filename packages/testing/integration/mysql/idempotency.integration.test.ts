@@ -2,7 +2,9 @@ import {describe,expect,it} from "vitest"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import {createDrizzleMySqlIdempotencyStore,createDrizzleMySqlPersistenceProvider,DrizzleMySqlEntityRegistry,getDrizzleMySqlSession} from "@xonava/adapters/drizzle-mysql"
 import {mysqlIdempotency,mysqlRecords} from "../../fixtures/mysql/schema.js"
-import {openMySqlFixture} from "./database.js"
+import {openMySqlFixture,useOnlyMySqlDomains} from "./database.js"
+
+useOnlyMySqlDomains(["idempotency"])
 
 interface RecordRow{id:string;tenantId:string;name:string;version:number;value:unknown}
 const entity:VersionedEntityDescriptor<RecordRow>={name:"records",primaryKey:"id",versionField:"version",tenantField:"tenantId",fields:{id:{type:"string"},tenantId:{type:"string"},name:{type:"string"},version:{type:"number"},value:{type:"json"}}}

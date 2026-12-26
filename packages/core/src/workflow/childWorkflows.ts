@@ -48,8 +48,11 @@ export interface WorkflowChildLimits {
 
 /** The opt-in for child workflows on the dispatcher. Without it a step that returns `children` fails closed. */
 export interface WorkflowChildOptions {
+  /** How deep children may start children of their own. */
   readonly maxDepth?: number
+  /** Children one parent may have over its whole life. */
   readonly maxChildrenPerParent?: number
+  /** Workflows below one root, all levels together. */
   readonly maxTreeSize?: number
   /** Ended children settled per dispatch tick (1 to 1000, default 50). */
   readonly settleLimit?: number

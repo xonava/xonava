@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleD1Adapter, createDrizzleJobStore } from "@xonava/adapters/drizzle-d1"
-import { applyD1Migration } from "../fixtures/d1/bootstrap.js"
+import { readShippedMigrations } from "../fixtures/domainFiles.js"
 import { temporaryD1Fixture, type D1Fixture } from "../integration/d1/database.js"
 
 /**
@@ -46,7 +46,8 @@ describe("D1 job claim", async () => {
   await fixture.db.exec("DROP TABLE IF EXISTS job_executions")
   await fixture.db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)")
   await fixture.db.exec("CREATE TABLE job_executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)")
-  if (!(await applyD1Migration(fixture.db, "0003_job_partition_head_index.sql"))) throw new Error("partition-head index migration was not applied")
+  const jobsFile = (await readShippedMigrations("d1")).find((file) => file.name === "jobs/0001_baseline")!
+  await fixture.db.exec(jobsFile.sql.split("\n").find((line) => line.includes("jobs_partition_head_idx"))!)
   await reseed()
   store = createDrizzleJobStore(createDrizzleD1Adapter(drizzle(fixture.db as never) as never).repository, {
     jobsTable: jobs, executionsTable: execs, columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(execs) as never },

@@ -1,18 +1,8 @@
-import {
-  ConfigurationError,
-  FrameworkCoreError,
-  assertDurableAuthorityProvenance,
-  encodeExecutionScopeId,
-  executionScopesEqual,
-  isAuthorityNarrowing,
-  isRfc3339UtcInstant,
-  validateExecutionScope,
-  type DurableAuthorityProvenanceV1,
-  type ExecutionIdentity,
-  type ExecutionScope,
-  type ExecutionScopeId,
-  type RequestContext,
-} from "../domain"
+import { ConfigurationError, FrameworkCoreError } from "../domain/errors"
+import { assertDurableAuthorityProvenance, type DurableAuthorityProvenanceV1 } from "../domain/authority"
+import { encodeExecutionScopeId, executionScopesEqual, isAuthorityNarrowing, validateExecutionScope, type ExecutionScope, type ExecutionScopeId } from "../domain/executionScope"
+import { isRfc3339UtcInstant, type ExecutionIdentity } from "../domain/principal"
+import type { RequestContext } from "../domain/requestContext"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { canonicalJsonString, decodeCanonicalJson } from "../serialization/canonicalJson"
 import { FORMAT_DEFAULT_MAX_CANONICAL_BYTES } from "../spec/formatVersions"

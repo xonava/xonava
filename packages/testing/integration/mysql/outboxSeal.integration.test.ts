@@ -1,7 +1,7 @@
 import mysql from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
-import { DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, createDrizzleMySqlOutboxSealing, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-mysql"
+import { DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, mysqlGovernanceScrubTables, createDrizzleMySqlOutboxSealing, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore, outboxRowSeal } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { createOutboxSealer, type DurableOutboxRecord, type OutboxRecord } from "@xonava/core/events"
 import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
@@ -42,7 +42,7 @@ describe("MySQL sealed outbox", () => {
       const provenance = (row.sealedProvenance ?? sealRecord(id).provenance) as never
       return { ...sealRecord(id), id: row.id, type: row.eventType, version: row.eventVersion, payload: row.payload, provenance, occurredAt: row.occurredAt, ...outboxRowSeal(row) } as DurableOutboxRecord
     },
-    scrubber: () => createDrizzleMySqlGovernanceScrubber(db, { outbox }, { auditKeyring: outboxKeyring }),
+    scrubber: () => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(createMySqlFrameworkSchema()), { auditKeyring: outboxKeyring }),
     exec: async (statement, params = []) => { await pool.query(text(statement), params) },
     query: async (statement, params = []) => (await pool.query(text(statement), params))[0] as Record<string, unknown>[],
     editDelivery: async (messageId, edit) => {

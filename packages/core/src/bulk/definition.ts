@@ -1,7 +1,13 @@
-import { ConfigurationError, toValidationSchemas } from "../domain"
-import type { ValidationSchema, ValidationSchemaInput } from "../kernel"
+import { ConfigurationError } from "../domain/errors"
+import { toValidationSchemas } from "../domain/schemaValidation"
+import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
 import { isApprovalProtectedEntity } from "../operation/approvalEntities"
-import type { EntityDescriptor } from "../persistence"
+import type { EntityDescriptor } from "../persistence/provider"
+
+const DEFAULT_IMPORT_MAX_BYTES = 100 * 1024 * 1024
+const DEFAULT_IMPORT_MAX_ROW_BYTES = 64 * 1024
+const DEFAULT_IMPORT_MAX_ERRORS = 500
+const DEFAULT_EXPORT_PART_ROWS = 5000
 
 export type BulkImportMode = "create" | "update" | "upsert"
 
@@ -142,9 +148,9 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
       maxRows: bounded("import.maxRows", options.maxRows, MAX_BULK_ROWS),
       batchSize: bounded("import.batchSize", options.batchSize, MAX_BULK_BATCH),
       onError: options.onError,
-      maxBytes: bounded("import.maxBytes", options.maxBytes ?? 100 * 1024 * 1024, 2 ** 32),
-      maxRowBytes: bounded("import.maxRowBytes", options.maxRowBytes ?? 64 * 1024, 1024 * 1024),
-      maxErrors: bounded("import.maxErrors", options.maxErrors ?? 500, MAX_BULK_ERRORS),
+      maxBytes: bounded("import.maxBytes", options.maxBytes ?? DEFAULT_IMPORT_MAX_BYTES, 2 ** 32),
+      maxRowBytes: bounded("import.maxRowBytes", options.maxRowBytes ?? DEFAULT_IMPORT_MAX_ROW_BYTES, 1024 * 1024),
+      maxErrors: bounded("import.maxErrors", options.maxErrors ?? DEFAULT_IMPORT_MAX_ERRORS, MAX_BULK_ERRORS),
       uploadLifetimeMs: bounded("import.uploadLifetimeMs", options.uploadLifetimeMs ?? DEFAULT_UPLOAD_LIFETIME_MS, 30 * DEFAULT_EXPORT_LIFETIME_MS),
     })
   }
@@ -157,7 +163,7 @@ export function defineBulk(source: BulkEntitySource, input: BulkDefinitionInput)
     exportDefinition = Object.freeze({
       fields: fieldList("export.fields", options.fields),
       maxRows,
-      partRows: Math.max(bounded("export.partRows", options.partRows ?? 5000, 100_000), Math.ceil(maxRows / MAX_BULK_PARTS)),
+      partRows: Math.max(bounded("export.partRows", options.partRows ?? DEFAULT_EXPORT_PART_ROWS, 100_000), Math.ceil(maxRows / MAX_BULK_PARTS)),
       lifetimeMs: bounded("export.lifetimeMs", options.lifetimeMs ?? DEFAULT_EXPORT_LIFETIME_MS, 30 * DEFAULT_EXPORT_LIFETIME_MS),
     })
   }

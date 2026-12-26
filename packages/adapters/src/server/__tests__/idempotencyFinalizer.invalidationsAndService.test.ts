@@ -16,17 +16,16 @@ function createPort(entries: ClaimedPendingInvalidation[]) {
 }
 
 describe("drainPendingInvalidations", () => {
-  it("claims with the exact limit, owner and lease and caps the limit at 100", async () => {
+  it("claims with the exact limit, owner and lease and refuses more than 100", async () => {
     const { port, claimPendingInvalidations } = createPort([])
     const invalidate = vi.fn(async () => undefined)
     await drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5, limit: 7 })
-    await drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5, limit: 500 })
+    await expect(drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5, limit: 101 })).rejects.toThrow("limit must be a whole number from 1 to 100")
     await drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5 })
     await drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5, limit: 100 })
     await drainPendingInvalidations({ port, invalidate, claimOwner: "w", leaseMs: 5, limit: 99 })
     expect(claimPendingInvalidations.mock.calls).toEqual([
       [{ limit: 7, claimOwner: "w", leaseMs: 5 }],
-      [{ limit: 100, claimOwner: "w", leaseMs: 5 }],
       [{ limit: 100, claimOwner: "w", leaseMs: 5 }],
       [{ limit: 100, claimOwner: "w", leaseMs: 5 }],
       [{ limit: 99, claimOwner: "w", leaseMs: 5 }],

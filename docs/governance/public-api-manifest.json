@@ -4,7 +4,7 @@
   "line": "2.0",
   "packages": {
     "@xonava/core": [
-      ".", "./admin", "./aggregate", "./approval", "./bootstrap", "./bulk", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
+      ".", "./abac", "./admin", "./aggregate", "./approval", "./bootstrap", "./bulk", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
       "./execution", "./feature-flags", "./governance", "./health", "./live", "./live-client", "./machine-identity", "./kernel", "./notifications", "./object-store", "./operation", "./webhooks",
       "./persistence", "./query", "./quota", "./rate-limit", "./read-model", "./resilience", "./rules",
       "./security", "./secrets", "./sequence", "./serialization", "./storage", "./telemetry", "./temporal", "./workflow"

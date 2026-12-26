@@ -1,7 +1,7 @@
 // Frozen copy of kvCacheAdapter.ts as released in 0.11.0 (only the import paths and the class name differ). Used to
 // prove that 0.11 and 0.12 processes can share one KV namespace. Do not edit.
 import { CacheAdapterError, type CacheAdapter } from "@xonava/core/cache"
-import { resolveIntegerSetting } from "../../../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { ValidationError } from "@xonava/core/domain"
 import { assertCacheTtl, decodeCacheValue, encodeCacheValue } from "../../cacheValueCodec"
 
@@ -96,7 +96,7 @@ export class KvCacheAdapter011 implements CacheAdapter {
 
   constructor(kv: KVNamespace, options: KvCacheAdapterOptions = {}) {
     this.kv = kv
-    this.maxTagMembers = resolveIntegerSetting({ name: "KvCacheAdapter maxTagMembers", value: options.maxTagMembers, defaultValue: KV_MAX_TAG_MEMBERS, min: 1, max: 100_000 })
+    this.maxTagMembers = resolveNumberSetting("KvCacheAdapter maxTagMembers", { default: KV_MAX_TAG_MEMBERS, min: 1, max: 100_000 }, options.maxTagMembers)
   }
 
   private failure(operation: string, error: unknown): CacheAdapterError {

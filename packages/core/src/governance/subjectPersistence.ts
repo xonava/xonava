@@ -1,4 +1,4 @@
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { EntityDescriptor, PersistenceProvider } from "../persistence/provider"
 import { ERASED, SUBJECT_ENVELOPE_PREFIX, type SubjectKeys, type SubjectRef } from "./subjectKeys"
 

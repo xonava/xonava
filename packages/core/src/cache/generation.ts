@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import type { PersistenceProvider } from "../persistence/provider"
 
 export type CacheInvalidationGuarantee = "atomic-generation" | "durable-eventual-generation" | "best-effort"

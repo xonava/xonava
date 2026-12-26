@@ -1,7 +1,8 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { lexSql, type SqlToken } from "../query-monitor/lexer"
 import type { QueryShapeFile, RecordedShape } from "../query-monitor/shapeFile"
 import type { DatabaseInspector } from "./inspector"
-import { DEFAULT_EXPLAIN_MIN_ROWS, findingsOf, safeCode, type ExplainFinding, type ExplainQueryStatus } from "./explain"
+import { EXPLAIN_MIN_ROWS_RULE, findingsOf, safeCode, type ExplainFinding, type ExplainQueryStatus } from "./explain"
 import { isBounded } from "./planReaders"
 
 export interface ExplainShapeReport {
@@ -79,7 +80,7 @@ function plannableSql(shape: string, dialect: RecordedShape["dialect"]): { sql: 
  * filter and order columns and the index that would serve it. It only reads and never runs a statement; advice, no schema change.
  */
 export async function runExplainShapes(input: ExplainShapesInput): Promise<ExplainShapesReport> {
-  const minRows = input.minRows ?? DEFAULT_EXPLAIN_MIN_ROWS
+  const minRows = resolveNumberSetting("minRows", EXPLAIN_MIN_ROWS_RULE, input.minRows)
   const slowMs = input.slowMs ?? input.file.slowMs
   const slow = input.file.queries.filter((query) => query.maxMs >= slowMs).sort((a, b) => b.totalMs - a.totalMs)
   const reports: ExplainShapeReport[] = []

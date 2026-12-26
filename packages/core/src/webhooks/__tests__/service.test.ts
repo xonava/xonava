@@ -9,7 +9,7 @@ const create = (h: ReturnType<typeof harness>, tenantId = "t1") => h.call("endpo
 
 const verify = (h: ReturnType<typeof harness>, index: number, secret: string) => {
   const request = h.sent[index]!
-  return standardWebhookVerifier.verify({ headers: new Headers(request.headers), body: new TextEncoder().encode(request.body), secrets: [secret], now: h.now(), toleranceSeconds: 300 })
+  return standardWebhookVerifier.verify({ headers: new Headers(request.headers), body: new TextEncoder().encode(request.body), secrets: [secret], now: h.now(), toleranceMs: 300_000 })
 }
 
 describe.each([["atomic batch", false], ["transaction", true]])("webhooks (%s)", (_name, transactional) => {
@@ -173,7 +173,7 @@ describe("webhook delivery under crashes and races", () => {
   it("stops signing with a rotated secret after the overlap", async () => {
     const h = harness()
     const { endpoint, secret } = await create(h)
-    const rotated = await h.call("endpoints.rotate-secret", { id: endpoint.id, overlapSeconds: 60 })
+    const rotated = await h.call("endpoints.rotate-secret", { id: endpoint.id, overlapMs: 60_000 })
     await h.call("endpoints.test", { id: endpoint.id })
     await h.drain()
     expect([verify(h, 0, secret), verify(h, 0, rotated.secret)]).not.toContain(null)

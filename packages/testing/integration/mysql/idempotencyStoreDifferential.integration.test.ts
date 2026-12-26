@@ -11,7 +11,7 @@ import { canonicalJson } from "../shared/idempotencyStoreDifferentialModel.js"
 import { defineIdempotencyDifferential, defineIdempotencyPruneScenarios, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
 
 const DATABASE = uniqueMySqlDatabase("idempotency")
-// The fixture table of 0001_framework.sql with 0006_byte_exact_identifiers.sql in an isolated database. scope and key use a NO PAD binary collation (utf8mb4_bin is PAD SPACE): identities are
+// The shipped idempotency table in an isolated database. scope and key use a NO PAD binary collation (utf8mb4_bin is PAD SPACE): identities are
 // case-sensitive, and the fixture's default case-insensitive collation makes `K` replay `k` (reported as a finding).
 const DDL = `CREATE TABLE idempotency (
   id VARCHAR(100) NOT NULL, \`scope\` VARCHAR(255) COLLATE utf8mb4_0900_bin NOT NULL, \`key\` VARCHAR(255) COLLATE utf8mb4_0900_bin NOT NULL,

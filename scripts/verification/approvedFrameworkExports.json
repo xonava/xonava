@@ -4,6 +4,7 @@
   "packages": {
     "@xonava/core": [
       ".",
+      "./abac",
       "./admin",
       "./aggregate",
       "./approval",

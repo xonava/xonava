@@ -1,7 +1,7 @@
 import { ConfigurationError, ConflictError } from "../../domain/errors"
 import { FencedOutError, createFencingToken, fencingResource, fencingTokensEqual, isFencingToken, type FencingToken } from "../../domain/fencing"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
-import type { DurableAuthorityProvenanceV1 } from "../../domain"
+import type { DurableAuthorityProvenanceV1 } from "../../domain/authority"
 import { assertIssuedDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { InboxClaim, InboxFailure, InboxRecord, InboxReplayAttribution } from "./inbox"
 import type { OutboxDeliveryRecord } from "./outboxStore"

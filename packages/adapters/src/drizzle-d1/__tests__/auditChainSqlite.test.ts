@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { domainStatements } from "./sqliteFixture"
 import { DatabaseSync } from "node:sqlite"
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/sqlite-proxy"
@@ -39,12 +38,7 @@ describe("audit chain on SQLite (unit)", () => {
     return found
   }
   beforeAll(() => {
-    const directory = join(import.meta.dirname, "../../../migrations/d1")
-    for (const file of readdirSync(directory).sort()) {
-      for (const statement of readFileSync(join(directory, file), "utf8").split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("--"))) {
-        try { sqlite.exec(statement) } catch (error) { if (!/no such table: (main\.)?(jobs|schedules)/i.test(String((error as Error).message))) throw error }
-      }
-    }
+    for (const domain of ["base", "legal-holds", "audit", "events"]) for (const statement of domainStatements(domain)) sqlite.exec(statement)
   })
   afterAll(() => { sqlite.close() })
   const text = (statement: string) => statement.replaceAll("{audit}", "audit_records").replaceAll("{markers}", "audit_chain_markers")

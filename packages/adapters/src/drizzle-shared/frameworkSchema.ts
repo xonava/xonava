@@ -1,5 +1,6 @@
 import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, frameworkSchemaCheckKey } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
+import { addDomainsCommand, domainOfMigration, FRAMEWORK_DOMAINS, FRAMEWORK_TABLE_DOMAINS, migrationsOf, type FrameworkDatabase, type FrameworkDomain } from "./frameworkDomains"
 
 /** Default name of the table that records the applied reference migrations (one row per migration id). */
 export const FRAMEWORK_SCHEMA_VERSION_TABLE = "xonava_schema_version"
@@ -33,8 +34,11 @@ export function resolveFrameworkTableNames<TKey extends string>(database: string
 export interface FrameworkSchemaVersionOptions {
   /** Name of the schema version table (default `xonava_schema_version`). */
   readonly table?: string
-  /** Migration ids that must be recorded (default: every reference migration shipped for the database). */
-  readonly requiredMigrations?: readonly string[]
+  /**
+   * The domains this application uses (default: every domain). The domains they need are checked too. Name the ones given to
+   * `xonava migrate`; the tables of any other domain are not looked at.
+   */
+  readonly domains?: readonly FrameworkDomain[]
   /**
    * Also compare the live catalog with the shipped Drizzle schema of the dialect: every framework table and column must exist with
    * the same type, nullability and primary key. Off by default (one more catalog query, and a database may legitimately differ by
@@ -53,24 +57,23 @@ export function schemaCheckKey(datasourceKey: string | undefined): string {
   return datasourceKey === undefined ? FRAMEWORK_SCHEMA_VERSION_CHECK_KEY : frameworkSchemaCheckKey(datasourceKey)
 }
 
-/** Validates the required migration ids (non-empty, distinct strings). */
-export function requiredFrameworkMigrations(database: string, required: unknown, defaults: readonly string[]): readonly string[] {
-  if (required === undefined) return defaults
-  if (!Array.isArray(required) || required.length === 0 || required.some((id) => typeof id !== "string" || id.trim() === "") || new Set(required).size !== required.length) {
-    throw new ConfigurationError(`${database} required framework migrations must be a non-empty list of distinct migration ids`)
-  }
-  return required as readonly string[]
-}
+/** The Drizzle tables of a dialect's schema that belong to `domains`; `names` are the shipped table names by the same keys. */
+export const tablesOfDomains = <T>(database: FrameworkDatabase, tables: Readonly<Record<string, T>>, names: Readonly<Record<string, string>>, domains: readonly FrameworkDomain[]): T[] =>
+  Object.entries(tables).filter(([key]) => domains.includes(FRAMEWORK_TABLE_DOMAINS[database].get(names[key]!)!)).map(([, table]) => table)
 
 /**
- * Throws a ConfigurationError naming the required migrations that are not recorded. `applied` is null when the schema version
- * table does not exist.
+ * Throws a ConfigurationError naming the domains whose migrations are not recorded, and the command that adds them. `recorded` is null
+ * when the schema version table does not exist.
  */
-export function assertAppliedFrameworkMigrations(database: string, table: string, required: readonly string[], applied: readonly unknown[] | null): void {
-  const recorded = new Set(applied ?? [])
-  const missing = required.filter((id) => !recorded.has(id))
-  if (applied === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing, so the schema version cannot be verified (missing: ${missing.join(", ")}). Fix: apply the reference migrations.`)
-  if (missing.length > 0) throw new ConfigurationError(`${database} framework schema is missing reference migrations: ${missing.join(", ")} (not recorded in ${table}). Fix: apply the reference migrations.`)
+export function assertDomainsApplied(database: string, table: string, shipped: readonly string[], domains: readonly FrameworkDomain[], recorded: readonly string[] | null): void {
+  const have = new Set(recorded ?? [])
+  const missing = migrationsOf(shipped, domains).filter((id) => !have.has(id))
+  if (missing.length === 0) return
+  const names = [...new Set(missing.map(domainOfMigration))]
+// The full set is what the command applies without a selection.
+  const command = domains.length === FRAMEWORK_DOMAINS.length ? "xonava migrate apply --yes" : addDomainsCommand(names)
+  if (recorded === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${names.join(", ")}). Fix: run \`${command}\`, or name in \`domains\` only the domains this application uses.`)
+  throw new ConfigurationError(`${database} framework schema is missing the domains ${names.join(", ")} (not recorded in ${table}: ${missing.join(", ")}). Fix: run \`${command}\`, or name in \`domains\` only the domains this application uses.`)
 }
 
 /**

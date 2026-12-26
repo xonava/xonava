@@ -14,6 +14,8 @@ import { assertLiveUpgrade, validateUpgradePolicy, type LiveUpgradePolicy } from
 
 export type { LiveUpgradePolicy } from "../live-shared/upgradeRequest"
 
+const DEFAULT_CLOSE_TIMEOUT_MS = 5_000
+
 export interface NodeLiveOptions extends LiveUpgradePolicy, FrameworkErrorHandlerOptions {
   /** The hub of this process. It belongs to this endpoint: closing the endpoint closes it. */
   readonly hub: LiveHub
@@ -46,7 +48,7 @@ export function createNodeLiveEndpoint(options: NodeLiveOptions): NodeLiveEndpoi
   const { hub, path } = options
   const origins = validateUpgradePolicy(options)
   const { origin } = validateNodeOptions({ origin: options.origin })
-  const closeTimeoutMs = options.closeTimeoutMs ?? 5_000
+  const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS
   if (typeof path !== "string" || !/^\/[^?#]*$/.test(path)) throw new ConfigurationError("Live endpoint refused: path must start with / and have no query or fragment. Fix: pass for example \"/live\".")
   if (!Number.isSafeInteger(closeTimeoutMs) || closeTimeoutMs < 1 || closeTimeoutMs > 600_000) throw new ConfigurationError("Live endpoint refused: closeTimeoutMs must be a whole number from 1 to 600000. Fix: pass a valid closeTimeoutMs, or remove it.")
   const answer = createFrameworkErrorHandler(options)
@@ -54,7 +56,7 @@ export function createNodeLiveEndpoint(options: NodeLiveOptions): NodeLiveEndpoi
   let drained: (() => void) | undefined
   const server = new WebSocketServer({
     noServer: true, clientTracking: false, perMessageDeflate: false, autoPong: false,
-    maxPayload: hub.limits.inboundBytes, handleProtocols: () => LIVE_PROTOCOL, closeTimeout: closeTimeoutMs,
+    maxPayload: hub.limits.maxInboundBytes, handleProtocols: () => LIVE_PROTOCOL, closeTimeout: closeTimeoutMs,
   } as ConstructorParameters<typeof WebSocketServer>[0])
 
   const refuse = async (socket: Duplex, error: unknown): Promise<void> => {
@@ -82,7 +84,7 @@ export function createNodeLiveEndpoint(options: NodeLiveOptions): NodeLiveEndpoi
       return false
     }
     ws.on("message", (data, isBinary) => { void handle.receive(isBinary ? data : (data as Buffer).toString("utf8")) })
-    ws.on("ping", (data) => { if (control() && ws.bufferedAmount <= hub.limits.outboundBytes) ws.pong(data, undefined, () => undefined) })
+    ws.on("ping", (data) => { if (control() && ws.bufferedAmount <= hub.limits.maxOutboundBytes) ws.pong(data, undefined, () => undefined) })
     ws.on("pong", control)
     // `close` always follows an error, a message above maxPayload (closed with 1009) included.
     ws.on("error", () => undefined)

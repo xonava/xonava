@@ -750,8 +750,9 @@ function registerStoreChecks(
  * (`assertAppliedByAdapter`) must also have accepted the database. The result is recorded in the evidence as observed.
  */
 export async function observeAppliedMigrations(args: { database: "postgres" | "mysql" | "d1"; source: string; ledgerIds: readonly string[]; adapterAccepts: () => Promise<void> }): Promise<ObservedMigrations> {
-  const shipped = (await readShippedMigrations(args.database)).map(migration => migration.name.replace(/\.sql$/, ""))
-  const applied = [...args.ledgerIds].sort()
+  const shipped = (await readShippedMigrations(args.database)).map(file => file.name).sort()
+  // The table also records each domain under its own name; the evidence lists the files.
+  const applied = args.ledgerIds.filter(id => id.includes("/")).sort()
   expect(applied, `${args.source} must record exactly the shipped migrations`).toEqual(shipped)
   await args.adapterAccepts()
   return { source: args.source, state: "required-and-applied", schemaVersion: applied[applied.length - 1]!, migrationIds: applied }

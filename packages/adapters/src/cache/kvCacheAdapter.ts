@@ -1,5 +1,5 @@
 import { CacheAdapterError, type CacheAdapter } from "@xonava/core/cache"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { ValidationError } from "@xonava/core/domain"
 import { assertCacheTtl, decodeCacheValue, encodeCacheValue } from "./cacheValueCodec"
 
@@ -106,7 +106,7 @@ export class KvCacheAdapter implements CacheAdapter {
 
   constructor(kv: KVNamespace, options: KvCacheAdapterOptions = {}) {
     this.kv = kv
-    this.maxTagMembers = resolveIntegerSetting({ name: "KvCacheAdapter maxTagMembers", value: options.maxTagMembers, defaultValue: KV_MAX_TAG_MEMBERS, min: 1, max: 100_000 })
+    this.maxTagMembers = resolveNumberSetting("KvCacheAdapter maxTagMembers", { default: KV_MAX_TAG_MEMBERS, min: 1, max: 100_000 }, options.maxTagMembers)
   }
 
   private failure(operation: string, error: unknown): CacheAdapterError {

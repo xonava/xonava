@@ -1,3 +1,4 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
 import type { DatabaseInspector } from "./inspector"
 import { fullScansOf, isBounded, type ReadPlan } from "./planReaders"
 import { assertReadOnlyQuery, shapeOf, suggestIndex, UnsafeQueryError } from "./sqlShape"
@@ -11,6 +12,7 @@ export interface DeclaredQuery {
 }
 
 export const DEFAULT_EXPLAIN_MIN_ROWS = 1000
+export const EXPLAIN_MIN_ROWS_RULE = Object.freeze({ default: DEFAULT_EXPLAIN_MIN_ROWS, min: 1, max: 1_000_000_000 })
 
 export type ExplainQueryStatus = "ok" | "full-scan" | "not-meaningful" | "refused" | "error"
 
@@ -86,7 +88,7 @@ export interface ExplainInput {
  * statement shapes: no parameter value and no row.
  */
 export async function runExplain(input: ExplainInput): Promise<ExplainReport> {
-  const minRows = input.minRows ?? DEFAULT_EXPLAIN_MIN_ROWS
+  const minRows = resolveNumberSetting("minRows", EXPLAIN_MIN_ROWS_RULE, input.minRows)
   const reports: ExplainQueryReport[] = []
   const seen = new Set<string>()
   const aborted = (): boolean => input.signal?.aborted === true

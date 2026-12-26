@@ -8,7 +8,8 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { assertMySqlFrameworkSchemaColumns, assertMySqlFrameworkSchemaVersion, createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema, MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyShippedMySqlMigrations as applyShipped, mysqlMigrationStatements as statements, mysqlPoolFor as poolFor } from "./frameworkMigrations.js"
+import { FRAMEWORK_DOMAINS } from "@xonava/adapters/migrate"
+import { applyShippedMySqlMigrations as applyShipped, mysqlPoolFor as poolFor } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 // Throwaway databases: other suites use the regular test database concurrently.
@@ -86,7 +87,7 @@ function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultC
   }))
 }
 
-const missingTable = (table: string) => `MySQL framework schema version table ${table} is missing, so the schema version cannot be verified (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
+const missingTable = (table: string) => `MySQL framework schema version table ${table} is missing, so this database holds no framework schema (needed: ${FRAMEWORK_DOMAINS.join(", ")}). Fix: run \`xonava migrate apply --yes\`, or name in \`domains\` only the domains this application uses.`
 
 describe("MySQL framework schema matches the shipped reference migrations", () => {
   const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
@@ -109,36 +110,31 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     const catalog = await catalogShapes(pool, DATABASE)
     const drizzle = drizzleShapes(Object.values(createMySqlFrameworkSchema({ database: DATABASE })), DATABASE, collation)
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(32)
+    expect(Object.keys(drizzle)).toHaveLength(34)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertMySqlFrameworkSchemaColumns(pool, { database: DATABASE })).resolves.toBeUndefined()
   })
 
-  it("records every shipped migration in the schema version table, and re-applying 0007 is harmless", async () => {
-    const shipped = (await readShippedMigrations("mysql")).map((migration) => migration.name.replace(/\.sql$/, ""))
+  it("records every shipped migration in the schema version table, and re-applying the files is harmless", async () => {
+    const shipped = (await readShippedMigrations("mysql")).map((file) => file.name)
     expect([...MYSQL_FRAMEWORK_MIGRATIONS]).toEqual(shipped)
-    const versionFile = (await readShippedMigrations("mysql")).find((migration) => migration.name === "0007_schema_version.sql")!
-    for (const statement of statements(versionFile.sql)) await pool.query(statement)
-    expect((await rows(pool, "SELECT migration_id FROM xonava_schema_version ORDER BY migration_id", [])).map((row) => row.migration_id)).toEqual(shipped)
+    await applyShipped(pool)
+    expect((await rows(pool, "SELECT migration_id FROM xonava_schema_version ORDER BY migration_id", [])).map((row) => row.migration_id).sort()).toEqual([...FRAMEWORK_DOMAINS, ...shipped].sort())
   })
 
   it("assertMySqlFrameworkSchemaVersion names a missing table, then missing rows, and passes once everything is recorded", async () => {
-    await applyShipped(versionPool, 6)
-    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError(missingTable("xonava_schema_version")))
-    await expect(assertMySqlFrameworkSchemaVersion(admin, { database: VERSION_DATABASE })).rejects.toThrow(new ConfigurationError(missingTable(`${VERSION_DATABASE}.xonava_schema_version`)))
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, {})).rejects.toThrow(new ConfigurationError(missingTable("xonava_schema_version")))
 
-    // The version migration and every later file (each records itself).
-    await applyShipped(versionPool, Number.POSITIVE_INFINITY, 6)
-    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).resolves.toBeUndefined()
-    await expect(assertMySqlFrameworkSchemaVersion(admin, { database: VERSION_DATABASE })).resolves.toBeUndefined()
+    await applyShipped(versionPool, ["sequences"])
+    // The selection decides what is asked for, tables and columns included; a domain that is not there is named with its command.
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, { domains: ["sequences"], columns: true })).resolves.toBeUndefined()
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, { domains: ["sequences", "schedules"] })).rejects.toThrow(/missing the domains jobs, schedules .*`xonava migrate apply --domains jobs,schedules --yes`/)
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, {})).rejects.toThrow(/missing the domains governance, audit, /)
 
-    await versionPool.query("DELETE FROM xonava_schema_version WHERE migration_id IN ('0003_schedule_next_run_nullable', '0007_schema_version')")
-    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError("MySQL framework schema is missing reference migrations: 0003_schedule_next_run_nullable, 0007_schema_version (not recorded in xonava_schema_version). Fix: apply the reference migrations."))
-
-    const versionFile = (await readShippedMigrations("mysql")).find((migration) => migration.name === "0007_schema_version.sql")!
-    for (const statement of statements(versionFile.sql)) await versionPool.query(statement)
-    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).resolves.toBeUndefined()
-    expect(await rows(versionPool, "SELECT COUNT(*) AS n FROM xonava_schema_version", [])).toEqual([{ n: MYSQL_FRAMEWORK_MIGRATIONS.length }])
+    await applyShipped(versionPool)
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, {})).resolves.toBeUndefined()
+    await versionPool.query("DELETE FROM xonava_schema_version WHERE migration_id IN ('jobs/0001_baseline', 'cache/0001_baseline')")
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool, {})).rejects.toThrow(new ConfigurationError(`MySQL framework schema is missing the domains cache, jobs (not recorded in xonava_schema_version: cache/0001_baseline, jobs/0001_baseline). Fix: run \`xonava migrate apply --yes\`, or name in \`domains\` only the domains this application uses.`))
   })
 
   it("runs as a startup check", async () => {

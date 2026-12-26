@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { eq, and, sql, type AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -295,6 +296,8 @@ export class DrizzleD1IdempotencyStore<TResult>
     ))
     if (getAffectedRows(updated) !== 1) throw new ConflictError("Idempotency completion lost ownership of the reservation")
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 export function createDrizzleD1IdempotencyStore<TResult>(

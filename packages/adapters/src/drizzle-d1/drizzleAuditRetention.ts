@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { auditNotHeld, D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -46,6 +47,8 @@ export class DrizzleD1AuditRetention implements AuditRetentionPort {
     const result = await this.db.delete(this.table).where(sql`${this.id} IN (SELECT ${this.id} FROM ${this.table} WHERE ${expired}${extra === undefined ? sql`` : sql` AND ${extra}`} LIMIT ${limit}) AND ${expired}`)
     return getAffectedRows(result)
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 export function createDrizzleD1AuditRetention(db: DrizzleSessionLike, table: AnySQLiteTable, chain?: D1AuditRetentionChain): AuditRetentionPort {

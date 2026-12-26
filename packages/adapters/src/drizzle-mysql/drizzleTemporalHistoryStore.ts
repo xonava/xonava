@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
@@ -74,6 +75,8 @@ export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, 
   async saveSnapshot(value: TemporalSnapshot<T>): Promise<void> { const snapshot = validateTemporalSnapshot(value); await this.db.query(`INSERT IGNORE INTO ${this.t.temporalSnapshots}(scope_id,entity_type,entity_id,revision,occurred_at,state) VALUES(?,?,?,?,?,?)`, [snapshot.scopeId, snapshot.entityType, snapshot.entityId, snapshot.revision, snapshot.occurredAt, snapshot.state === null ? null : JSON.stringify(snapshot.state)]) }
   async latestSnapshot(resource: TemporalResource, asOf: Date): Promise<TemporalSnapshot<T> | null> { const [result] = await this.db.query(`SELECT * FROM ${this.t.temporalSnapshots} WHERE scope_hash=UNHEX(SHA2(?,256)) AND entity_type=? AND entity_id=? AND occurred_at<=? ORDER BY revision DESC LIMIT 1`, [resource.scopeId, resource.entityType, resource.entityId, asOf]); const row = rows(result)[0]; return row ? validateTemporalSnapshot({ ...resource, revision: Number(row.revision), occurredAt: new Date(row.occurred_at as string | Date), state: row.state == null ? null : parse<T>(row.state) }) : null }
   async revisions(resource: TemporalResource, options: { afterRevision: number; asOf: Date; limit: number }): Promise<TemporalRevisionPage<T>> { const [result] = await this.db.query(`SELECT * FROM ${this.t.temporalRevisions} WHERE scope_hash=UNHEX(SHA2(?,256)) AND entity_type=? AND entity_id=? AND revision>? AND occurred_at<=? ORDER BY revision LIMIT ?`, [resource.scopeId, resource.entityType, resource.entityId, options.afterRevision, options.asOf, options.limit + 1]); const found = rows(result); return { items: found.slice(0, options.limit).map(decode<T>), hasMore: found.length > options.limit } }
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 /** DDL for this store, honouring the same database/table options as the store. */
 export function mysqlTemporalSchemaSql(options: DrizzleMySqlTemporalHistoryStoreOptions = {}): string { const t = resolveMySqlTables(MYSQL_TEMPORAL_STORE_TABLES, options); return MYSQL_TEMPORAL_SCHEMA_SQL.replace("EXISTS temporal_heads(", `EXISTS ${t.temporalHeads}(`).replace("EXISTS temporal_revisions(", `EXISTS ${t.temporalRevisions}(`).replace("EXISTS temporal_snapshots(", `EXISTS ${t.temporalSnapshots}(`) }

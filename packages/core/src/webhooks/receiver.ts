@@ -11,9 +11,14 @@ import type { OperationDefinition } from "../operation/operationDefinition"
 import type { CommitMarkerEntry } from "../operation/operationEffectCollector"
 import type { OperationEnvironment } from "../operation/operationRunContext"
 import { sha256Hex } from "../serialization/sha256"
-import { DEFAULT_WEBHOOK_TOLERANCE_SECONDS, standardWebhookVerifier, type WebhookVerifier } from "./signature"
+import { assertOptionNames, resolveNumberSetting } from "../domain/settings"
+import { DEFAULT_WEBHOOK_TOLERANCE_MS, standardWebhookVerifier, type WebhookVerifier } from "./signature"
 
 export const DEFAULT_MAX_WEBHOOK_RECEIVE_BYTES = 256 * 1024
+const MAX_WEBHOOK_RECEIVE_BYTES = 64 * 1024 * 1024
+/** An old message is a replay: no sender needs more than a day. */
+const MAX_WEBHOOK_TOLERANCE_MS = 86_400_000
+const OPTIONS = { source: true, secrets: true, verifier: true, toleranceMs: true, maxBodyBytes: true, operation: true, environment: true, identity: true, idempotency: true, now: true, onError: true } as const
 const RECEIPT = Object.freeze({ status: 200 })
 
 /** What the declared operation receives. */
@@ -30,7 +35,8 @@ export interface CreateWebhookReceiverOptions<TResult> {
   /** The secrets that may have signed: several during a rotation. */
   readonly secrets: () => readonly string[] | Promise<readonly string[]>
   readonly verifier?: WebhookVerifier
-  readonly toleranceSeconds?: number
+  /** How far the time of a message may be from now. An older message may be a replay and is refused. */
+  readonly toleranceMs?: number
   readonly maxBodyBytes?: number
   /** The declared mutation that handles a message. On a store without interactive transactions it declares `atomicBatch`. */
   readonly operation: OperationDefinition<ReceivedWebhook, TResult>
@@ -77,6 +83,7 @@ async function readRaw(request: Request, limit: number): Promise<Uint8Array | nu
 }
 
 export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOptions<TResult>): WebhookReceiver {
+  assertOptionNames<CreateWebhookReceiverOptions<TResult>>("createWebhookReceiver", OPTIONS, options)
   if (typeof options.source !== "string" || !/^[\x21-\x7e]{1,100}$/.test(options.source)) throw new ConfigurationError("A webhook receiver needs a source name of 1 to 100 visible ASCII characters.")
   if (options.operation.kind !== "mutation") throw new ConfigurationError("A webhook receiver dispatches to a mutation operation, not a read. Fix: declare the operation with kind mutation.")
   if (!isDurableIdempotencyPort(options.idempotency)) throw new ConfigurationError("The idempotency store cannot commit a receipt with the business write, so a duplicate could run twice. Fix: use a transactional or atomic-batch idempotency store.")
@@ -88,9 +95,8 @@ export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOpt
   if (!paired) throw new ConfigurationError("The webhook operation does not commit the receipt with the write. Fix: declare required atomicity, and for an atomic-batch idempotency store also atomicBatch on a persistence provider that commits receipts in the batch.")
   if (typeof options.identity !== "function" || typeof options.secrets !== "function") throw new ConfigurationError("A webhook receiver needs its secrets and a system identity.")
   if ((options.environment as { request?: unknown }).request !== undefined) throw new ConfigurationError("The webhook environment must not carry a request.")
-  const tolerance = options.toleranceSeconds ?? DEFAULT_WEBHOOK_TOLERANCE_SECONDS
-  const limit = options.maxBodyBytes ?? DEFAULT_MAX_WEBHOOK_RECEIVE_BYTES
-  if (!Number.isFinite(tolerance) || tolerance <= 0 || !Number.isSafeInteger(limit) || limit < 1) throw new ConfigurationError("A webhook receiver needs a positive tolerance and body limit.")
+  const tolerance = resolveNumberSetting("Webhook receiver toleranceMs", { default: DEFAULT_WEBHOOK_TOLERANCE_MS, min: 1_000, max: MAX_WEBHOOK_TOLERANCE_MS }, options.toleranceMs)
+  const limit = resolveNumberSetting("Webhook receiver maxBodyBytes", { default: DEFAULT_MAX_WEBHOOK_RECEIVE_BYTES, min: 1, max: MAX_WEBHOOK_RECEIVE_BYTES }, options.maxBodyBytes)
   const verifier = options.verifier ?? standardWebhookVerifier
   const operation = createOperation(options.operation)
   const idempotency = options.idempotency
@@ -145,7 +151,7 @@ export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOpt
         const secrets = await options.secrets()
         let verified: { readonly messageId: string } | null = null
         try {
-          verified = await verifier.verify({ headers: request.headers, body, secrets, now: now(), toleranceSeconds: tolerance })
+          verified = await verifier.verify({ headers: request.headers, body, secrets, now: now(), toleranceMs: tolerance })
         } catch (error) {
           options.onError?.(error)
         }

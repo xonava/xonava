@@ -6,10 +6,10 @@ A multi-tenant task list on Hono and MySQL. Members create tasks and see, change
 | --- | --- |
 | `src/task.ts` | The Drizzle table and the entity |
 | `src/authorization.ts` | The ABAC catalog, the ownership policy and the adapter dependencies |
-| `src/session.ts` | The trusted session (user and tenant) and the route bindings |
-| `src/completeTask.ts` | The `complete` operation and its HTTP handler |
+| `src/session.ts` | The trusted session: who the caller is, in which tenant |
+| `src/completeTask.ts` | The `complete` mutation: its route, its permission and its work |
 | `src/app.ts` | Persistence and routes as a Hono app |
-| `src/migrate.ts`, `migrations/` | The framework's migrator (`@xonava/adapters/migrate`), then the application's own migrations, one statement per line |
+| `src/migrate.ts`, `migrations/` | The framework's migrator (`@xonava/adapters/migrate`) for the domains the application uses, then the application's own migrations, one statement per line |
 | `src/server.ts` | Starts the app on Node, with demo bearer tokens |
 | `test/tasks.test.ts` | Tests against a real database, with `@xonava/testing` for the policy |
 

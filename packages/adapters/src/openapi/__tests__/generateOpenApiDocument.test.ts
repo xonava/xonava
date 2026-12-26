@@ -336,6 +336,14 @@ describe("status codes", () => {
     expect(statuses(limitedDetail, "/orders", "get")).not.toContain("429")
   })
 
+  it("adds 429 for a quota, and 404 for a flag that hides the route", () => {
+    const gated = gen({ input: { quota: { create: { name: "q" } }, flag: { list: { key: "a" }, create: { key: "a", offStatus: 403 } } } })
+    expect([statuses(gated, "/orders", "post").includes("429"), statuses(gated, "/orders", "get").includes("429")]).toEqual([true, false])
+    expect([statuses(gated, "/orders", "get").includes("404"), statuses(gated, "/orders", "post").includes("404")]).toEqual([true, false])
+    const whole = gen({ input: { quota: { name: "q" }, flag: { key: "a", offStatus: 404 } } })
+    for (const [path, method] of [["/orders", "get"], ["/orders", "post"], ["/orders/{id}", "delete"]] as const) expect(statuses(whole, path, method)).toEqual(expect.arrayContaining(["404", "429"]))
+  })
+
   it("names every response component after what it answers, with the codes it carries", () => {
     const { responses } = gen().components
     const codes = (name: string) => ((responses![name] as { content: { "application/json": { schema: { allOf: Array<{ properties?: { code: { enum: string[] } } }> } } } }).content["application/json"].schema.allOf[1]!.properties!.code.enum)
@@ -491,5 +499,22 @@ describe("several modules", () => {
       const definition = defineEntity<Row, unknown, unknown>(orderInput({ entity: { name, primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: FIELDS as never } }))
       expect(() => gen({ definition })).toThrow(`Entity "${name}" needs the schema name "${name}", which is already taken.`)
     }
+  })
+})
+
+describe("a document of routes with runtime settings", () => {
+  const pageSizeOf = (overrides: Parameters<typeof resource>[0]) => {
+    const document = generateOpenApiDocument(compiled(resource(overrides)), OPTIONS) as unknown as { paths: Record<string, { get: { parameters: Array<{ name: string; schema: unknown }> } }> }
+    return document.paths["/orders"]!.get.parameters.find((parameter) => parameter.name === "pageSize")!.schema
+  }
+
+  it("states the page size the routes run with: default, runtime, then declaration", () => {
+    expect(pageSizeOf({})).toMatchObject({ maximum: 100, default: 10 })
+    expect(pageSizeOf({ defaults: { pagination: { pageSize: 5, maxPageSize: 50 } } })).toMatchObject({ maximum: 50, default: 5 })
+    expect(pageSizeOf({ defaults: { pagination: { pageSize: 5, maxPageSize: 50 } }, input: { pagination: { strategy: "offset", maxPageSize: 20 } } })).toMatchObject({ maximum: 20, default: 5 })
+  })
+
+  it("refuses the settings CRUD() would refuse", () => {
+    expect(() => pageSizeOf({ defaults: { pagination: { pageSize: 0 } } })).toThrow(/defaults\.pagination\.pageSize/)
   })
 })

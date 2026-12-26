@@ -6,7 +6,7 @@ The rules are in [the specification](../spec/machine-identity.md).
 
 ## 1. Create the tables
 
-Apply the `machine_identity` migration (PostgreSQL `0019`, MySQL `0021`, D1 `0020`), register the three tables with
+Apply the `machine-identity` domain (`xonava migrate apply` does it by default), register the three tables with
 `registerMachineIdentityEntities(registry, tables)` from your Drizzle adapter, and build the store:
 `createMachineIdentityStore(provider)`. Tests use `createInMemoryMachineIdentityStore()` from `@xonava/testing`.
 
@@ -24,6 +24,10 @@ export function machineIdentityFor(store: MachineIdentityStore) {
   })
 }
 ```
+
+`environment` is optional. Without it the module uses the system clock, random ids and no telemetry. In a program without routes,
+make the `RequestContext` with `createCallerContext({ scope, principal })`: see
+[use one domain with a database](use-one-domain-with-a-database.md#service-accounts-and-api-keys).
 
 ## 3. Issue a key
 

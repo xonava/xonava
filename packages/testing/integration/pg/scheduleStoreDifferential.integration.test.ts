@@ -36,7 +36,7 @@ describe("PostgreSQL schedule store differential", () => {
     all: async (sql, params) => (await pool.query(sql, params)).rows as Array<Record<string, unknown>>,
   }
 
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["schedules"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   defineScheduleFencing("postgres", () => driver)

@@ -1,4 +1,6 @@
-import { ConfigurationError, assertPrincipal, isRfc3339UtcInstant, validateExecutionScope } from "../domain"
+import { ConfigurationError } from "../domain/errors"
+import { assertPrincipal, isRfc3339UtcInstant } from "../domain/principal"
+import { validateExecutionScope } from "../domain/executionScope"
 import type { ExecutionIdentity } from "../domain/principal"
 import type { ExecutionScope } from "../domain/executionScope"
 import type { PredicateNode } from "../domain/predicate"

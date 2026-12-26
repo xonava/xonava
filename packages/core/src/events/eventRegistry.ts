@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import type { EventDefinition } from "./eventDefinition"
 import type { EventEnvelope } from "./eventEnvelope"
 import { upcastEventPayload, type EventUpcaster } from "./eventVersion"

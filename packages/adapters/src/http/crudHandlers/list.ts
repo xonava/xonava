@@ -1,6 +1,6 @@
 import type { SpanHandle } from "@xonava/core/telemetry"
 import { observeHttpRequest, operationTracing } from "../httpTelemetry"
-import { buildBoundedKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildBoundedKey, securityCacheScope } from "@xonava/core/cache"
 import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -29,18 +29,19 @@ import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSele
 import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
 import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
-import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor } from "./publicRead"
+import { projectRecordFor } from "./projectRecord"
 import { resolveListAbacProjection } from "./listAbacProjection"
+import { DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE } from "@xonava/core/entity"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
-import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
+import { DEFAULT_QUERY_BUDGET, type QueryBudget, assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
   buildStructuralScope,
   deriveSecurityCachePartition,
   getRequestIp,
   assertCrudRouteBinding,
-  normalizeCrudRequest,
   routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
@@ -87,18 +88,8 @@ class StaleCursorError extends ValidationError {
   }
 }
 
-/**
- * The scope segment of a list cache key: security partition, request scope and
- * read-scope key. Encoded as a canonical cache key part (a JSON array), so it is
- * injective even when tenant ids, partitions or scope keys contain ":" — the
- * former `${partition}:${tenantId}:${cacheScopeKey}` concatenation let tenant
- * "a" with scope key "a:a" share a key with tenant "a:a:a" with scope key "a".
- * An absent scope key (null) is distinct from every string, including "global".
- */
-export function listCacheScope(args: { partition: string; scope: { kind: string; tenantId?: string }; scopeId: string; cacheScopeKey?: string | undefined }): string {
-  const owner = args.scope.kind === "tenant" ? ["tenant", args.scope.tenantId ?? null] : ["scope", args.scopeId]
-  return serializeCacheKeyPart(["list-scope:v2", args.partition, ...owner, args.cacheScopeKey ?? null])
-}
+/** The scope segment of a list or detail cache key. */
+export const listCacheScope = securityCacheScope
 
 export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor", refuseOffsetParameters = false): void {
   const hasCursor = raw.cursor !== undefined || raw.before !== undefined || raw.limit !== undefined
@@ -126,7 +117,6 @@ export function createListHandler<
   const publicLimits = publicRoute ? options.publicRead!.list!.limits : undefined
   const queryLimits: CrudOptions<TRow, A, B, L, D>["queryLimits"] = publicLimits === undefined ? options.queryLimits : {
     ...options.queryLimits,
-    maxOffset: Math.min(options.queryLimits?.maxOffset ?? publicLimits.maxOffset, publicLimits.maxOffset),
     maxPredicateNodes: Math.min(options.queryLimits?.maxPredicateNodes ?? publicLimits.maxPredicateNodes, publicLimits.maxPredicateNodes),
     maxSortFields: Math.min(options.queryLimits?.maxSortFields ?? publicLimits.maxSortFields, publicLimits.maxSortFields),
   }
@@ -137,6 +127,11 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(queryLimits)
+  // The request is held to `queryBudget` before it gets here. The repository's own check only has to let a raised limit through; a
+  // lowered one would refuse the columns the framework adds itself.
+  const repositoryBudget = (Object.keys(DEFAULT_QUERY_BUDGET) as (keyof QueryBudget)[]).some((key) => queryBudget[key] > DEFAULT_QUERY_BUDGET[key])
+    ? compileQueryBudget(Object.fromEntries(Object.entries(DEFAULT_QUERY_BUDGET).map(([key, value]) => [key, Math.max(value, queryBudget[key as keyof QueryBudget])])))
+    : undefined
   // A full-text list asks its SearchPort for the matching keys and reads only those rows, under the same structural, ABAC and
   // caller predicates as any list. The keys travel as one `in` list, so the port may never return more than the plan allows.
   const searchPort = options.searchStrategy?.kind === "fullText" ? options.searchPort : undefined
@@ -148,7 +143,9 @@ export function createListHandler<
       throw new ConfigurationError(`SearchPort "${searchPort.capability.portKey}" may return ${searchPort.capability.maxResults} keys but one list plan allows ${queryBudget.maxInValues} values in a list. Fix: lower the port's maxResults, or raise queryLimits.maxInValues of the entity.`)
     }
   }
-  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
+  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, publicLimits?.maxOffset)
+  const maxPageSize = Math.min(options.pagination?.maxPageSize ?? MAX_LIST_PAGE_SIZE, publicLimits?.maxPageSize ?? MAX_LIST_PAGE_SIZE)
+  const defaultPageSize = Math.min(options.pagination?.pageSize ?? DEFAULT_LIST_PAGE_SIZE, maxPageSize)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   let routeHashOfHandler: Promise<string> | undefined
   const handle = async (request: Request, traceParent: SpanHandle | undefined): Promise<Response> => {
@@ -157,24 +154,45 @@ export function createListHandler<
       if (!shared.routes.list)
         return frameworkJson({ error: "Method Not Allowed" }, { status: 405 })
       requestMetadata = resolveRequestMetadata(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata?.(request))
-      const requestContext = await normalizeCrudRequest({
-        request,
-        routeKey: "list",
-        normalization: options.requestNormalization,
-        expectPublic: publicRoute,
-        requestId: requestMetadata.requestId,
-        correlationId: requestMetadata.correlationId,
-        metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
-      })
-      const publicAccess = publicRoute ? await resolvePublicReadAccess(options, "list") : undefined
-      const abacBundle = await shared.enforceReadAccess(request, requestContext, publicAccess)
+      const rawQuery = parseUniqueQueryParameters(request)
+      // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
+      // the (possibly strict) list-query schema.
+      const includePlan = resolveRequestedIncludes(options.includes, "list", Object.hasOwn(rawQuery, "include") ? [rawQuery.include!] : [])
+      delete rawQuery.include
+      // `consistency` and `maxLagMs` are resolved against the route's policy, then kept out of the (possibly strict) list-query schema.
+      const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
+      delete rawQuery[READ_CONSISTENCY_PARAMETER]
+      delete rawQuery[READ_MAX_LAG_PARAMETER]
+      // `total` lets a request lower the cost of its own page; it is read here and kept out of the (possibly strict) list-query schema.
+      const requestedTotal = parseRequestedTotal(rawQuery[TOTAL_PARAMETER])
+      delete rawQuery[TOTAL_PARAMETER]
+      const totalMode = effectiveTotalMode(totals.mode, requestedTotal)
+      const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
+      const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
+      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
+      const query: ReadQuery = {
+        page: parsed.page ?? 1,
+        pageSize: parsed.pageSize ?? defaultPageSize,
+        ...(parsed.sorting !== undefined ? { sorting: parsed.sorting } : {}),
+        ...(parsed.filters !== undefined ? { filters: parsed.filters } : {}),
+        ...(parsed.cursor !== undefined ? { cursor: parsed.cursor } : {}),
+        ...(parsed.before !== undefined ? { before: parsed.before } : {}),
+        ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+        ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
+        ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
+      }
+      // A caller never asks for more than the route allows, whichever parameter names the size.
+      if (query.pageSize > maxPageSize || (query.limit ?? 0) > maxPageSize) {
+        throw new ValidationError(`page size exceeds the configured maximum of ${maxPageSize}`)
+      }
+      if (includePlan && query.fields !== undefined) {
+        // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
+        const projected = new Set(query.fields.split(",").map((field) => field.trim()))
+        const missing = includePlan.nodes.filter((node) => !projected.has(node.localKey))
+        if (missing.length > 0) throw new ValidationError("fields must contain the key field of every included relation")
+      }
+      const { context: requestContext, bundle: abacBundle, publicAccess } = await shared.admitRead("list", { request, metadata: requestMetadata, publicRoute })
       const readScope = shared.buildReadScope(abacBundle)
-      await shared.enforceReadRateLimit(
-        "list",
-        options.rateLimit?.list,
-        request,
-        requestContext
-      )
       // Field-level query gating: caller filter/search/sort must never touch
       // fields ABAC masks or omits from responses, or those values could be
       // probed via query predicates, search substrings, sort order, and
@@ -207,47 +225,11 @@ export function createListHandler<
       const resolveSort = (sorting: string | undefined) =>
         parseSortString(sorting, {
           allowedFields: effectiveSortableColumns,
+          ...(queryLimits?.maxSortFields !== undefined ? { maxKeys: queryLimits.maxSortFields } : {}),
           ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
         }) ?? shared.resolveDefaultSort()
       // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
       let abacReadSet: readonly string[] | undefined
-      const rawQuery = parseUniqueQueryParameters(request)
-      // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
-      // the (possibly strict) list-query schema.
-      const includePlan = resolveRequestedIncludes(options.includes, "list", Object.hasOwn(rawQuery, "include") ? [rawQuery.include!] : [])
-      delete rawQuery.include
-      // `consistency` and `maxLagMs` are resolved against the route's policy, then kept out of the (possibly strict) list-query schema.
-      const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
-      delete rawQuery[READ_CONSISTENCY_PARAMETER]
-      delete rawQuery[READ_MAX_LAG_PARAMETER]
-      // `total` lets a request lower the cost of its own page; it is read here and kept out of the (possibly strict) list-query schema.
-      const requestedTotal = parseRequestedTotal(rawQuery[TOTAL_PARAMETER])
-      delete rawQuery[TOTAL_PARAMETER]
-      const totalMode = effectiveTotalMode(totals.mode, requestedTotal)
-      const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
-      const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
-      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
-      const query: ReadQuery = {
-        page: parsed.page ?? 1,
-        pageSize: parsed.pageSize ?? Math.min(10, publicLimits?.maxPageSize ?? 10),
-        ...(parsed.sorting !== undefined ? { sorting: parsed.sorting } : {}),
-        ...(parsed.filters !== undefined ? { filters: parsed.filters } : {}),
-        ...(parsed.cursor !== undefined ? { cursor: parsed.cursor } : {}),
-        ...(parsed.before !== undefined ? { before: parsed.before } : {}),
-        ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
-        ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
-        ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
-      }
-      // An anonymous caller never asks for more than the route allows, whichever parameter names the size.
-      if (publicLimits !== undefined && (query.pageSize > publicLimits.maxPageSize || (query.limit ?? 0) > publicLimits.maxPageSize)) {
-        throw new ValidationError(`page size exceeds the configured maximum of ${publicLimits.maxPageSize}`)
-      }
-      if (includePlan && query.fields !== undefined) {
-        // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
-        const projected = new Set(query.fields.split(",").map((field) => field.trim()))
-        const missing = includePlan.nodes.filter((node) => !projected.has(node.localKey))
-        if (missing.length > 0) throw new ValidationError("fields must contain the key field of every included relation")
-      }
       const basePersistence = options.createPersistence(requestContext)
       // A read that declares a class is routed to the source that proves it, when the application configured a router; the
       // selection must be one core issued.
@@ -388,6 +370,7 @@ export function createListHandler<
             ...(sort ? { sort } : {}),
             ...(repositoryProjection ? { projection: repositoryProjection } : {}),
             ...(input.query.consistency ? { consistency: input.query.consistency } : {}),
+            ...(repositoryBudget ? { budget: repositoryBudget } : {}),
             pagination: cursorConfig
               ? { kind: "cursor", direction: cursorPayload?.direction ?? "after", ...(cursorPayload ? { values: cursorPayload.values } : {}), limit: input.query.limit ?? input.query.pageSize }
               : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, ...(totalsPlan.repositoryTotal ? { includeTotal: true } : {}), ...(totalsPlan.probeNextPage ? { probeNextPage: true } : {}) },
@@ -461,20 +444,8 @@ export function createListHandler<
           // whether the ABAC plan happens to leave the primary key visible.
           const durableKeys = durableRows.map((row) => String(row[primaryKey]))
           const projectedRows = durableRows.map((durableRow) => {
-            const projected = projectResponseRecord({
-              entity,
-              record: durableRow,
-              // The visibility plan is decided against the trusted durable row.
-              ...(abacBundle
-                ? {
-                    overrides: resolveFieldReadOverrides({
-                      policies: abacBundle.policies,
-                      moduleKey: options.moduleKey,
-                      record: durableRow,
-                    }),
-                  }
-                : {}),
-            })
+            // The visibility plan is decided against the trusted durable row.
+            const projected = projectRecordFor({ entity, moduleKey: options.moduleKey, record: durableRow, bundle: abacBundle })
             // A public route returns the declared projection and nothing else.
             return publicAccess ? pickPublicFields(projected, publicAccess) : projected
           })
@@ -552,7 +523,7 @@ export function createListHandler<
       const transformedParsed = listQuerySchema.parse(transformedWithoutConsistency) as Partial<ReadQuery>
       const validatedTransformedQuery: ReadQuery = {
         page: transformedParsed.page ?? 1,
-        pageSize: transformedParsed.pageSize ?? 10,
+        pageSize: transformedParsed.pageSize ?? defaultPageSize,
         ...(transformedParsed.sorting !== undefined ? { sorting: transformedParsed.sorting } : {}),
         ...(transformedParsed.filters !== undefined ? { filters: transformedParsed.filters } : {}),
         ...(transformedParsed.cursor !== undefined ? { cursor: transformedParsed.cursor } : {}),

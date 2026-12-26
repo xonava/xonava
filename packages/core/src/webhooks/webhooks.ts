@@ -8,7 +8,7 @@ import type { FieldEncryption } from "../encryption/fieldEncryption"
 import { createOperation } from "../operation/createOperation"
 import { runComposedOperation } from "../operation/operationPipeline"
 import type { AuthorizationOperationContext } from "../operation/operationContext"
-import { createUnrestrictedMutationPlan } from "../security"
+import { createUnrestrictedMutationPlan } from "../security/authorizedExecutionPlan"
 import type { OperationEnvironment } from "../operation/operationRunContext"
 import type { OperationDefinition } from "../operation/operationDefinition"
 import type { WebhookUrlPolicy } from "./address"
@@ -16,6 +16,8 @@ import { updateWebhookEndpointCommand } from "./records"
 import { createWebhookDeliveryJob, createWebhookPublisher, resolveWebhookPolicy, WEBHOOK_TEST_EVENT_TYPE, type WebhookDeliveryPolicy, type WebhookRuntime, type WebhookSystemRequest } from "./delivery"
 import { createWebhookManagement, type WebhookAuthorizer, type WebhookManagement } from "./management"
 import type { WebhookEndpointRecord, WebhookEventDeclaration, WebhookStore, WebhookTransport } from "./types"
+
+const DEFAULT_PRUNE_LIMIT = 500
 
 export const AUTO_STOP_OPERATION_KEY = "xonava.webhooks.endpoints.auto-stop"
 
@@ -90,7 +92,7 @@ export function createWebhooks(options: CreateWebhooksOptions): Webhooks {
     run: management.run,
     publisher: createWebhookPublisher(runtime),
     jobDefinition: createWebhookDeliveryJob(runtime) as unknown as JobDefinition,
-    retentionPrune({ olderThanMs, limit = 500 }) {
+    retentionPrune({ olderThanMs, limit = DEFAULT_PRUNE_LIMIT }) {
       if (!Number.isFinite(olderThanMs) || olderThanMs < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new ConfigurationError("Webhook retention needs olderThanMs of 0 or more and a limit of 1 to 10000.")
       return { name: "webhook-deliveries", limit, run: async (batch, io) => ({ deleted: await options.store.pruneDeliveries(new Date(runtime.now().getTime() - olderThanMs).toISOString(), batch, io) }) }
     },

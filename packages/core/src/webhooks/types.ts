@@ -1,5 +1,5 @@
 import type { IoContext } from "../operation/deadline"
-import type { PersistenceProvider } from "../persistence"
+import type { PersistenceProvider } from "../persistence/provider"
 import type { EventEnvelope } from "../events/eventEnvelope"
 
 export type WebhookEndpointStatus = "active" | "paused" | "disabled"

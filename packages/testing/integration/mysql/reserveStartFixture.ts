@@ -1,11 +1,8 @@
-import { readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlUtcTimestampDefaultsMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import type { ReserveStartFixture } from "../shared/reserveStartFixture.js"
 
 export const RESERVE_START_MYSQL_DATABASE = "framework_rs_jobs"
@@ -43,15 +40,7 @@ export function openMySqlReserveStartFixture(history: "best_effort" | "required"
         await adminPool.query(`DROP DATABASE IF EXISTS \`${database}\``)
         await adminPool.query(`CREATE DATABASE \`${database}\``)
       })
-      const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
-      for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
-        if (/^CREATE TABLE (?:IF NOT EXISTS )?(jobs|job_executions)\b/.exec(statement)) await pool.query(statement)
-      }
-      await applyMySqlJobScopeKeyMigration(pool)
-      await applyMySqlJobClaimOrderMigration(pool)
-      await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
-      await applyMySqlDurableExecutionAuthorityMigration(pool)
-      await applyMySqlUtcTimestampDefaultsMigration(pool)
+      await applyShippedMySqlMigrations(pool, ["jobs"])
     },
     dropDatabase: async () => { await admin(async (adminPool) => { await adminPool.query(`DROP DATABASE IF EXISTS \`${database}\``) }) },
     reset: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },

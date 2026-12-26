@@ -1,5 +1,5 @@
 import type { RetryPolicy } from "./types"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 
 /** Backoff ceiling applied when a policy sets no maxDelayMs (24 hours). */
 export const DEFAULT_MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000

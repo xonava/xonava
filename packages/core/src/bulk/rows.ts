@@ -1,5 +1,5 @@
-import { ValidationError } from "../domain"
-import type { ObjectStore } from "../object-store"
+import { ValidationError } from "../domain/errors"
+import type { ObjectStore } from "../object-store/objectStore"
 import { createSha256 } from "../serialization/sha256"
 import { unguardCsvFormula } from "./csvWrite"
 import type { BulkDefinition, BulkImportDefinition } from "./definition"

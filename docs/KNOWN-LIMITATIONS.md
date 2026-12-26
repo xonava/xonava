@@ -316,7 +316,7 @@ None at present.
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
   longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](guides/upgrading.md#upgrading-to-050-idempotency-scopes)).
   A tenant HTTP write scope holds the tenant's scope id twice, so it can be much longer than the old `tenant:` form. On MySQL
-  the scope columns are `VARCHAR(512)` since migration `0013` (see below); a scope longer than 512 characters fails the write
+  the scope columns are `VARCHAR(512)`; a scope longer than 512 characters fails the write
   with a data-too-long error and is never truncated. A scope id is `10 + 4/3 x (31 + bytes of the tenant id)` characters, so a
   UUID tenant is 100 and the HTTP write scope is `2 x 100 + module + action + 2 x (actor kind + 36) + about 30`, about 330
   characters with a UUID actor and subject; that fits. Roughly 512 characters is reached with a 36-character tenant id and
@@ -347,6 +347,13 @@ None at present.
   Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
   A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
   The job prune sweeps `job_executions` orphans only after a batch that deleted jobs, so a leftover orphan waits for the next deleting batch.
+- **Quotas (0.15).** Windows are fixed, so a subject can use one limit at the end of a window and another at the start of the
+  next. A refused quota is a rate limit error and shares its public code `RATE_LIMIT_EXCEEDED`. A deleted receipt is forgotten: its
+  idempotency key counts again, so keep receipts longer than any retry. `quotaRetentionPrune` runs in a retention runner; there is
+  no admin action and no `xonava quota` command. Quotas are not part of the certificate sets.
+- **Migration domains.** The migrator adds domains and never removes one: taking a name off the list leaves its tables. It takes over a
+  database only at exactly the schema 0.14 left (or the first 0.15 builds). The old test tables of a 0.14 database stay until
+  you drop them ([list](guides/upgrading.md#old-tables-you-can-drop)).
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
@@ -368,6 +375,7 @@ None at present.
 - **Frozen predicates take the fast paths.** `in` lists become sets and the depth check is measured once only for frozen predicate nodes and frozen lists (a verified bundle's are). A predicate or list that is not frozen is evaluated as before.
 - **Definitions are validated once.** `createOperation` and `defineReadModel` register what they validated; handing the frozen result back is not validated again, while a copy or a spread is. An object a definition holds that the framework does not own (a class instance, for example) is shared, not frozen, and its later changes are not re-checked on a run.
 - **A full rule trace is still linear in the rules.** It lists every rule. With `trace: "none"` rules are picked by one required equality each (`field = literal` at the top of an `and`), so rules without one, and rules whose fact is a structured value, a date or a bigint, are still all evaluated. The index is built on the first such evaluation of a rule set.
+- **`createAccessControl` does not know tenants.** A policy names no tenant, so pass the policies of one tenant, or a function that loads them by the subject's `tenantId`. A subject's decisions are a snapshot; make one per request. See [permissions on their own](guides/permissions-on-their-own.md).
 - **Compiled predicates cover verified bundles only, and pay off with reuse.** Policies, action scopes and rules are compiled after 8 evaluations, so a bundle built for one request and one row is interpreted. Without `createAbacBundleCache` (or your own reuse of the bundle) each request's bundle starts over. A hand-built, spread or JSON round-tripped bundle is always interpreted and scanned.
 - **The policy index needs a leading equality.** Record decisions, write decisions and field visibility skip policies of a large bundle (16 or more for the action) only by the first `field = value` their condition reaches. A bundle whose conditions start otherwise is evaluated policy by policy. The query scope and its row recheck contain every policy, compiled but not indexed. Skipping reads record fields as data: a record whose getter changes another field while it is read is not supported.
 - **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
@@ -388,9 +396,16 @@ None at present.
 - **`includeLimits.keysPerQuery` and `includeLimits.pageSize`** (default and ceiling 100, the repository's limits) set the keys per `in` lookup and the related rows per page; lower values send more, smaller statements, each counted in `maxQueries`.
 - **Not done in 0.9.** (1) Request bodies are still parsed before authentication, because the CSRF and body-check order is specified and tested (TM8) and moving it changes which error a refused caller sees; it needs a decision on that order. (2) MySQL create, update and claims keep their read-backs and per-row statements (no `RETURNING`), and the D1 and MySQL schedule claims keep their statement counts. (3) Canonical JSON still takes its passes.
 
+### Settings (0.15)
+
+- **What `defaults` covers.** The runtime's `defaults` hold cache, rate limit, pagination, query limits and includes. Every other setting has one place. `defaults` never turn a cache on.
+- **Page size.** A page holds at most 100 rows. The setting can only lower it.
+- **What the check proves.** `verify` reads every number from the source and refuses one without a class. It compares a range with the code where the code names the default, the smallest and the largest value together. A range that is checked by hand-written conditions is copied into `docs/governance/settings.json`; one test then calls the code that checks it, for every range in that file: smallest, largest, one outside each, a fraction and a value that is no number. Two things are not tried there: that every place which uses a setting goes through that check, and the numbers in the rows marked with a text instead of a range, such as `1 to claimLimit`.
+- **The CLI does not print settings.** `describeSettings()` does, because the CLI does not load the entities of an application.
+
 ### Settings (0.9)
 
-- **One reference table.** Every performance setting, its default, where it is set and what it bounds is in [performance settings](reference/performance-settings.md). A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
+- **One reference table.** Every setting, its default, its range and where it is set is in [settings](reference/settings.md), written from the source code. A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
 - **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
 - **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
 - **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
@@ -545,7 +560,7 @@ None at present.
 
 A signal is identified by its instance and its identifier. Delivering the same identifier to another instance, or in
 another tenant, stores a separate receipt, and delivering it twice to one instance returns `duplicate: true` and
-stores nothing (PostgreSQL `0008`, MySQL `0009`, D1 `0008`). Before 0.4.3 an identifier was unique across all
+stores nothing (the `workflows` domain). Before 0.4.3 an identifier was unique across all
 instances and tenants, so reusing one on another instance silently dropped the signal; reusing identifiers across
 instances therefore starts delivering after the upgrade. Pass `dedupe: "global"` to `deliverSignal` to keep the old
 rule for one delivery: an identifier already stored for any instance is a duplicate. The option is checked per
@@ -816,7 +831,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The PostgreSQL bus** sends every message to every process. It is not for high rates: PostgreSQL has one notification queue for the
   whole server, and commits that notify wait for each other. It does not work through a transaction pooler. Every role that can connect
   to the database can notify on the channel, and so can end connections.
-- **On Cloudflare** the bytes that wait for a slow client are not known, so `outboundBytes` is not enforced. The rate limit of a client
+- **On Cloudflare** the bytes that wait for a slow client are not known, so `maxOutboundBytes` is not enforced. The rate limit of a client
   starts again after hibernation. One object serves one scope, with a soft limit of 1,000 requests per second. The adapter is proven in
   the local runtime (workerd through Miniflare), hibernation included, and not on deployed Workers. In that runtime the client saw a
   close that comes from a revocation or an alarm about ten seconds late, also without this adapter. Nothing is sent on the connection
@@ -840,3 +855,23 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The client cannot tell a refused connection from a network failure** in a browser, and goes on trying at its longest wait. Call
   `close()` when the user signs out.
 - Calling `service.apply` of an approval directly does not signal. The HTTP handler with `liveEntities` does.
+
+**Custom endpoints**
+
+- **A declared read has no public form.** `createReadHandler` refuses anonymous callers, and a public contract is refused at
+  startup. Use an entity with `publicRead`, or a route of your own.
+- **A flag closes routes, not records.** An include, a custom read, a live topic and a bulk route of the same entity stay open unless
+  they declare their own flag.
+- **A failed request keeps its quota unit.** A mutation that fails after it was counted is not given back; a retry with the same key
+  costs nothing more. Without a key every try counts. Bulk routes do not count the quota or the rate limit of their entity.
+- **Quota records must live as long as idempotency receipts.** If they are pruned earlier, an old retry is counted again.
+- **`createApplication` takes one entity for each `moduleKey`,** as the API document does.
+- **A mutation answers with JSON or nothing,** and cannot send response headers of its own.
+- **A declared read answers with JSON.** Text, binary and streamed answers need a route of your own.
+- **A write to an entity that `cache.reads` does not name leaves the cached answer in place** until its `ttlMs`. The framework cannot see
+  what `load` reads. The same holds for `changes`, raw SQL and other systems.
+- **Cached answers are kept per caller** unless the declaration sets `shareAcrossCallers`. The framework cannot check that a shared
+  `load` ignores who asks.
+- **`returns` applies the field rules of one entity.** Values of a second entity in the same answer are limited by the output contract
+  only.
+- **The records of a returned entity must be whole rows.** A narrower projection is refused, because the rules could not be decided.

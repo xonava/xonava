@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { auditNotHeld, D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
@@ -126,6 +127,8 @@ export class DrizzleOutboxSink implements OutboxSink {
       }
     }
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 /** D1 allows 100 bound parameters per statement; stay a little under it. */
@@ -155,6 +158,6 @@ const D1_OUTBOX_RETENTION_DIALECT = {
 
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleOutboxSink} writes; see OutboxTableRetention. */
 export function createDrizzleD1OutboxTableRetention(db: DrizzleSessionLike, table: AnySQLiteTable, options: OutboxTableRetentionOptions): OutboxTableRetentionPort {
-  return new OutboxTableRetention(db as never, table, D1_OUTBOX_RETENTION_DIALECT, options)
+  return explainMissingDomain(new OutboxTableRetention(db as never, table, D1_OUTBOX_RETENTION_DIALECT, options), "d1")
 }
 export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"

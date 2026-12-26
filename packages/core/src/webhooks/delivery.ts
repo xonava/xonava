@@ -4,6 +4,8 @@ import { computeNextAttemptAt } from "../execution/retryPolicy"
 import { JobIdempotencyConflictError, PermanentJobError, type JobDefinition, type JobStore, type RetryPolicy } from "../execution/types"
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"
+import { settingsWithDefaults, type SettingRules } from "../domain/settings"
+import { MAX_BACKOFF_DELAY_MS } from "../resilience/backoff"
 import type { FieldEncryption } from "../encryption/fieldEncryption"
 import { createDurableExecutionAuthority } from "../security/durableExecutionAuthority"
 import { signWebhook } from "./signature"
@@ -16,34 +18,39 @@ const MAX_ATTEMPT_HISTORY = 20
 const SECRET_KIND = "xonava.webhook-secret"
 
 export interface WebhookDeliveryPolicy {
-  /** Attempts per delivery generation, at most 20. Default 8. */
+  /** How often one delivery is tried before it counts as dead. */
   readonly maxAttempts?: number
-  /** First retry delay. Default 5 s. */
+  /** The first wait before a retry. */
   readonly delayMs?: number
-  /** Default 4. */
+  /** Each further wait is this many times longer. */
   readonly backoffMultiplier?: number
-  /** Ceiling of the backoff. Default 6 h. */
+  /** The longest wait before a retry. */
   readonly maxDelayMs?: number
-  /** Ceiling of an honoured `Retry-After`. Default 1 h. */
+  /** The longest `Retry-After` of a receiver that is honoured. */
   readonly maxRetryAfterMs?: number
-  /** Consecutive failed attempts that pause an endpoint. Default 20. */
+  /** Failed attempts in a row that pause an endpoint. */
   readonly autoPauseAfter?: number
-  /** Time limit of one attempt. Default 15 s. */
+  /** Time limit of one attempt. */
   readonly timeoutMs?: number
-  /** Endpoints one tenant may have. Default 20, at most 100. */
+  /** Endpoints one tenant may have. */
   readonly maxEndpointsPerTenant?: number
 }
 
 export type ResolvedWebhookPolicy = Required<WebhookDeliveryPolicy>
 
-export function resolveWebhookPolicy(policy: WebhookDeliveryPolicy = {}): ResolvedWebhookPolicy {
-  const resolved = { maxAttempts: 8, delayMs: 5_000, backoffMultiplier: 4, maxDelayMs: 6 * 3_600_000, maxRetryAfterMs: 3_600_000, autoPauseAfter: 20, timeoutMs: 15_000, maxEndpointsPerTenant: 20, ...policy }
-  for (const [name, value] of Object.entries(resolved)) {
-    if (!Number.isFinite(value) || value < 1) throw new ConfigurationError(`Webhook policy ${name} must be a number of at least 1.`)
-  }
-  if (!Number.isSafeInteger(resolved.maxAttempts) || resolved.maxAttempts > MAX_ATTEMPT_HISTORY) throw new ConfigurationError("Webhook policy maxAttempts must be a whole number from 1 to 20.")
-  if (!Number.isSafeInteger(resolved.maxEndpointsPerTenant) || resolved.maxEndpointsPerTenant > 100) throw new ConfigurationError("Webhook policy maxEndpointsPerTenant must be a whole number from 1 to 100.")
-  return Object.freeze(resolved)
+export const WEBHOOK_DELIVERY_RULES: SettingRules<WebhookDeliveryPolicy> = Object.freeze({
+  maxAttempts: { default: 8, min: 1, max: MAX_ATTEMPT_HISTORY },
+  delayMs: { default: 5_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
+  backoffMultiplier: { default: 4, min: 1, max: 100 },
+  maxDelayMs: { default: 6 * 3_600_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
+  maxRetryAfterMs: { default: 3_600_000, min: 1, max: MAX_BACKOFF_DELAY_MS },
+  autoPauseAfter: { default: 20, min: 1, max: 10_000 },
+  timeoutMs: { default: 15_000, min: 1, max: 600_000 },
+  maxEndpointsPerTenant: { default: 20, min: 1, max: 100 },
+})
+
+export function resolveWebhookPolicy(policy?: WebhookDeliveryPolicy): ResolvedWebhookPolicy {
+  return settingsWithDefaults("Webhook policy", WEBHOOK_DELIVERY_RULES, policy) as ResolvedWebhookPolicy
 }
 
 /**

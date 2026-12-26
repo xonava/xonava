@@ -3,6 +3,7 @@ import { extname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { portClassFailures, portDeclarations } from "./portClasses.mjs"
+import { checkSettings } from "./settings.mjs"
 
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url))
 const manifestPath = join(repositoryRoot, "scripts/verification/approvedFrameworkExports.json")
@@ -112,6 +113,7 @@ for (const [packageName, approvedEntries] of Object.entries(manifest.packages)) 
 
 const publicIndexes = [
   "packages/core/src/index.ts",
+  "packages/core/src/abac/index.ts",
   "packages/core/src/bootstrap/index.ts",
   "packages/core/src/domain/index.ts",
   "packages/core/src/entity/index.ts",
@@ -203,6 +205,9 @@ for (const [packageName, expectedSymbols] of Object.entries(manifest.rootSymbols
 // Every port the core can call says what a failure of it may do (docs/governance/port-classes.json).
 const ports = await portDeclarations(join(repositoryRoot, "packages/core/src"))
 failures.push(...portClassFailures(ports, JSON.parse(await readFile(join(repositoryRoot, "docs/governance/port-classes.json"), "utf8"))))
+
+// Every number in the source is a setting, a limit with a hard maximum, or fixed for a stated reason (docs/governance/settings.json).
+failures.push(...await checkSettings(repositoryRoot))
 
 if (failures.length > 0) {
   console.error("framework hardening verification failed:\n" + stable(new Set(failures)).map((failure) => `- ${failure}`).join("\n"))

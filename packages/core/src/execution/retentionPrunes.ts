@@ -1,9 +1,7 @@
 import { ioArgs } from "../operation/deadline"
-import {
-  validateAuditPrune, validateIdempotencyPrune, validateInboxPrune, validateOutboxPrune, validateOutboxTablePrune,
-  type AssertionRetentionPort, type AuditRetentionPort, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort, type InboxRetentionPort,
-  type OutboxRetentionPort, type OutboxTableRetentionPort,
-} from "../events"
+import { validateAuditPrune, type AssertionRetentionPort, type AuditRetentionPort } from "../events/durability/audit"
+import { validateIdempotencyPrune, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort } from "../events/durability/idempotency"
+import { validateInboxPrune, validateOutboxPrune, validateOutboxTablePrune, type InboxRetentionPort, type OutboxRetentionPort, type OutboxTableRetentionPort } from "../events/durability/deliveryRetention"
 import { validateWorkflowSignalPrune, type WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import { validateWorkflowInstancePrune, type WorkflowInstanceRetentionPort } from "../workflow/instanceRetention"
 import { validateTemporalPrune, type TemporalRetentionPort } from "../temporal/retention"

@@ -1,57 +1,88 @@
 import { describe, expect, it } from "vitest"
-import { classifySchema } from "../classify"
+import { FRAMEWORK_DOMAINS, FRAMEWORK_TABLE_DOMAINS, LEGACY_CHAINS, migrationsOf, resolveFrameworkDomains } from "../../drizzle-shared/frameworkDomains"
+import { PG_FRAMEWORK_MIGRATIONS } from "../../drizzle-pg/schema/frameworkSchema"
+import { classifySchema, recordsOf, type ClassifyInput } from "../classify"
 
-const shipped = ["0001_a", "0002_b", "0003_version", "0004_d"]
-const base = { shipped, versionMigration: "0003_version" }
+// The jobs domain has a second file here, so that an order inside a domain exists.
+const shipped = PG_FRAMEWORK_MIGRATIONS.flatMap((id) => (id === "jobs/0001_baseline" ? [id, "jobs/0002_more"] : [id]))
+const legacy = LEGACY_CHAINS.postgres
+const classify = (input: Partial<Omit<ClassifyInput, "domains">> & { readonly domains?: readonly string[] }) =>
+  classifySchema({ shipped, recorded: null, tables: [], tableDomains: FRAMEWORK_TABLE_DOMAINS.postgres, legacy, ...input, domains: resolveFrameworkDomains(input.domains) })
+const complete = (...domains: string[]) => recordsOf(migrationsOf(shipped, resolveFrameworkDomains(domains)))
+const everything = recordsOf(shipped)
 
 describe("classifySchema", () => {
-  it("is uninitialised when there is no version table and no framework table: everything is pending and an apply may run", () => {
-    expect(classifySchema({ ...base, recorded: null, hasFrameworkTables: false })).toEqual({ state: "uninitialised", pending: shipped, unknown: [], canApply: true })
+  it("applies a selection with its dependencies to an empty database", () => {
+    expect(classify({ domains: ["jobs"] })).toEqual({ state: "uninitialised", pending: ["base/0001_baseline", "legal-holds/0001_baseline", "jobs/0001_baseline", "jobs/0002_more"], unknown: [], applied: [], adopt: [], canApply: true })
+    expect(classify({}).pending).toEqual(shipped)
+    expect(classify({ recorded: [] })).toMatchObject({ state: "uninitialised", canApply: true })
   })
 
-  it("is unversioned when framework tables exist without records: an apply is refused, with the way out", () => {
-    for (const recorded of [null, []]) {
-      const c = classifySchema({ ...base, recorded, hasFrameworkTables: true })
-      expect(c).toMatchObject({ state: "unversioned", pending: shipped, unknown: [], canApply: false, reason: "SCHEMA_UNVERSIONED" })
-      expect(c.explanation).toContain("0003_version")
+  it("is current when every selected domain is recorded, whatever else is missing or extra", () => {
+    expect(classify({ domains: ["jobs"], recorded: complete("jobs") })).toMatchObject({ state: "current", pending: [], applied: ["base", "legal-holds", "jobs"], canApply: true })
+    expect(classify({ domains: ["base"], recorded: everything })).toMatchObject({ state: "current", applied: [...FRAMEWORK_DOMAINS] })
+  })
+
+  it("adds a later domain, a later file of a domain, and continues a domain that stopped in the middle", () => {
+    expect(classify({ domains: ["jobs", "cache"], recorded: complete("jobs") })).toMatchObject({ state: "pending", pending: ["cache/0001_baseline"], canApply: true })
+    const older = complete("jobs").filter((id) => id !== "jobs/0002_more")
+    expect(classify({ domains: ["jobs"], recorded: older })).toMatchObject({ state: "pending", pending: ["jobs/0002_more"], applied: ["base", "legal-holds"] })
+    // The domain's name without its file: the tables that exist are the crashed run's own.
+    expect(classify({ domains: ["jobs"], recorded: [...complete("legal-holds"), "jobs"], tables: ["jobs"] })).toMatchObject({ state: "pending", pending: ["jobs/0001_baseline", "jobs/0002_more"], canApply: true })
+  })
+
+  it("refuses a database that records something this build does not ship", () => {
+    const c = classify({ recorded: [...everything, "jobs/0099_new", "future"] })
+    expect(c).toMatchObject({ state: "ahead", reason: "SCHEMA_AHEAD", canApply: false, unknown: ["jobs/0099_new", "future"] })
+    expect(c.explanation).toContain("jobs/0099_new, future")
+  })
+
+  it("refuses records that no run leaves behind", () => {
+    const refused = (recorded: readonly string[], text: string) => {
+      const c = classify({ recorded })
+      expect(c, text).toMatchObject({ state: "inconsistent", reason: "SCHEMA_INCONSISTENT", canApply: false })
+      expect(c.explanation).toContain(text)
     }
+    refused(everything.filter((id) => id !== "cache"), "cache has recorded migrations but is not recorded itself")
+    refused(everything.filter((id) => id !== "jobs/0001_baseline"), "jobs/0001_baseline is not recorded although a later migration is")
+    refused(everything.filter((id) => id !== "legal-holds" && id !== "legal-holds/0001_baseline"), "is recorded without a domain it needs")
   })
 
-  it("lets a rerunnable dialect apply from an unversioned database, saying so", () => {
-    const c = classifySchema({ ...base, recorded: null, hasFrameworkTables: true, rerunnable: true })
-    expect(c).toMatchObject({ state: "unversioned", pending: shipped, canApply: true })
-    expect(c.reason).toBeUndefined()
-    expect(c.explanation).toContain("idempotent")
+  it("adopts the exact 0.14 chain, with and without the quota file, and only that", () => {
+    const release = classify({ recorded: legacy.release })
+    expect(release).toMatchObject({ state: "adoptable", canApply: true, pending: ["jobs/0002_more", "quotas/0001_baseline"] })
+    expect(release.adopt).toEqual(PG_FRAMEWORK_MIGRATIONS.filter((id) => id !== "quotas/0001_baseline"))
+    const head = classify({ recorded: [...legacy.release, legacy.quotas] })
+    expect(head.adopt).toEqual(PG_FRAMEWORK_MIGRATIONS)
+    // The old chain created every table, so a selection narrows what is applied, never what is recorded.
+    expect(classify({ domains: ["cache"], recorded: legacy.release })).toMatchObject({ state: "adoptable", pending: [], adopt: release.adopt })
+    for (const recorded of [legacy.release.slice(0, -1), legacy.release.slice(1), legacy.release.slice(0, 1), [legacy.quotas], [...legacy.release.slice(1), legacy.quotas]]) {
+      const c = classify({ recorded })
+      expect(c, recorded.join()).toMatchObject({ state: "outdated", reason: "SCHEMA_OUTDATED", canApply: false, adopt: [] })
+      expect(c.explanation).toContain("with @xonava/adapters 0.14 first")
+    }
+    expect(classify({ recorded: [...legacy.release, "0099_own"] })).toMatchObject({ state: "ahead", unknown: ["0099_own"] })
   })
 
-  it("treats an empty version table without framework tables as uninitialised only when no table exists, never as current", () => {
-    expect(classifySchema({ ...base, recorded: [], hasFrameworkTables: false })).toMatchObject({ state: "pending", pending: shipped, canApply: true })
+  it("keeps the old records of an adopted database without looking at them again", () => {
+    expect(classify({ recorded: [...legacy.release, ...everything] })).toMatchObject({ state: "current", unknown: [], canApply: true })
   })
 
-  it("is current when every shipped migration is recorded", () => {
-    expect(classifySchema({ ...base, recorded: [...shipped], hasFrameworkTables: true })).toEqual({ state: "current", pending: [], unknown: [], canApply: true })
+  it("refuses tables nobody recorded, and names them, but not those of a domain that was not selected", () => {
+    const bare = classify({ domains: ["jobs"], tables: ["jobs"] })
+    expect(bare).toMatchObject({ state: "unversioned", reason: "SCHEMA_UNVERSIONED", canApply: false })
+    expect(bare.explanation).toContain("the tables jobs exist")
+    const later = classify({ domains: ["jobs", "cache"], recorded: complete("cache"), tables: ["jobs", "job_progress"] })
+    expect(later).toMatchObject({ state: "conflict", reason: "SCHEMA_TABLES_EXIST", canApply: false })
+    expect(later.explanation).toContain("the tables jobs, job_progress exist")
+    expect(later.explanation).toContain("xonava migrate apply --domains jobs --yes")
+    expect(classify({ domains: ["cache"], tables: ["jobs"] })).toMatchObject({ state: "uninitialised", canApply: true })
+    expect(classify({ domains: ["cache"], recorded: complete("cache"), tables: ["jobs"] })).toMatchObject({ state: "current" })
   })
+})
 
-  it("is pending with the missing ids in shipping order when only the tail is missing", () => {
-    expect(classifySchema({ ...base, recorded: shipped.slice(0, 2), hasFrameworkTables: true })).toEqual({ state: "pending", pending: ["0003_version", "0004_d"], unknown: [], canApply: true })
-  })
-
-  it("is ahead when the database records a migration this build does not ship, and refuses", () => {
-    const c = classifySchema({ ...base, recorded: [...shipped, "0005_future"], hasFrameworkTables: true })
-    expect(c).toMatchObject({ state: "ahead", pending: [], unknown: ["0005_future"], canApply: false, reason: "SCHEMA_AHEAD" })
-    expect(c.explanation).toContain("newer framework schema")
-    // Ahead wins over pending: a newer schema is never touched, whatever else is missing.
-    expect(classifySchema({ ...base, recorded: ["0001_a", "0009_x"], hasFrameworkTables: true })).toMatchObject({ state: "ahead", pending: ["0002_b", "0003_version", "0004_d"], canApply: false })
-  })
-
-  it("is inconsistent when a later migration is recorded although an earlier one is not", () => {
-    const c = classifySchema({ ...base, recorded: ["0001_a", "0003_version", "0004_d"], hasFrameworkTables: true })
-    expect(c).toMatchObject({ state: "inconsistent", pending: ["0002_b"], canApply: false, reason: "SCHEMA_INCONSISTENT" })
-    expect(c.explanation).toContain("0002_b")
-    expect(classifySchema({ ...base, recorded: ["0004_d"], hasFrameworkTables: true })).toMatchObject({ state: "inconsistent", pending: ["0001_a", "0002_b", "0003_version"] })
-  })
-
-  it("does not mistake the order of the records for the order of the migrations", () => {
-    expect(classifySchema({ ...base, recorded: [...shipped].reverse(), hasFrameworkTables: true }).state).toBe("current")
+describe("recordsOf", () => {
+  it("lists each domain once, then the ids", () => {
+    expect(recordsOf(["base/0001_baseline", "jobs/0001_baseline", "jobs/0002_more"])).toEqual(["base", "jobs", "base/0001_baseline", "jobs/0001_baseline", "jobs/0002_more"])
   })
 })

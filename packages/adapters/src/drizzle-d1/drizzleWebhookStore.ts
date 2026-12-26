@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sql, type SQL } from "drizzle-orm"
 import { D1_HOLD_TABLES } from "../drizzle-shared/holdGuard"
 import type { WebhookStore } from "@xonava/core/webhooks"
@@ -14,7 +15,7 @@ const defaultTables: WebhookTables = { webhookEndpoints: xonavaWebhookEndpoints,
 export function createDrizzleD1WebhookStore(database: object, tables: WebhookTables = defaultTables): WebhookStore {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = database as any
-  return createSqlWebhookStore({
+  return explainMissingDomain(createSqlWebhookStore({
     db,
     tables,
     holds: D1_HOLD_TABLES,
@@ -27,5 +28,5 @@ export function createDrizzleD1WebhookStore(database: object, tables: WebhookTab
       return rows.length === 0 ? null : Number(rows[0]!.value)
     },
     atomically: async (statements) => { await db.batch(statements(db)) },
-  })
+  }), "d1")
 }

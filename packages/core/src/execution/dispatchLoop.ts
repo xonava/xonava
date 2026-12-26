@@ -1,5 +1,7 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import { abortableSleep } from "./abortableSleep"
+
+const DEFAULT_IDLE_BACKOFF_MULTIPLIER = 2
 
 export interface DispatchLoopOptions {
   /** One dispatch tick, for example `() => dispatchDueJobs(config)`. An empty claim (`claimed === 0`) counts as idle. */
@@ -40,7 +42,7 @@ function nextIdleInterval(current: number, base: number, max: number, multiplier
 export async function runDispatchLoop(options: DispatchLoopOptions): Promise<void> {
   const { pollIntervalMs, signal } = options
   const maxIdle = options.maxIdleIntervalMs ?? pollIntervalMs
-  const multiplier = options.idleBackoffMultiplier ?? 2
+  const multiplier = options.idleBackoffMultiplier ?? DEFAULT_IDLE_BACKOFF_MULTIPLIER
   const jitter = options.jitter ?? 0
   if (typeof options.tick !== "function") throw new ConfigurationError("runDispatchLoop tick must be a function")
   if (!(signal instanceof AbortSignal)) throw new ConfigurationError("runDispatchLoop signal must be an AbortSignal")

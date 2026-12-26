@@ -16,18 +16,18 @@ export interface FrameworkSchemaReadinessDriver {
   missingRows(datasourceKey?: string): FrameworkStartupCheck
   /** The exact error of `missingRows()`. */
   readonly missingRowsError: string
-  /** The migrations before the schema version file applied: a database last migrated before 0.3.5. */
-  beforeVersionTable(datasourceKey?: string): FrameworkStartupCheck
+  /** A database with nothing applied. */
+  empty(datasourceKey?: string): FrameworkStartupCheck
   /** The legacy idempotency scope check over the `migrated()` database, which holds no legacy row. */
   legacyScopes(datasourceKey?: string): FrameworkStartupCheck
   /** A schema guard over the `migrated()` database. */
   migratedGuard(datasourceKey?: string): SchemaGuard
-  /** A schema guard over the `beforeVersionTable()` database. */
-  beforeVersionTableGuard(datasourceKey?: string): SchemaGuard
-  /** The exact error of `beforeVersionTable()`. */
-  readonly beforeVersionTableError: string
-  /** Applies the schema version reference migration to the `beforeVersionTable()` database (the upgrade step). */
-  applyVersionMigration(): Promise<void>
+  /** A schema guard over the `empty()` database. */
+  emptyGuard(datasourceKey?: string): SchemaGuard
+  /** The exact error of `empty()`. */
+  readonly emptyError: string
+  /** Applies every domain to the `empty()` database. */
+  migrateEmpty(): Promise<void>
 }
 
 const unmet = (keys: string) => `Framework is not ready: readiness requirements are unmet (${keys}). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.`
@@ -43,7 +43,7 @@ function sealedRuntime(adapter: string, datasourceKeys: readonly string[] = ["pr
   const registry = new FrameworkDefinitionRegistry()
   for (const key of datasourceKeys) registry.register({ kind: "datasource", key, definitionVersion: 1, adapter, capabilities: ["transactions"] })
   registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: datasourceKeys[0]!, requiredCapabilities: ["transactions"], requiredPorts: [{ key: "database", capability: "database" }] })
-  const plan = compileFramework(registry, { frameworkVersion: "0.14.0", sourceRevision: "integration", availableCapabilities: ["transactions"] })
+  const plan = compileFramework(registry, { frameworkVersion: "0.15.0", sourceRevision: "integration", availableCapabilities: ["transactions"] })
   const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("database", { adapter })
   return { plan, registry, runtime }
 }
@@ -104,13 +104,13 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     const error = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.legacyScopes("primary"), driver.missingRows("reporting")] }))
     expect(error.message).toBe(named("reporting", driver.missingRowsError))
     expect(registry.state).toBe("SEALED")
-    const first = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable("primary"), driver.migrated("reporting"), driver.legacyScopes("primary"), driver.legacyScopes("reporting")] }))
-    expect(first.message).toBe(named("primary", driver.beforeVersionTableError))
+    const first = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.empty("primary"), driver.migrated("reporting"), driver.legacyScopes("primary"), driver.legacyScopes("reporting")] }))
+    expect(first.message).toBe(named("primary", driver.emptyError))
     expect(registry.state).toBe("SEALED")
   })
 
   it("CRUD() with a schemaGuard refuses before its first query on a database that is not migrated", async () => {
-    const guard = driver.beforeVersionTableGuard("primary")
+    const guard = driver.emptyGuard("primary")
     const store = inMemoryOrders([])
     const queried: string[] = []
     const handlers = CRUD(orders, {
@@ -121,7 +121,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
       getCacheAdapter: async () => ({}) as never,
       schemaGuard: guard,
     })
-    const refusal = named("primary", driver.beforeVersionTableError)
+    const refusal = named("primary", driver.emptyError)
     expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
     expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
     expect(queried).toEqual([])
@@ -140,15 +140,15 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     expect((await handlers.list(new Request("https://shop.test/orders"))).status).toBe(200)
   })
 
-  it("stays SEALED on a database migrated before the version table, and reaches READY after the version migration", async () => {
+  it("stays SEALED on an empty database, and reaches READY after it is migrated", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter)
-    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable()] }))).message).toBe(driver.beforeVersionTableError)
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.empty()] }))).message).toBe(driver.emptyError)
     expect(registry.state).toBe("SEALED")
-    const guard = driver.beforeVersionTableGuard()
-    await expect(guard.assert()).rejects.toThrow(new ConfigurationError(driver.beforeVersionTableError))
-    await driver.applyVersionMigration()
+    const guard = driver.emptyGuard()
+    await expect(guard.assert()).rejects.toThrow(new ConfigurationError(driver.emptyError))
+    await driver.migrateEmpty()
     await expect(guard.assert()).resolves.toBeUndefined()
-    await runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable("primary"), driver.legacyScopes("primary")] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [driver.empty("primary"), driver.legacyScopes("primary")] })
     expect(registry.state).toBe("READY")
   })
 }

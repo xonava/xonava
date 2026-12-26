@@ -17,7 +17,7 @@ describe("PostgreSQL job retention", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
   const session = createPgSession(drizzle(pool) as never)
   const columns = getTableColumns(jobs)
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["jobs"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineJobRetentionScenarios({
     label: "postgres",

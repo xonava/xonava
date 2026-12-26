@@ -79,3 +79,4 @@ jobs:
         env:
           DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
       - run: npm run test:examples:installed
+      - run: npm run test:examples:standalone

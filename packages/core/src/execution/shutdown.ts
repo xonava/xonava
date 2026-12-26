@@ -4,6 +4,9 @@ import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetr
 import { collectUnsettled, type UnsettledWork } from "./release"
 import { MAX_TIMER_DELAY_MS } from "./types"
 
+const DEFAULT_DRAIN_TIMEOUT_MS = 20_000
+const DEFAULT_STEP_TIMEOUT_MS = 5_000
+
 /**
  * One process's shutdown, in stages (docs/spec/execution.md, "Shutdown"): report not ready, stop taking new work, let what is
  * running finish, release what is still running at the deadline, flush, close, report. Runtime-neutral: it installs no signal
@@ -133,10 +136,10 @@ async function settleWithin(tasks: readonly Task[], ms: number, interrupt?: Abor
 
 export function createShutdownCoordinator(options: ShutdownOptions = {}): ShutdownCoordinator {
   const readinessDelayMs = limit("readinessDelayMs", options.readinessDelayMs ?? 0)
-  const drainTimeoutMs = limit("drainTimeoutMs", options.drainTimeoutMs ?? 20_000)
-  const releaseTimeoutMs = limit("releaseTimeoutMs", options.releaseTimeoutMs ?? 5_000)
-  const flushTimeoutMs = limit("flushTimeoutMs", options.flushTimeoutMs ?? 5_000)
-  const closeTimeoutMs = limit("closeTimeoutMs", options.closeTimeoutMs ?? 5_000)
+  const drainTimeoutMs = limit("drainTimeoutMs", options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS)
+  const releaseTimeoutMs = limit("releaseTimeoutMs", options.releaseTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)
+  const flushTimeoutMs = limit("flushTimeoutMs", options.flushTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)
+  const closeTimeoutMs = limit("closeTimeoutMs", options.closeTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)
   const stop = new AbortController()
   const release = new AbortController()
   const forced = new AbortController()

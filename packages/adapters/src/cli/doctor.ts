@@ -101,38 +101,42 @@ function capabilitiesOf(config: OperationsConfig): { readonly dialect: string; r
   return { dialect: typeof persistence.dialect === "string" ? persistence.dialect : "unknown", caps: (typeof persistence.capabilities === "object" && persistence.capabilities !== null ? persistence.capabilities : {}) as never }
 }
 
-async function databaseAndSchema(input: DoctorInput): Promise<DoctorCheck[]> {
+/** The two schema checks and, when the schema is current, the domains this application selected. */
+async function databaseAndSchema(input: DoctorInput): Promise<{ readonly checks: DoctorCheck[]; readonly domains?: readonly string[] }> {
   if (input.config.schema === undefined) {
     const fix = "Add `schema: createPgSchemaMigrator({ pool })` (or the MySQL or D1 migrator from @xonava/adapters/migrate) to the operations config."
-    return [
+    return { checks: [
       fail("database", "Database reachable", "the operations config has no schema migrator, so the database cannot be checked", fix),
       skip("schema", "Framework schema up to date", "needs the database check"),
-    ]
+    ] }
   }
   let result: AdminResult
   try { result = await input.status() } catch (error) {
     if (input.signal?.aborted === true) throw error
     const code = (error as { code?: unknown } | null)?.code
     if (code === "FORBIDDEN" || code === "UNAUTHORIZED" || code === "CAPABILITY_REQUIRED") {
-      return [fail("database", "Database reachable", `the operator is not allowed to read the schema status (${oneLine(error)})`, "Allow the operator identity to run `schema.status` in the operations config's authorize policy."), skip("schema", "Framework schema up to date", "needs the database check")]
+      return { checks: [fail("database", "Database reachable", `the operator is not allowed to read the schema status (${oneLine(error)})`, "Allow the operator identity to run `schema.status` in the operations config's authorize policy."), skip("schema", "Framework schema up to date", "needs the database check")] }
     }
-    return [fail("database", "Database reachable", `the schema status could not be read: ${oneLine(error)}`, "Check the connection settings, that the server is running and reachable from here, and the credentials."), skip("schema", "Framework schema up to date", "needs the database check")]
+    return { checks: [fail("database", "Database reachable", `the schema status could not be read: ${oneLine(error)}`, "Check the connection settings, that the server is running and reachable from here, and the credentials."), skip("schema", "Framework schema up to date", "needs the database check")] }
   }
-  if (!isStatus(result)) return [fail("database", "Database reachable", "the schema migrator returned something that is not a status", "Use a migrator from @xonava/adapters/migrate."), skip("schema", "Framework schema up to date", "needs the database check")]
+  if (!isStatus(result)) return { checks: [fail("database", "Database reachable", "the schema migrator returned something that is not a status", "Use a migrator from @xonava/adapters/migrate."), skip("schema", "Framework schema up to date", "needs the database check")] }
   const database = pass("database", "Database reachable", `${result.dialect}: the schema version could be read`)
   const status = result
   if (status.state === "current") {
-    if (status.columns?.ok === false) return [database, fail("schema", "Framework schema up to date", `all ${status.migrations.length} migrations are recorded but the live columns differ from the shipped schema: ${status.columns.problem ?? "see `xonava migrate status`"}`, "Repair the named tables or columns, or restore them from the shipped migrations.")]
-    return [database, pass("schema", "Framework schema up to date", `all ${status.migrations.length} migrations are recorded`)]
+    if (status.columns?.ok === false) return { checks: [database, fail("schema", "Framework schema up to date", `all ${status.migrations.length} migrations are recorded but the live columns differ from the shipped schema: ${status.columns.problem ?? "see `xonava migrate status`"}`, "Repair the named tables or columns, or restore them from the shipped migrations.")] }
+    return { checks: [database, pass("schema", "Framework schema up to date", `all ${status.migrations.length} migrations are recorded`)], domains: status.domains.filter((domain) => domain.selected).map((domain) => domain.name) }
   }
   const fixes: Record<string, string> = {
     pending: "Run `xonava migrate apply --yes` (add `--dry-run` first to see the plan).",
     uninitialised: "Run `xonava migrate apply --yes` to create the framework schema.",
     unversioned: status.reason ?? "Record which migrations the database already ran.",
     ahead: "Upgrade @xonava/adapters to the version that ships these migrations; never apply older files over a newer schema.",
+    adoptable: "Run `xonava migrate apply --yes` to record the tables of 0.14 as domains; the data is not touched.",
+    outdated: status.reason ?? "Apply the migrations of 0.14 with @xonava/adapters 0.14 first.",
+    conflict: status.reason ?? "Rename or remove the tables that are in the way.",
     inconsistent: status.reason ?? "Repair the schema version records by hand.",
   }
-  return [database, fail("schema", "Framework schema up to date", `state ${status.state}${status.pending.length > 0 ? `; missing: ${status.pending.join(", ")}` : ""}${status.unknown.length > 0 ? `; unknown to this version: ${status.unknown.join(", ")}` : ""}`, fixes[status.state] ?? "Run `xonava migrate status`.")]
+  return { checks: [database, fail("schema", "Framework schema up to date", `state ${status.state}${status.pending.length > 0 ? `; missing: ${status.pending.join(", ")}` : ""}${status.unknown.length > 0 ? `; unknown to this version: ${status.unknown.join(", ")}` : ""}`, fixes[status.state] ?? "Run `xonava migrate status`.")] }
 }
 
 function operatorWiring(config: OperationsConfig): DoctorCheck {
@@ -222,9 +226,9 @@ function featureChecks(config: OperationsConfig, project: DoctorProject): Doctor
  */
 export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [pass("config", "Operations config is valid", "the config module loaded and passed validation")]
-  const schemaChecks = await databaseAndSchema(input)
-  checks.push(...schemaChecks, operatorWiring(input.config), ...capabilityChecks(input.config, input.project), readSourceCheck(input.project), ...featureChecks(input.config, input.project))
-  checks.push(...await inspectorChecks(input, schemaChecks.some((check) => check.id === "schema" && check.status === "pass")))
+  const schema = await databaseAndSchema(input)
+  checks.push(...schema.checks, operatorWiring(input.config), ...capabilityChecks(input.config, input.project), readSourceCheck(input.project), ...featureChecks(input.config, input.project))
+  checks.push(...await inspectorChecks(input, schema.domains))
   checks.push(...await rowSecurityChecks(input))
   return summarize(checks)
 }
@@ -256,7 +260,7 @@ function declaredTargetsOrNone(inspector: DatabaseInspector, project: DoctorProj
 }
 
 /** The checks that read the live catalog: missing indexes and risky settings. Each failure says what is wrong and how to fix it. */
-async function inspectorChecks(input: DoctorInput, schemaCurrent: boolean): Promise<DoctorCheck[]> {
+async function inspectorChecks(input: DoctorInput, domains: readonly string[] | undefined): Promise<DoctorCheck[]> {
   const inspector = input.project.inspector
   const ids = ["framework-indexes", "declared-indexes", "settings"] as const
   if (inspector === undefined) return ids.map((id, index) => skip(id, INDEX_TITLES[index]!, "no `inspector` was given in the config module's `project` export"))
@@ -264,7 +268,7 @@ async function inspectorChecks(input: DoctorInput, schemaCurrent: boolean): Prom
   let declared: ReadonlySet<string>
   let settings: Readonly<Record<string, string>>
   try {
-    framework = await presentIndexes(inspector, frameworkIndexTargets(inspector.dialect, input.project.frameworkSchema))
+    framework = await presentIndexes(inspector, frameworkIndexTargets(inspector.dialect, input.project.frameworkSchema, domains))
     declared = await presentIndexes(inspector, declaredTargetsOrNone(inspector, input.project))
     settings = await inspector.settings()
   } catch (error) {
@@ -272,7 +276,7 @@ async function inspectorChecks(input: DoctorInput, schemaCurrent: boolean): Prom
     return [fail("framework-indexes", INDEX_TITLES[0], `the database catalog could not be read: ${oneLine(error)}`, "Allow the application's database role to read the catalog (pg_indexes, information_schema.statistics, sqlite_master) and pg_settings or the server variables.")]
   }
   return [
-    schemaCurrent ? checkFrameworkIndexes(inspector, framework) : skip("framework-indexes", INDEX_TITLES[0], "needs the framework schema check to pass"),
+    domains !== undefined ? checkFrameworkIndexes(inspector, framework, domains) : skip("framework-indexes", INDEX_TITLES[0], "needs the framework schema check to pass"),
     ...declaredChecks(inspector, input.project, declared),
     ...checkRiskySettings(inspector, settings),
   ]

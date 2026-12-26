@@ -5,15 +5,12 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleScheduleStore, DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@xonava/core/execution"
 import { openD1Fixture, type D1Fixture } from "./database.js"
-import { applyD1Migration } from "../../fixtures/d1/bootstrap.js"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
 import { encodeDurableExecutionAuthority } from "@xonava/core/security"
 import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
-// Own Miniflare instance. The fixture bootstrap already ran 0009, but the deployment-owned `jobs` and `schedules` tables do not exist
-// there (the statements were skipped). This suite creates them in their pre-0009 shape, rewinds `framework_workflows` to its pre-0009
-// shape, seeds rows from before the migration, and applies 0009 on top.
+// Own Miniflare instance. The jobs and schedules tables are this suite's own; every seeded row carries no authority.
 const ts = (name: string) => integer(name, { mode: "timestamp_ms" })
 const jobs = sqliteTable("jobs", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
@@ -31,7 +28,7 @@ const schedules = sqliteTable("schedules", {
   lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), quarantinedAt: integer("quarantined_at", { mode: "timestamp_ms" }), quarantineReason: text("quarantine_reason"),
   authority: text("authority"),
 })
-const PRE_0009 = [
+const OWN_TABLES = [
   "DROP TABLE IF EXISTS jobs",
   "DROP TABLE IF EXISTS job_executions",
   "DROP TABLE IF EXISTS schedules",
@@ -40,9 +37,9 @@ const PRE_0009 = [
   "CREATE TABLE job_executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)",
   "CREATE TABLE schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0, quarantined_at INTEGER, quarantine_reason TEXT)",
 ]
-const LEGACY_TENANT = "pre-0009-tenant"
+const LEGACY_TENANT = "legacy-tenant"
 
-describe("D1 durable execution authority (migration 0009)", () => {
+describe("D1 durable execution authority", () => {
   let fixture: D1Fixture
   const all = async (sql: string, ...params: unknown[]) => ((await fixture.db.prepare(sql).bind(...params).all()).results ?? []) as Record<string, unknown>[]
   const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prepare(sql).bind(...params).run() }
@@ -53,8 +50,7 @@ describe("D1 durable execution authority (migration 0009)", () => {
   beforeAll(async () => {
     fixture = await openD1Fixture()
     const d1 = fixture.db
-    await d1.exec("ALTER TABLE framework_workflows DROP COLUMN authority")
-    for (const statement of PRE_0009) await d1.exec(statement)
+    for (const statement of [...OWN_TABLES, "ALTER TABLE jobs ADD COLUMN authority TEXT", "ALTER TABLE schedules ADD COLUMN authority TEXT"]) await d1.exec(statement)
     const past = Date.now() - 60_000
     await run("INSERT INTO jobs (id, job_type, job_version, tenant_id, scope, payload, status, priority, attempts, max_attempts, run_at, next_attempt_at, idempotency_key, idempotency_scope, fingerprint, created_at) VALUES ('pre-job', 'pre.job', 1, ?, 'tenant', '{}', 'pending', 0, 0, 3, ?, ?, 'pre-k', ?, 'fp', ?)", LEGACY_TENANT, past, past, `tenant:${LEGACY_TENANT}`, past)
     await run("INSERT INTO schedules (id, job_type, job_version, tenant_id, scope, payload, cron_expression, timezone, enabled, paused, overlap_policy, misfire_policy, next_run_at) VALUES ('pre-schedule', 'pre.scheduled', 1, ?, 'tenant', '{}', '*/5 * * * *', 'UTC', 1, 0, 'allow', 'fire_now', ?)", LEGACY_TENANT, past)
@@ -65,19 +61,6 @@ describe("D1 durable execution authority (migration 0009)", () => {
     workflowStore = new DrizzleD1WorkflowStore(d1 as never)
   })
   afterAll(async () => { await fixture?.close() })
-
-  it("adds a nullable TEXT authority column to framework_workflows, jobs and schedules, keeps existing rows NULL; a second application is detected", async () => {
-    expect(await all("SELECT name FROM pragma_table_info('jobs') WHERE name = 'authority'")).toEqual([])
-    expect(await applyD1Migration(fixture.db, "0009_durable_execution_authority.sql")).toBe(true)
-    expect(await applyD1Migration(fixture.db, "0009_durable_execution_authority.sql")).toBe(false)
-    for (const table of ["framework_workflows", "jobs", "schedules"]) {
-      expect(await all(`SELECT name, type, "notnull" AS required FROM pragma_table_info('${table}') WHERE name = 'authority'`)).toEqual([{ name: "authority", type: "TEXT", required: 0 }])
-    }
-    expect(await all("SELECT authority FROM jobs WHERE id = 'pre-job'")).toEqual([{ authority: null }])
-    expect(await all("SELECT authority FROM schedules WHERE id = 'pre-schedule'")).toEqual([{ authority: null }])
-    expect(await all("SELECT authority FROM framework_workflows WHERE id = 'pre-workflow'")).toEqual([{ authority: null }])
-    expect(await all("SELECT migration_id FROM xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'")).toHaveLength(1)
-  })
 
   it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)

@@ -1382,7 +1382,7 @@
                   ],
                   "type": "object"
                 },
-                "maxItems": 3,
+                "maxItems": 2,
                 "type": "array"
               },
               "maxLength": 65536,

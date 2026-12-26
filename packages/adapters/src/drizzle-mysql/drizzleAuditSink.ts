@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import type { AuditRecord, AuditSealer, AuditSink, AuditSinkFactory } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -15,6 +16,8 @@ export class DrizzleMySqlAuditSink implements AuditSink{
   constructor(private readonly db:MySqlDatabaseLike,private readonly table:AnyMySqlTable,private readonly sealer?:AuditSealer,private readonly inline?:AuditInlineTables){}
   get linksInTransaction():boolean{return this.sealer!==undefined&&this.inline!==undefined&&mySqlTransactionScopes.has(this.db)}
   async write(record:AuditRecord){refuseUnlinkable(record,this.linksInTransaction);await this.db.insert(this.table).values({id:record.id,createdAt:record.occurredAt,tenantId:record.tenantId,action:record.action,resourceType:record.resourceType,resourceId:record.resourceId,actorId:record.actor.id,actorType:record.actor.kind,oldValue:plainJson(record.oldValue),newValue:plainJson(record.newValue),metadata:plainJson(record.metadata)??null,...auditReasonColumns(this.table,record),...(await sealedAuditColumns(this.sealer,record))});if(record.link==="transaction")queueAuditLink(this.db,mySqlAuditInlineDialect,this.table,this.inline!,record)}
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 export const createDrizzleMySqlAuditSinkFactory=(table:AnyMySqlTable,sealer?:AuditSealer,inline?:AuditInlineTables):AuditSinkFactory=>{
   if(inline!==undefined&&sealer===undefined)throw new ConfigurationError("Inline audit linking needs a sealer. Fix: pass createAuditSealer(keyring) with the inline chain tables.")

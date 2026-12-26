@@ -20,7 +20,7 @@ runApprovalContractTests({
     const url = new URL(mysqlCertificationUrl())
     url.pathname = `/${database}`
     const pool = mysql.createPool({ uri: url.toString(), connectionLimit: 8, timezone: "Z" })
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["approvals", "audit"])
     await pool.query("CREATE TABLE approval_contract_orders (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, amount INT NOT NULL, version BIGINT NOT NULL) ENGINE=InnoDB")
     const registry = registerMySqlApprovalEntities(new DrizzleMySqlEntityRegistry(), tables).register(APPROVAL_CONTRACT_ORDER, orders, { id: orders.id, tenantId: orders.tenantId, amount: orders.amount, version: orders.version })
     return {

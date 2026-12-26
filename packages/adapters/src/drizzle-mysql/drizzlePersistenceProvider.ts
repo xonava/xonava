@@ -1,15 +1,17 @@
+import {DEFAULT_MAX_PAGE_SIZE} from "../drizzle-shared/pagination"
+import {explainMissingDomain} from "../drizzle-shared/missingDomain"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
 import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
 import {getTableConfig} from "drizzle-orm/mysql-core"
 import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
-import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
+import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError,validateTransactionTimeout} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import {mySqlSessions,mySqlTransactionScopes} from "./mysqlSessions"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
-import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
+import {assertOptionNames,ConfigurationError,PersistenceError} from "@xonava/core/domain"
 import type {IoContext} from "@xonava/core/operation"
 import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
@@ -18,7 +20,7 @@ import { runDrizzleSavepoint } from "../drizzle-shared/savepoint"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
 import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
-import {validateMySqlConstraintMap,validateMySqlTransactionTimeout} from "./mysqlUtils"
+import {validateMySqlConstraintMap} from "./mysqlUtils"
 import {applySemanticCommands,validateSemanticCommands} from "../drizzle-shared/semanticBatch"
 import {createMySqlSemanticDialect,type MySqlSemanticBatchTables} from "./mysqlSemanticBatch"
 
@@ -152,7 +154,7 @@ class MySqlTransactionDeadline{
 export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchTables{
   readonly db:MySqlDatabaseLike
   readonly registry:DrizzleMySqlEntityRegistry
-  readonly maxPageSize?:number
+  readonly limits?:{ readonly maxPageSize?:number }
   /** Unique index name ("index" or "table.index") → entity field, reported as ConflictError details.field. */
   readonly constraintMap?:Record<string,string>
   /** What the connection behind `db` proves for a declared read consistency (`primaryReadSource()` or `replicaReadSource(lag)`). Omitted: `strong` only, as before. */
@@ -161,16 +163,20 @@ export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchT
   readonly fieldEncryption?:FieldEncryption
 }
 
+const OPTIONS={db:true,registry:true,limits:true,constraintMap:true,readSource:true,fieldEncryption:true,auditTable:true,auditSealer:true,auditInline:true,outboxTable:true,mapOutboxRecord:true,outboxSealer:true,idempotencyTable:true,tagGenerationStore:true} as const
+
 export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersistenceProviderArgs):InteractiveTransactionProvider{
   refuseRowSecurity(args, "MySQL")
-  const maxPageSize=validateMySqlMaxPageSize(args.maxPageSize)
+  assertOptionNames<DrizzleMySqlPersistenceProviderArgs>("createDrizzleMySqlPersistenceProvider",OPTIONS,args)
+  if(args.limits)assertOptionNames<NonNullable<DrizzleMySqlPersistenceProviderArgs["limits"]>>("createDrizzleMySqlPersistenceProvider limits",{maxPageSize:true},args.limits)
+  const maxPageSize=validateMySqlMaxPageSize(args.limits?.maxPageSize)
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)
   const readSource=assertRepositoryReadSource(args.readSource)
   const killPool=resolveKillPool(args.db)
   // conditionalAbacUpdate: updateOneWhere ANDs the compiled predicate into the single UPDATE statement.
   // transactionTimeouts: session max_execution_time/innodb_lock_wait_timeout plus a KILL QUERY watchdog,
   // which needs a pool to send KILL from a separate connection.
-  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,durableCodecs:true,...(args.fieldEncryption?{fieldEncryption:args.fieldEncryption}:{}),returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.savepoint":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,durableCodecs:true,...(args.fieldEncryption?{fieldEncryption:args.fieldEncryption}:{}),returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??DEFAULT_MAX_PAGE_SIZE,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.savepoint":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
   // The semantic batch opens its own transaction, so only the provider outside one offers it.
   const capabilities:PersistenceCapabilities=args.auditInline!==undefined&&args.auditSealer!==undefined?{...baseCapabilities,auditInlineLink:true}:baseCapabilities
   const rootCapabilities:PersistenceCapabilities={...capabilities,semanticAtomicBatch:true}
@@ -184,7 +190,7 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
       // same KILL QUERY watchdog the deadline does; both need the watchdog, so a provider without a kill pool checks io only here.
       const io=options?.io
       assertTransactionIoActive(io)
-      const timeoutMs=effectiveTransactionTimeoutMs(validateMySqlTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
+      const timeoutMs=effectiveTransactionTimeoutMs(validateTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
       const deadlineAt=timeoutMs===undefined?undefined:Date.now()+timeoutMs
       const config={...(options?.isolationLevel?{isolationLevel:options.isolationLevel}:{}),...(options?.accessMode?{accessMode:options.accessMode}:{})}
       let callbackCompleted=false
@@ -227,5 +233,5 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=await sealSemanticCommands(validateSemanticCommands(items),{encryption:args.fieldEncryption,entityFor:ref=>args.registry.get(ref.name,ref.namespace)?.entity,findStored:(entity,id)=>provider.repository<Record<string,unknown>>(storageViewOf(entity) as never).findById(id as string)});return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};if(nested){const savepoint=provider as InteractiveTransactionProvider&{runInSavepoint?:SavepointProvider["runInSavepoint"]};savepoint.runInSavepoint=(work,options)=>runDrizzleSavepoint(db,"mysql",()=>work(build(db,true)),options?.io)};mySqlSessions.register(provider,db);if(nested)mySqlTransactionScopes.add(db);return provider};return build(args.db,false)
+    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=await sealSemanticCommands(validateSemanticCommands(items),{encryption:args.fieldEncryption,entityFor:ref=>args.registry.get(ref.name,ref.namespace)?.entity,findStored:(entity,id)=>provider.repository<Record<string,unknown>>(storageViewOf(entity) as never).findById(id as string)});return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};if(nested){const savepoint=provider as InteractiveTransactionProvider&{runInSavepoint?:SavepointProvider["runInSavepoint"]};savepoint.runInSavepoint=(work,options)=>runDrizzleSavepoint(db,"mysql",()=>work(build(db,true)),options?.io)};explainMissingDomain(provider,"mysql");mySqlSessions.register(provider,db);if(nested)mySqlTransactionScopes.add(db);return provider};return build(args.db,false)
 }

@@ -44,7 +44,7 @@ function memoryPersistence() {
 type Body = { name?: string | undefined; appId?: string | undefined; badge?: string | undefined }
 const passthroughBody = z.object({ name: z.string().optional(), appId: z.string().optional(), badge: z.string().optional() }).strict()
 
-function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string, number>; auditSink?: { write: (record: AuditRecord) => Promise<void> } } = {}) {
+function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string, number>; pagination?: { strategy: "offset"; maxOffset: number }; auditSink?: { write: (record: AuditRecord) => Promise<void> } } = {}) {
   const { rows, persistence } = memoryPersistence()
   const entity = defineEntity<Row, Body, Body, Row, Row>({
     moduleKey: "apps.records",
@@ -53,6 +53,7 @@ function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string,
     policy: { skipCapabilityCheck: true },
     cache: false,
     audit: options.auditSink ? { includeValues: true, fieldClassification: { name: "include", badge: "include" } } : false,
+    ...(options.pagination ? { pagination: options.pagination } : {}),
     ...(options.queryLimits ? { queryLimits: options.queryLimits } : {}),
     validation: { createBody: passthroughBody, updateBody: passthroughBody, idParams: z.object({ id: z.string() }) },
   })
@@ -121,14 +122,14 @@ describe("application-scoped CRUD isolation", () => {
 
 describe("entity query limits on list", () => {
   it("serves lists for entities that declare pagination/count/search limits", async () => {
-    const { handlers, rows } = fixture({ queryLimits: { maxOffset: 100, maxCount: 50, maxSearchableColumns: 2, maxSortFields: 2 } })
+    const { handlers, rows } = fixture({ pagination: { strategy: "offset", maxOffset: 100 }, queryLimits: { maxCount: 50, maxSearchableColumns: 2, maxSortFields: 2 } })
     rows.set("mine", { id: "mine", appId: "app-a", name: "mine", version: 1 })
     const list = await handlers.list(json("GET", "https://example.test/records"))
     expect(list.status, await list.clone().text()).toBe(200)
   })
 
   it("still enforces maxOffset", async () => {
-    const { handlers } = fixture({ queryLimits: { maxOffset: 10 } })
+    const { handlers } = fixture({ pagination: { strategy: "offset", maxOffset: 10 } })
     const list = await handlers.list(json("GET", "https://example.test/records?page=3&pageSize=10"))
     expect(list.status).toBe(400)
   })

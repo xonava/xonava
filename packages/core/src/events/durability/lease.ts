@@ -1,5 +1,5 @@
 import type { IoContext } from "../../operation/deadline"
-import type { ExecutionScopeId } from "../../domain"
+import type { ExecutionScopeId } from "../../domain/executionScope"
 import type { FencingToken } from "../../domain/fencing"
 
 export interface LeaseResourceKey { readonly namespace: string; readonly resourceId: string; readonly scopeId: ExecutionScopeId }

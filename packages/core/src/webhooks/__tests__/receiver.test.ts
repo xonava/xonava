@@ -70,6 +70,10 @@ function receiver(overrides: Partial<CreateWebhookReceiverOptions<unknown>> = {}
 const status = async (response: Promise<Response>) => (await response).status
 
 describe("the webhook receiver", () => {
+  it("refuses the old name of the tolerance instead of allowing the default five minutes", () => {
+    expect(() => receiver({ toleranceSeconds: 60 } as never)).toThrow(/createWebhookReceiver has the unknown setting "toleranceSeconds".*Fix:.*toleranceMs/)
+  })
+
   it("handles a verified message once and answers a duplicate 200", async () => {
     const r = receiver()
     expect(await status(r.send())).toBe(200)

@@ -6,7 +6,7 @@ import { z } from "zod"
 import { ConfigurationError, PersistenceError, Predicate } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { buildCrudIncludeConfig } from "../http/crudHandlers/includes"
-import { createFrameworkWriteHandler } from "../http/createFrameworkWriteHandler"
+import { createWriteRoute } from "../http/writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "../http/__tests__/canonicalRequest"
 import { createFieldEncryption, createSecretFieldKeys, sealSemanticCommands } from "@xonava/core/encryption"
 import { insertCommand, updateCommand, type EntityDescriptor, type PersistenceProvider } from "@xonava/core/persistence"
@@ -185,7 +185,7 @@ describe("idempotent writes with field encryption", () => {
       complete: async (request: { result: SerializedResponse; fingerprint: string }) => { stored.push(request) },
     }
     const persistence = { capabilities: { fieldEncryption: encryption, interactiveTransactions: false, atomicBatch: false } }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey), createIdempotencyPort: () => port } as never,
       requestNormalization: canonicalRequestNormalization(undefined, "enc.write"),
       moduleKey: "enc.write", action: "create", skipCapabilityCheck: true,

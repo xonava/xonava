@@ -56,14 +56,14 @@ describe("live topics", () => {
 describe("live settings", () => {
   const hub = (settings: object) => createLiveHub({ bus: createInMemoryLiveBus(), topics: [], ...settings })
   it("has the documented defaults", () => {
-    expect(hub({}).limits).toEqual({ connections: 10_000, connectionsPerPrincipal: 20, subscriptionsPerConnection: 100, inboundBytes: 4_096, inboundMessagesPer10s: 200, idleMs: 90_000, outboundBytes: 262_144 })
+    expect(hub({}).limits).toEqual({ maxConnections: 10_000, maxConnectionsPerPrincipal: 20, maxSubscriptionsPerConnection: 100, maxInboundBytes: 4_096, maxInboundMessagesPer10s: 200, idleMs: 90_000, maxOutboundBytes: 262_144, maxHeldSignals: 256 })
     expect(hub({}).timings).toEqual({ recheckMs: 60_000, checkTimeoutMs: 10_000, checkConcurrency: 16, coalesceMs: 50 })
     expect(Object.isFrozen(DEFAULT_LIVE_LIMITS) && Object.isFrozen(DEFAULT_LIVE_TIMINGS) && Object.isFrozen(hub({}).limits)).toBe(true)
-    expect(hub({ limits: { connections: 5, idleMs: undefined } }).limits).toMatchObject({ connections: 5, idleMs: 90_000 })
+    expect(hub({ limits: { maxConnections: 5, idleMs: undefined } }).limits).toMatchObject({ maxConnections: 5, idleMs: 90_000 })
   })
   const bounds = {
-    connections: [1, 1_000_000], connectionsPerPrincipal: [1, 1_000_000], subscriptionsPerConnection: [1, 10_000], inboundBytes: [256, 1_048_576], inboundMessagesPer10s: [1, 100_000],
-    idleMs: [1_000, 86_400_000], outboundBytes: [1_024, 67_108_864], recheckMs: [1_000, 86_400_000], checkTimeoutMs: [10, 600_000], checkConcurrency: [1, 1_000], coalesceMs: [0, 10_000],
+    maxConnections: [1, 1_000_000], maxConnectionsPerPrincipal: [1, 1_000_000], maxSubscriptionsPerConnection: [1, 10_000], maxInboundBytes: [256, 1_048_576], maxInboundMessagesPer10s: [1, 100_000],
+    idleMs: [1_000, 86_400_000], maxOutboundBytes: [1_024, 67_108_864], maxHeldSignals: [1, 10_000], recheckMs: [1_000, 86_400_000], checkTimeoutMs: [10, 600_000], checkConcurrency: [1, 1_000], coalesceMs: [0, 10_000],
   } as const
   it.each(Object.entries(bounds))("bounds %s", (name, [min, max]) => {
     const group = name in DEFAULT_LIVE_LIMITS ? "limits" : "timings"
@@ -71,9 +71,9 @@ describe("live settings", () => {
     for (const value of [min - 1, max + 1, min + 0.5, NaN, Infinity, "5", null]) expect(() => hub({ [group]: { [name]: value } })).toThrow(`${name} must be`)
   })
   it("refuses a name that is not a setting", () => {
-    expect(() => hub({ limits: { connection: 5 } })).toThrow('"connection" is not one of them')
-    expect(() => hub({ limits: { recheckMs: 5_000 } })).toThrow("is not one of them")
-    expect(() => hub({ timings: { toString: 5_000 } })).toThrow("is not one of them")
+    expect(() => hub({ limits: { connection: 5 } })).toThrow('unknown setting "connection"')
+    expect(() => hub({ limits: { recheckMs: 5_000 } })).toThrow("unknown setting")
+    expect(() => hub({ timings: { toString: 5_000 } })).toThrow("unknown setting")
   })
 })
 

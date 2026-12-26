@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError } from "../domain"
+import { ForbiddenError, NotFoundError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { ObjectStore } from "../object-store/objectStore"
 import { holdCovers, type LegalHoldStore } from "./holds"

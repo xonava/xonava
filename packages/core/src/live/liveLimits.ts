@@ -1,21 +1,23 @@
-import { ConfigurationError } from "../domain/errors"
+import { settingsWithDefaults, type SettingRules } from "../domain/settings"
 
 /** What one hub allows. Every limit has a default; docs/guides/live-updates.md says how to choose them. */
 export interface LiveLimits {
   /** Connections of this process (of this object, on Cloudflare), those being opened included. Default 10000. */
-  readonly connections: number
+  readonly maxConnections: number
   /** Connections of one caller in one scope. Default 20. */
-  readonly connectionsPerPrincipal: number
+  readonly maxConnectionsPerPrincipal: number
   /** Subscriptions of one connection, those being authorized included. Default 100. */
-  readonly subscriptionsPerConnection: number
+  readonly maxSubscriptionsPerConnection: number
   /** UTF-8 bytes of one message from a client. Default 4096. */
-  readonly inboundBytes: number
+  readonly maxInboundBytes: number
   /** Messages a client may send per 10 seconds. The same number may arrive at once. Default 200. */
-  readonly inboundMessagesPer10s: number
+  readonly maxInboundMessagesPer10s: number
   /** A connection from which nothing arrived for this long is closed. Default 90000. */
   readonly idleMs: number
   /** Bytes that may wait for a slow client before it is closed. Default 262144. */
-  readonly outboundBytes: number
+  readonly maxOutboundBytes: number
+  /** Signals one connection may have waiting while they are grouped or access is checked again. Above it the client is told to read everything again. Default 256. */
+  readonly maxHeldSignals: number
 }
 
 /** When and how the hub checks access again, and how it groups signals. */
@@ -30,28 +32,17 @@ export interface LiveTimings {
   readonly coalesceMs: number
 }
 
-export const DEFAULT_LIVE_LIMITS: LiveLimits = Object.freeze({
-  connections: 10_000, connectionsPerPrincipal: 20, subscriptionsPerConnection: 100,
-  inboundBytes: 4_096, inboundMessagesPer10s: 200, idleMs: 90_000, outboundBytes: 262_144,
+export const LIVE_LIMIT_RULES: SettingRules<LiveLimits> = Object.freeze({
+  maxConnections: { default: 10_000, min: 1, max: 1_000_000 }, maxConnectionsPerPrincipal: { default: 20, min: 1, max: 1_000_000 },
+  maxSubscriptionsPerConnection: { default: 100, min: 1, max: 10_000 }, maxInboundBytes: { default: 4_096, min: 256, max: 1_048_576 },
+  maxInboundMessagesPer10s: { default: 200, min: 1, max: 100_000 }, idleMs: { default: 90_000, min: 1_000, max: 86_400_000 },
+  maxOutboundBytes: { default: 262_144, min: 1_024, max: 67_108_864 }, maxHeldSignals: { default: 256, min: 1, max: 10_000 },
 })
-export const DEFAULT_LIVE_TIMINGS: LiveTimings = Object.freeze({ recheckMs: 60_000, checkTimeoutMs: 10_000, checkConcurrency: 16, coalesceMs: 50 })
-
-const BOUNDS: Readonly<Record<keyof LiveLimits | keyof LiveTimings, readonly [min: number, max: number]>> = {
-  connections: [1, 1_000_000], connectionsPerPrincipal: [1, 1_000_000], subscriptionsPerConnection: [1, 10_000],
-  inboundBytes: [256, 1_048_576], inboundMessagesPer10s: [1, 100_000], idleMs: [1_000, 86_400_000], outboundBytes: [1_024, 67_108_864],
+export const LIVE_TIMING_RULES: SettingRules<LiveTimings> = Object.freeze({
   // A day is the longest a lost permission may stay in use.
-  recheckMs: [1_000, 86_400_000], checkTimeoutMs: [10, 600_000], checkConcurrency: [1, 1_000], coalesceMs: [0, 10_000],
-}
+  recheckMs: { default: 60_000, min: 1_000, max: 86_400_000 }, checkTimeoutMs: { default: 10_000, min: 10, max: 600_000 },
+  checkConcurrency: { default: 16, min: 1, max: 1_000 }, coalesceMs: { default: 50, min: 0, max: 10_000 },
+})
 
-/** The defaults with the given values, each checked. An unknown name is refused: a misspelt limit would silently not apply. */
-export function resolveLiveSettings<T extends LiveLimits | LiveTimings>(defaults: T, given: Partial<T> | undefined, label: string): T {
-  const settings = { ...defaults }
-  for (const [name, value] of Object.entries(given ?? {}) as [keyof T & keyof typeof BOUNDS, number | undefined][]) {
-    if (!Object.hasOwn(defaults, name)) throw new ConfigurationError(`Live ${label} refused: "${String(name)}" is not one of them. Fix: use ${Object.keys(defaults).join(", ")}.`)
-    if (value === undefined) continue
-    const [min, max] = BOUNDS[name]
-    if (!Number.isSafeInteger(value) || value < min || value > max) throw new ConfigurationError(`Live ${label} refused: ${String(name)} must be a whole number from ${min} to ${max}. Fix: pass a valid ${String(name)}, or remove it for the default.`)
-    settings[name] = value as T[typeof name]
-  }
-  return Object.freeze(settings)
-}
+export const DEFAULT_LIVE_LIMITS = settingsWithDefaults("limits", LIVE_LIMIT_RULES, undefined) as LiveLimits
+export const DEFAULT_LIVE_TIMINGS = settingsWithDefaults("timings", LIVE_TIMING_RULES, undefined) as LiveTimings

@@ -1,5 +1,6 @@
 import type { IoContext } from "../operation/deadline"
-import { ConfigurationError, FencedOutError, fencingTokensEqual, type FencingToken } from "../domain"
+import { ConfigurationError } from "../domain/errors"
+import { FencedOutError, fencingTokensEqual, type FencingToken } from "../domain/fencing"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 
 export const MAX_JOB_CHECKPOINT_BYTES = 64 * 1024

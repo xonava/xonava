@@ -43,8 +43,8 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "outbox.retry": { required: ["messageId", "scopeId"], optional: ["confirm"] },
   "outbox.prune": { required: ["publishedTtlMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "outbox.prune-table": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
-  "schema.status": { required: [], optional: [] },
-  "schema.apply": { required: [], optional: ["confirm"] },
+  "schema.status": { required: [], optional: ["domains"] },
+  "schema.apply": { required: [], optional: ["domains", "confirm"] },
 })
 
 /** Whether an action changes or deletes data: it runs as a mutation (the authorizer must return a mutation plan) and needs `confirm: true`. */
@@ -116,6 +116,11 @@ export function parseAdminAction(input: unknown): AdminAction {
       case "keepPeriods": integer(record, key, 1, 1000); break
       case "jobId": case "instanceId": case "messageId": case "jobType": case "workflowType": case "reason": text(record, key, key === "reason" ? 1024 : 512); break
       case "scopeId": text(record, key); break
+      case "domains": {
+        const names = record[key]
+        if (!Array.isArray(names) || names.length === 0 || names.length > 100 || !names.every((name) => typeof name === "string" && /^[a-z][a-z-]{0,63}$/.test(name))) invalid("domains must be a list of 1 to 100 domain names (lowercase letters and hyphens)")
+        break
+      }
       case "cursor": asValidation(() => validateAdminPage({ cursor: record[key] as string })); break
       case "limit": if (action.includes("prune")) integer(record, key, 1, MAX_JOB_PRUNE_LIMIT); else asValidation(() => validateAdminPage({ limit: record[key] as number })); break
       case "workflowVersion": if (typeof record[key] !== "number" || !Number.isSafeInteger(record[key]) || record[key] < 1) invalid("workflowVersion must be a positive integer. Fix: pass the definition version number, for example 2"); break

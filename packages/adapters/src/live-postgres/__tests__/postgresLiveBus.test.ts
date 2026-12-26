@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
 import { readLiveControl, type LiveMessage } from "@xonava/core/live"
-import { createPostgresLiveBus, type LivePgListenClient, type PostgresLiveBusOptions } from ".."
+import type { NumberSettingRule } from "@xonava/core/domain"
+import { POSTGRES_LIVE_BUS_RULES, createPostgresLiveBus, type LivePgListenClient, type PostgresLiveBusOptions } from ".."
 
 const settle = async (): Promise<void> => { for (let index = 0; index < 60; index++) await Promise.resolve() }
 
@@ -127,6 +128,31 @@ describe("PostgreSQL live bus", () => {
       const before = connect.mock.calls.length
       await clock.advance(wait); expect(connect).toHaveBeenCalledTimes(before + 1)
     }
+  })
+
+  it.each(Object.entries(POSTGRES_LIVE_BUS_RULES) as [string, NumberSettingRule][])("takes %s inside its range only", (name, { min, max }) => {
+    const other = name === "baseDelayMs" ? { maxDelayMs: 3_600_000 } : name === "maxDelayMs" ? { baseDelayMs: 10 } : {}
+    for (const value of [min, max]) expect(() => world({ ...other, [name]: value })).not.toThrow()
+    for (const value of [min - 1, max + 1, min + 0.5]) expect(() => world({ ...other, [name]: value })).toThrow(`PostgreSQL live bus.${name} must be a whole number from ${min} to ${max}`)
+  })
+
+  it("refuses a first wait above the longest", () => {
+    expect(() => world({ baseDelayMs: 200, maxDelayMs: 100 })).toThrow("baseDelayMs is 200, more than maxDelayMs 100")
+    expect(() => world({ baseDelayMs: 100, maxDelayMs: 100 })).not.toThrow()
+  })
+
+  it("uses the given time limit and waits", async () => {
+    const { connect, clients, listen, clock } = world({ connectTimeoutMs: 100, baseDelayMs: 20, maxDelayMs: 100 })
+    connect.mockReturnValueOnce(new Promise(() => undefined))
+    const refused = expect(listen()).rejects.toMatchObject({ code: "UNAVAILABLE" })
+    await settle(); await clock.advance(100); await refused
+    await listen(); connect.mockRejectedValue(new Error("down")); clients[0]!.emit("end"); await settle()
+    const calls = () => connect.mock.calls.length
+    const before = calls()
+    await clock.advance(19); expect(calls()).toBe(before)
+    await clock.advance(1); expect(calls()).toBe(before + 1)
+    await clock.advance(40 + 80); expect(calls()).toBe(before + 3)
+    await clock.advance(200); expect(calls()).toBe(before + 5)
   })
 
   it("notices a connection that no longer answers", async () => {

@@ -1,6 +1,6 @@
 import { uuidv7 } from "uuidv7"
 import { BulkJobError, type BulkDefinition, type BulkImportDefinition, type BulkPageSource, type BulkRowInput, type BulkRowPlan, type BulkRowResult, type BulkRowTarget } from "@xonava/core/bulk"
-import { ConfigurationError, ForbiddenError, FrameworkCoreError, Predicate, createAbacAuthorizer, principalRestriction, type PredicateNode, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, ForbiddenError, FrameworkCoreError, Predicate, createAbacAuthorizer, principalRestriction, type PredicateNode, type RequestContext, resolveNumberSetting } from "@xonava/core/domain"
 import type { CompiledEntityDefinition } from "@xonava/core/entity"
 import { MAX_LIVE_BATCH_MESSAGES, publishLiveSignals, type LiveBus, type LiveMessage } from "@xonava/core/live"
 import type { TelemetryPort } from "@xonava/core/telemetry"
@@ -9,13 +9,15 @@ import { canonicalJsonString } from "@xonava/core/serialization"
 import type { FrameworkRequestNormalization } from "../server"
 import type { CrudRuntime } from "../http/crud"
 import { createCrudHandlersInternal } from "../http/createCrudHandlers"
-import { IDEMPOTENCY_IN_PROGRESS_MESSAGE, IDEMPOTENCY_REUSED_MESSAGE, IDEMPOTENCY_UNREPLAYABLE_MESSAGE } from "../http/createFrameworkWriteHandler"
+import { IDEMPOTENCY_IN_PROGRESS_MESSAGE, IDEMPOTENCY_REUSED_MESSAGE, IDEMPOTENCY_UNREPLAYABLE_MESSAGE } from "../http/writeRoute"
 import { crudOptionsFor } from "../http/crudHandlers/options"
 import type { FrameworkErrorHandlerOptions } from "../http/handleFrameworkCoreError"
 import { setRequestErrorReporter } from "../http/requestErrorReporter"
 import { assertProtectedCreateFields, assertProtectedUpdateFields, authorizeFrameworkModule, buildScopedCreateRecord, buildStructuralScope, loadExistingRecord, normalizeCrudRequest, resolveActionScopeForContext, toAuditObject, withScopedPersistence } from "../http/crudHandlers/shared"
 import { enforceUpdateImages } from "../http/crudHandlers/update"
 import { internalRepositoryForDescriptor } from "../repository/dynamicRepository"
+
+const DEFAULT_KEYSET_PAGE_SIZE = 100
 
 export type TrustedSession = NonNullable<Awaited<ReturnType<FrameworkRequestNormalization["resolveTrustedSession"]>>>
 
@@ -88,7 +90,7 @@ export function createBulkPorts(args: {
   if (definition.export !== undefined && cursorIntegrity === undefined) throw new ConfigurationError(`Bulk export of "${moduleKey}" reads by cursor. Fix: pass cursorIntegrity in the CRUD runtime.`)
 
   const entity = compiled.entity
-  const pageSize = args.pageSize ?? 100
+  const pageSize = resolveNumberSetting("Bulk pageSize", { default: DEFAULT_KEYSET_PAGE_SIZE, min: 1, max: 100 }, args.pageSize)
 
   const request = (session: BulkSession, path: string, init: RequestInit = {}): Request => {
     const built = new Request(`${ORIGIN}/${moduleKey}${path}`, init)
@@ -101,7 +103,7 @@ export function createBulkPorts(args: {
   const assertModuleAction = async (context: RequestContext, action: string) => {
     const bundle = await options.adapterDeps.resolveAbacBundle({ moduleKey, context })
     if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-    authorizeFrameworkModule({ deps: options.adapterDeps, moduleKey, action, context, bundle, evaluateAbacAction: true, ...(compiled.policy.customCapabilityKey === undefined ? {} : { capabilityKey: compiled.policy.customCapabilityKey }) })
+    authorizeFrameworkModule({ deps: options.adapterDeps, moduleKey, action, context, bundle, ...(compiled.policy.customCapabilityKey === undefined ? {} : { capabilityKey: compiled.policy.customCapabilityKey }) })
     return bundle
   }
 

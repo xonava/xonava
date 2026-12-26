@@ -28,7 +28,7 @@ describe("the live client in a browser", () => {
     const { files, outside, code } = modulesOf(path.join(SOURCE, "live-client/index.ts"))
     expect([...outside]).toEqual([])
     expect([...files].map((file) => path.relative(SOURCE, file)).sort()).toEqual([
-      "domain/errors.ts", "kernel/clock.ts", "live-client/index.ts", "live-client/liveClient.ts", "live/liveEntityTopics.ts", "live/liveProtocol.ts",
+      "domain/errors.ts", "domain/settings.ts", "kernel/clock.ts", "live-client/index.ts", "live-client/liveClient.ts", "live/liveEntityTopics.ts", "live/liveProtocol.ts",
     ])
     expect(code).not.toMatch(/\bprocess\.|\bBuffer\b|\brequire\(/)
   })

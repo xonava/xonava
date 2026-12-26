@@ -6,7 +6,7 @@ Core capabilities do not require a global container. Supply the contract impleme
 import { CacheService, type CacheAdapter } from "@xonava/core/cache";
 
 declare const adapter: CacheAdapter;
-const cache = new CacheService({ adapter, defaultTtlMs: 30_000 });
+const cache = new CacheService({ adapter, ttlMs: 30_000 });
 await cache.set("account:42", { enabled: true });
 const account = await cache.get<{ enabled: boolean }>("account:42");
 ```

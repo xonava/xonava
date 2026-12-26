@@ -1,3 +1,4 @@
+import { isPolicyActive, validPolicyWindow } from "./abacPolicyScope"
 import { policyConditionsToPredicate } from "./abacConditionCompiler"
 import { validatePayloadAgainstCatalog } from "./abacPolicySchema"
 import type { AbacPolicy, NormalizedAbacPolicy, AbacContext } from "./abacTypes"
@@ -23,27 +24,6 @@ export interface NormalizationError {
   policyId?: string
   /** The offending value (for catalog failures: the unknown action, capability or field name). */
   value?: unknown
-}
-
-function asDate(value: Date | string | null | undefined): Date | undefined {
-  if (value == null) return undefined
-  return typeof value === "string" ? new Date(value) : value
-}
-
-function isActive(source: AbacPolicy["source"], at: Date): boolean {
-  const startsAt = asDate(source.startsAt)
-  const endsAt = asDate(source.endsAt)
-  if (startsAt && at < startsAt) return false
-  if (endsAt && at > endsAt) return false
-  return true
-}
-
-function validWindow(source: AbacPolicy["source"]): boolean {
-  const startsAt = asDate(source.startsAt)
-  const endsAt = asDate(source.endsAt)
-  if (startsAt && Number.isNaN(startsAt.getTime())) return false
-  if (endsAt && Number.isNaN(endsAt.getTime())) return false
-  return !(startsAt && endsAt && startsAt > endsAt)
 }
 
 /**
@@ -106,11 +86,11 @@ export function normalizeAbacPolicy(args: {
   const errors: NormalizationError[] = []
   const at = args.at ?? new Date()
 
-  const windowValid = validWindow(args.policy.source)
+  const windowValid = validPolicyWindow(args.policy.source)
   if (!windowValid) {
     errors.push({ code: "POLICY_WINDOW_INVALID", message: "Policy active window is invalid", policyId: args.policy.source.policyId })
   }
-  const inactive = !isActive(args.policy.source, at)
+  const inactive = !isPolicyActive(args.policy.source, at)
 
   // Anything but an explicit allow/deny would otherwise fall through tier
   // resolution as an allow; NaN/fractional priorities break tier grouping.

@@ -1,11 +1,13 @@
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core"
 import { createSchemaGuard, type FrameworkStartupCheck, type SchemaGuard } from "@xonava/core/bootstrap"
-import { assertAppliedFrameworkMigrations, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, requiredFrameworkMigrations, runNamedSchemaCheck, schemaCheckKey, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { assertDomainsApplied, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, runNamedSchemaCheck, schemaCheckKey, tablesOfDomains, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { resolveFrameworkDomains } from "../drizzle-shared/frameworkDomains"
 import { assertFrameworkColumnsMatch, baseSqlType, type ExpectedFrameworkTable, type LiveFrameworkColumn } from "../drizzle-shared/frameworkColumns"
-import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS, type PgFrameworkSchemaOptions } from "./schema/frameworkSchema"
+import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS, PG_FRAMEWORK_TABLES, type PgFrameworkSchemaOptions } from "./schema/frameworkSchema"
 
 export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "../drizzle-shared/frameworkSchema"
 export type { FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+export { FRAMEWORK_DOMAIN_DEPENDENCIES, FRAMEWORK_DOMAINS, resolveFrameworkDomains, type FrameworkDomain } from "../drizzle-shared/frameworkDomains"
 
 /** The query surface the schema version check needs (a `pg` Pool, PoolClient or Client). */
 export interface PgSchemaVersionClient { query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }> }
@@ -30,14 +32,13 @@ export async function readPgFrameworkMigrations(client: PgSchemaVersionClient, o
 }
 
 /**
- * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
- * (by default every migration in {@link PG_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
+ * Reads the framework schema version table and throws a ConfigurationError naming the domains whose migrations are not
+ * recorded (`domains`, by default every one), or saying that the table itself is missing.
  */
 export async function assertPgFrameworkSchemaVersion(client: PgSchemaVersionClient, options: PgFrameworkSchemaVersionOptions = {}): Promise<void> {
   const schema = frameworkIdentifier("PostgreSQL", options.schema ?? "public", "schema name")
   const table = frameworkIdentifier("PostgreSQL", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
-  const required = requiredFrameworkMigrations("PostgreSQL", options.requiredMigrations, PG_FRAMEWORK_MIGRATIONS)
-  assertAppliedFrameworkMigrations("PostgreSQL", `${schema}.${table}`, required, await readPgFrameworkMigrations(client, options))
+  assertDomainsApplied("PostgreSQL", `${schema}.${table}`, PG_FRAMEWORK_MIGRATIONS, resolveFrameworkDomains(options.domains), await readPgFrameworkMigrations(client, options))
   if (options.columns === true) await assertPgFrameworkSchemaColumns(client, options)
 }
 
@@ -60,7 +61,7 @@ export async function assertPgFrameworkSchemaColumns(client: PgSchemaVersionClie
   const schema = frameworkIdentifier("PostgreSQL", options.schema ?? "public", "schema name")
   const version = frameworkIdentifier("PostgreSQL", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const shipped = createPgFrameworkSchema({ schema, tables: { ...options.tables, schemaVersion: version } })
-  const expected = Object.values(shipped).map((table): ExpectedFrameworkTable => {
+  const expected = tablesOfDomains("postgres", shipped, PG_FRAMEWORK_TABLES, resolveFrameworkDomains(options.domains)).map((table): ExpectedFrameworkTable => {
     const config = getTableConfig(table as PgTable)
     const keys = new Set([...config.columns.filter((column) => column.primary), ...(config.primaryKeys[0]?.columns ?? [])].map((column) => column.name))
     return { name: config.name, columns: config.columns.map((column) => ({ name: column.name, type: column.getSQLType(), notNull: column.notNull, primaryKey: keys.has(column.name) })) }

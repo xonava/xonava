@@ -30,7 +30,7 @@ describe("D1 tag generation store differential", () => {
   }
 
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["cache"])
   })
   afterAll(async () => { await fixture?.close() })
 

@@ -4,7 +4,7 @@ import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persist
 import { ForbiddenError } from "@xonava/core/domain"
 import { assertProtectedCreateFields } from "../shared"
 import type { FrameworkAdapterDeps, TrustedFrameworkSession } from "../../../server"
-import { createFrameworkWriteHandler } from "../../createFrameworkWriteHandler"
+import { createWriteRoute } from "../../writeRoute"
 import { canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 
 type TestRow = {
@@ -49,7 +49,7 @@ describe("CRUD create authorization", () => {
       resolveAbacBundle: vi.fn(async () => null),
       resolveModuleAuthorizationFacts: vi.fn(() => ({ enabledModuleKeys: ["test.create-authorization"], enabledModuleActions: { "test.create-authorization": ["create"] }, enabledModuleCapabilities: { "test.create-authorization": ["manage"] } })),
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(session(), "test.create-authorization"),
       scope: { scope: "tenant" },
@@ -75,7 +75,7 @@ describe("CRUD create authorization", () => {
       assertValidCsrf: vi.fn(),
       resolveAbacBundle: vi.fn(async () => null),
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(session(), "test.create-authorization"),
       scope: { scope: "tenant" },
@@ -103,7 +103,7 @@ describe("CRUD create authorization", () => {
       assertValidCsrf: vi.fn(),
       resolveAbacBundle,
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(impersonated, "test.create-authorization"),
       scope: { scope: "tenant" },

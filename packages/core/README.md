@@ -28,7 +28,7 @@ A cache service over any `CacheAdapter`:
 import { CacheService, type CacheAdapter } from "@xonava/core/cache";
 
 declare const adapter: CacheAdapter; // supply an implementation, for example from @xonava/adapters/cache
-const cache = new CacheService({ adapter, defaultTtlMs: 30_000 });
+const cache = new CacheService({ adapter, ttlMs: 30_000 });
 await cache.set("account:42", { enabled: true });
 const account = await cache.get<{ enabled: boolean }>("account:42");
 ```
@@ -54,12 +54,13 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, and ABAC primitives |
+| `@xonava/core/abac` | Permissions on their own: `createAccessControl`, policies, decisions, read scopes, write checks, field rules, explanations |
 | `@xonava/core/entity` | Entity definitions, compilation, scope, lifecycle, scalars, typed relations and includes, read consistency, and opt-in public reads |
 | `@xonava/core/cache` | Cache service, adapter contract, and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, and enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port, tracing port, events, and safe attributes |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
-| `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/quota` | Quotas per tenant or subject: `createQuota`, the store contract, retention, an in-memory store |
 | `@xonava/core/resilience` | Retry, circuit-breaker and bulkhead policy |
 | `@xonava/core/rules` | Deterministic, versioned, and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |

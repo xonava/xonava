@@ -294,7 +294,7 @@ export const watchOrder = (id: string) => live.subscribe("entity.record", { enti
 | Generated create, update and delete | The list and the record, with `live` in the runtime |
 | Bulk import | Once for each batch, with `live` in the runtime |
 | An approval applied through `createApprovalHandlers` | The target's list and record, with `live`, `getCacheAdapter` and `liveEntities` |
-| `createFrameworkWriteHandler` and custom actions of your own | With its `live` option |
+| A mutation made with `defineMutation` | With its `changes`, and `live` in the runtime |
 | Jobs, workflows and other operations | Only with `liveChangeEffect`, below |
 | Raw SQL, another service, a migration, a restore | Never. Call `publishLiveChange` where you know of it |
 
@@ -325,8 +325,8 @@ export async function ordersChanged(operation: MutationOperationContext, context
 - The effect runs once, after the commit, and is dropped with a rollback. Give **one** effect all the ids of the operation.
 - A change of more than 100 records signals only the list. A screen that watches one record and must see such changes subscribes to the
   list too, with `also`.
-- In a write handler that has `invalidateTags`, use the handler's `live` option and not the effect: effects run before the handler
-  invalidates.
+- In a mutation, `changes: [orders]` clears the cached answers and signals, in that order, also after a crash ([custom endpoints](custom-endpoints.md#a-custom-write)).
+- A mutation with `changes` needs no effect of its own: effects run before the cached answers are cleared.
 
 ### The order
 
@@ -342,13 +342,14 @@ Set them with `createLiveHub({ limits, timings })`, or on the Durable Object wit
 
 | `limits` | Default | Range | When it is reached |
 | --- | --- | --- | --- |
-| `connections` | 10 000 | 1 to 1 000 000 | New connections get 503. Per object on Cloudflare, which itself allows 32,768 |
-| `connectionsPerPrincipal` | 20 | 1 to 1 000 000 | 429. Per process, so a caller can have as many on each |
-| `subscriptionsPerConnection` | 100 | 1 to 10 000 | The subscription is refused with `limit` |
-| `inboundBytes` | 4 096 | 256 to 1 048 576 | Closed: 1009 on Node, 4413 on Cloudflare |
-| `inboundMessagesPer10s` | 200 | 1 to 100 000 | Closed with 4429 |
+| `maxConnections` | 10 000 | 1 to 1 000 000 | New connections get 503. Per object on Cloudflare, which itself allows 32,768 |
+| `maxConnectionsPerPrincipal` | 20 | 1 to 1 000 000 | 429. Per process, so a caller can have as many on each |
+| `maxSubscriptionsPerConnection` | 100 | 1 to 10 000 | The subscription is refused with `limit` |
+| `maxInboundBytes` | 4 096 | 256 to 1 048 576 | Closed: 1009 on Node, 4413 on Cloudflare |
+| `maxInboundMessagesPer10s` | 200 | 1 to 100 000 | Closed with 4429 |
 | `idleMs` | 90 000 | 1 000 to 86 400 000 | Closed with 4408 |
-| `outboundBytes` | 262 144 | 1 024 to 67 108 864 | Closed with 4430. Not enforced on Cloudflare, which does not report it |
+| `maxOutboundBytes` | 262 144 | 1 024 to 67 108 864 | Closed with 4430. Not enforced on Cloudflare, which does not report it |
+| `maxHeldSignals` | 256 | 1 to 10 000 | The client is told to read everything again instead of getting each signal |
 
 | `timings` | Default | Range | What it does |
 | --- | --- | --- | --- |

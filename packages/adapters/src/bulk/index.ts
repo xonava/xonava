@@ -10,6 +10,8 @@ export { createBulkHttpHandlers, type BulkHandlerDeps } from "./handlers"
 export { createBulkPorts, type BulkSession, type BulkSessionSource, type TrustedSession } from "./target"
 export { bulkOpenApiPaths } from "./openapi"
 
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
+
 export interface BulkRuntime extends BulkSessionSource {
   readonly objects: ObjectStore
   readonly jobs: Pick<JobStore, "getById" | "getByIdempotencyKey" | "getByCorrelationId" | "enqueue" | "cancel">
@@ -52,6 +54,6 @@ export function createBulk<TRow extends Record<string, unknown>>(
     definition,
     ports,
     jobs,
-    handlers: createBulkHttpHandlers({ definition, runtime, ports, objects: bulk.objects, jobs: bulk.jobs, progress: bulk.progress, jobTimeoutMs: bulk.timeoutMs ?? 60 * 60 * 1000 }),
+    handlers: createBulkHttpHandlers({ definition, runtime, ports, objects: bulk.objects, jobs: bulk.jobs, progress: bulk.progress, jobTimeoutMs: bulk.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS }),
   }
 }

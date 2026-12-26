@@ -7,6 +7,8 @@ import { bootstrapD1Fixture } from "../../fixtures/d1/bootstrap.js"
 import { tolerateStaleConnections } from "./staleConnection.js"
 import { applyShippedD1Migrations } from "./frameworkMigrations.js"
 
+import type { FrameworkDomain } from "@xonava/adapters/migrate"
+
 export type D1Database = Awaited<ReturnType<Miniflare["getD1Database"]>>
 
 export interface D1Fixture {
@@ -36,15 +38,12 @@ export async function openD1Fixture(persistPath?: string): Promise<D1Fixture> {
   return fixture
 }
 
-/**
- * A fresh local D1 database migrated with the files shipped in `@xonava/adapters/migrations/d1/` (not the fixture bootstrap), in file
- * order, as a new deployment would apply them. The statements that target the deployment-owned `jobs` and `schedules` tables are
- * the only ones skipped; the rest, including every migration's row in `xonava_schema_version`, run.
- */
-export async function openShippedD1Database(): Promise<D1Fixture & { skipped: string[] }> {
+/** A fresh local D1 database with these domains and the ones they need (default: every shipped domain). */
+export async function openShippedD1Database(domains?: readonly FrameworkDomain[]): Promise<D1Fixture> {
   const fixture = await openBareD1()
   try {
-    return { ...fixture, skipped: await applyShippedD1Migrations(fixture.db as never) }
+    await applyShippedD1Migrations(fixture.db, domains)
+    return fixture
   } catch (error) {
     await fixture.close()
     throw error

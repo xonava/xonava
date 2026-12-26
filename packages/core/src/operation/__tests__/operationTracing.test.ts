@@ -5,7 +5,7 @@ import { ForbiddenError, ValidationError, createAnonymousPrincipal, encodeExecut
 import type { InteractiveTransactionProvider } from "../../persistence/provider"
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createDurableOutboxRecord, type OutboxRecord } from "../../events/durability/outbox"
-import { createEnvelopeFromOutboxRecord } from "../../events/durability/outbox"
+import { createEnvelopeFromOutboxRecord } from "../../events/durability/outboxEnvelope"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, parseTraceContext, type TracingPort } from "../../telemetry/tracing"
 import { createRecordingTracing } from "../../telemetry/__tests__/recordingTracing"
 

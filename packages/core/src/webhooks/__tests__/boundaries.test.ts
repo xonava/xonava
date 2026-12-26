@@ -12,8 +12,8 @@ const at = Math.floor(now.getTime() / 1000)
 
 describe("signature boundaries", () => {
   const sign = (over: Partial<Parameters<typeof signWebhook>[0]> = {}) => signWebhook({ id: "a", timestamp: at, body: "b", secrets: [secretOf(32)], ...over })
-  const verify = (headers: Record<string, string>, secrets = [secretOf(32)], toleranceSeconds = 300) =>
-    standardWebhookVerifier.verify({ headers: new Headers(headers), body: new TextEncoder().encode("b"), secrets, now, toleranceSeconds })
+  const verify = (headers: Record<string, string>, secrets = [secretOf(32)], toleranceMs = 300_000) =>
+    standardWebhookVerifier.verify({ headers: new Headers(headers), body: new TextEncoder().encode("b"), secrets, now, toleranceMs })
 
   it("takes secrets of 16 to 64 bytes only, without naming the value", () => {
     for (const bytes of [16, 64]) expect(sign({ secrets: [secretOf(bytes)] })["webhook-signature"]).toMatch(/^v1,/)
@@ -56,7 +56,9 @@ describe("receiver boundaries", () => {
     for (const source of ["x".repeat(101), "a b", "a\n", 5]) expect(make({ source }), String(source)).toThrow(/source name/)
     for (const over of [{ identity: undefined }, { secrets: undefined }]) expect(make(over)).toThrow(/system identity/)
     expect(make({ environment: { request: {} } })).toThrow(/must not carry a request/)
-    for (const over of [{ toleranceSeconds: 0 }, { toleranceSeconds: Number.POSITIVE_INFINITY }, { maxBodyBytes: 0 }, { maxBodyBytes: 1.5 }]) expect(make(over)).toThrow(/positive tolerance/)
+    for (const over of [{ toleranceMs: 1_000 }, { toleranceMs: 86_400_000 }, { maxBodyBytes: 1 }, { maxBodyBytes: 67_108_864 }]) expect(make(over)).not.toThrow()
+    for (const toleranceMs of [999, 86_400_001, Number.POSITIVE_INFINITY]) expect(make({ toleranceMs })).toThrow(/toleranceMs must be a whole number from 1000 to 86400000 \(default 300000\)/)
+    for (const maxBodyBytes of [0, 1.5, 67_108_865]) expect(make({ maxBodyBytes })).toThrow(/maxBodyBytes must be a whole number from 1 to 67108864 \(default 262144\)/)
     expect(make({ operation: { ...operation, atomicity: { kind: "standard", mode: "optional" } } })).toThrow(/receipt/)
     const batch = { ...idempotency, markCommittedInTransaction: undefined, createCommitBatchItem: () => ({}) }
     const environment = (atomicBatchIdempotency: boolean) => ({ persistence: { capabilities: { atomicBatchIdempotency } } })
@@ -196,7 +198,7 @@ describe("management input and views", () => {
       ["endpoints.create", { ...create, description: 1 }, /description must be/], ["endpoints.create", { ...create, description: "d".repeat(501) }, /description must be/],
       ["endpoints.get", {}, /id must be a string/], ["endpoints.get", { id: "" }, /id must be a string/], ["endpoints.get", { id: "x".repeat(201) }, /id must be a string/],
       ["endpoints.list", { limit: 0 }, /limit must be/], ["endpoints.list", { limit: 101 }, /limit must be/], ["endpoints.list", { limit: "1" }, /limit must be/],
-      ["endpoints.rotate-secret", { id, overlapSeconds: -1 }, /overlapSeconds/], ["endpoints.rotate-secret", { id, overlapSeconds: 604_801 }, /overlapSeconds/],
+      ["endpoints.rotate-secret", { id, overlapMs: -1 }, /overlapMs/], ["endpoints.rotate-secret", { id, overlapMs: 604_800_001 }, /overlapMs/],
       ["deliveries.list", { endpointId: id, status: "lost" }, /status must be/], ["deliveries.list", { endpointId: id, from: "no" }, /from must be a date/],
       ["deliveries.replay-range", { endpointId: id }, /from must be/], ["deliveries.replay-range", { ...window, to: undefined }, /to must be/],
       ["endpoints.delete", { id: "whe_none" }, /not found/], ["deliveries.get", { id: "whd_none" }, /delivery not found/],
@@ -226,7 +228,7 @@ describe("management input and views", () => {
     const counts: number[] = []
     for (let index = 0; index < 5; index++) counts.push((await h.call("endpoints.rotate-secret", { id: endpoint.id })).endpoint.signingSecrets)
     expect(counts).toEqual([2, 3, 4, 4, 4])
-    expect((await h.call("endpoints.rotate-secret", { id: endpoint.id, overlapSeconds: 0 })).endpoint.signingSecrets).toBe(1)
+    expect((await h.call("endpoints.rotate-secret", { id: endpoint.id, overlapMs: 0 })).endpoint.signingSecrets).toBe(1)
     expect((await h.call("endpoints.rotate-secret", { id: endpoint.id })).endpoint.signingSecrets).toBe(2)
     h.advance(86_400_000)
     expect((await h.call("endpoints.get", { id: endpoint.id })).signingSecrets).toBe(1)

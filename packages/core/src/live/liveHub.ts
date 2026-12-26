@@ -6,7 +6,8 @@ import { waitForBestEffort } from "../resilience/bestEffort"
 import { emitTelemetry, type TelemetryAttributeValue, type TelemetryPort, type TelemetrySeverity } from "../telemetry/telemetry"
 import { METRIC_NAMES, recordMetric, type MetricsPort } from "../telemetry/metrics"
 import type { LiveBus, LiveMessage } from "./liveBus"
-import { DEFAULT_LIVE_LIMITS, DEFAULT_LIVE_TIMINGS, resolveLiveSettings, type LiveLimits, type LiveTimings } from "./liveLimits"
+import { settingsWithDefaults } from "../domain/settings"
+import { LIVE_LIMIT_RULES, LIVE_TIMING_RULES, type LiveLimits, type LiveTimings } from "./liveLimits"
 import { readLiveControl, revokeLiveConnections, type LiveRevocation } from "./liveMessage"
 import { LIVE_CLOSE_CODES, encodeLiveServerFrame, parseLiveClientFrame, type LiveCloseReason, type LiveServerFrame } from "./liveProtocol"
 import { LiveTopicRegistry, type LiveTopic, type ResolvedLiveTopic } from "./liveTopic"
@@ -102,7 +103,6 @@ export interface LiveHub {
 }
 
 /** Signals held for one connection. More than this are replaced by one `gap`. */
-const MAX_HELD_SIGNALS = 256
 const RATE_WINDOW_MS = 10_000
 const SWEEP_MS = 1_000
 /** Checks are spread over the last fifth of the interval, so connections opened together are not checked together. */
@@ -204,8 +204,8 @@ class Hub implements LiveHub {
   constructor(options: LiveHubOptions) {
     this.bus = options.bus
     this.topics = new LiveTopicRegistry(options.topics)
-    this.limits = resolveLiveSettings(DEFAULT_LIVE_LIMITS, options.limits, "limits")
-    this.timings = resolveLiveSettings(DEFAULT_LIVE_TIMINGS, options.timings, "timings")
+    this.limits = settingsWithDefaults("Live limits", LIVE_LIMIT_RULES, options.limits) as LiveLimits
+    this.timings = settingsWithDefaults("Live timings", LIVE_TIMING_RULES, options.timings) as LiveTimings
     this.clock = options.clock ?? systemClock
     this.random = options.random ?? Math.random
     this.telemetry = options.telemetry
@@ -217,7 +217,7 @@ class Hub implements LiveHub {
 
   async admit(resolveContext: LiveContextResolver): Promise<LiveAdmission> {
     if (this.closing) throw new UnavailableError("The live hub is closing")
-    if (this.entries.size >= this.limits.connections) {
+    if (this.entries.size >= this.limits.maxConnections) {
       this.event("live.connection.refused", "warn", { reason: "process_limit" })
       throw new UnavailableError("The live connection limit of this process is reached")
     }
@@ -231,7 +231,7 @@ class Hub implements LiveHub {
       const context = await this.resolveCaller(entry)
       entry.verified = true
       const count = this.principals.get(this.principalKey(entry))!
-      if (count > this.limits.connectionsPerPrincipal) {
+      if (count > this.limits.maxConnectionsPerPrincipal) {
         this.event("live.connection.refused", "warn", { reason: "principal_limit" })
         throw new RateLimitError(RATE_WINDOW_MS)
       }
@@ -327,7 +327,7 @@ class Hub implements LiveHub {
     return {
       resolve, connection: undefined, context: undefined, scopeId: "", identity: ["", "", "", ""], sessionIds: [], counted: false, subs: new Map(),
       ended: undefined, verified: false, expiresAt: Infinity, dueAt: Infinity, checking: undefined, checkBy: Infinity, missed: undefined,
-      lastInboundAt: now, allowance: this.limits.inboundMessagesPer10s, allowanceAt: now, heldCount: 0, gap: false,
+      lastInboundAt: now, allowance: this.limits.maxInboundMessagesPer10s, allowanceAt: now, heldCount: 0, gap: false,
     }
   }
 
@@ -407,7 +407,7 @@ class Hub implements LiveHub {
   private send(entry: Entry, frame: LiveServerFrame): boolean {
     const connection = entry.connection
     if (entry.ended || !connection) return false
-    if ((connection.bufferedAmount?.() ?? 0) > this.limits.outboundBytes) {
+    if ((connection.bufferedAmount?.() ?? 0) > this.limits.maxOutboundBytes) {
       this.end(entry, "slowClient")
       return false
     }
@@ -435,13 +435,13 @@ class Hub implements LiveHub {
     if (entry.ended) return
     const now = this.now()
     entry.lastInboundAt = now
-    const { inboundMessagesPer10s, inboundBytes } = this.limits
-    entry.allowance = Math.min(inboundMessagesPer10s, entry.allowance + Math.max(0, now - entry.allowanceAt) * inboundMessagesPer10s / RATE_WINDOW_MS)
+    const { maxInboundMessagesPer10s, maxInboundBytes } = this.limits
+    entry.allowance = Math.min(maxInboundMessagesPer10s, entry.allowance + Math.max(0, now - entry.allowanceAt) * maxInboundMessagesPer10s / RATE_WINDOW_MS)
     entry.allowanceAt = now
     if (entry.allowance < 1) return this.end(entry, "rateExceeded")
     entry.allowance--
     if (typeof data !== "string") return this.end(entry, "protocolError")
-    if (data.length > inboundBytes || new TextEncoder().encode(data).length > inboundBytes) return this.end(entry, "messageTooLarge")
+    if (data.length > maxInboundBytes || new TextEncoder().encode(data).length > maxInboundBytes) return this.end(entry, "messageTooLarge")
     const frame = parseLiveClientFrame(data)
     if (!frame) return this.end(entry, "protocolError")
     if (!this.current(entry)) await this.check(entry)
@@ -453,7 +453,7 @@ class Hub implements LiveHub {
   private async subscribe(entry: Entry, sub: string, name: string, params: Readonly<Record<string, unknown>>): Promise<void> {
     if (entry.ended) return
     if (entry.subs.has(sub)) return this.end(entry, "protocolError")
-    if (entry.subs.size >= this.limits.subscriptionsPerConnection) return this.refuse(entry, sub, name, "limit")
+    if (entry.subs.size >= this.limits.maxSubscriptionsPerConnection) return this.refuse(entry, sub, name, "limit")
     const target = this.topics.resolve(name, params)
     if (!target) return this.refuse(entry, sub, name, "denied")
     const subscription: Subscription = { sub, target, active: false, held: new Map() }
@@ -664,7 +664,7 @@ class Hub implements LiveHub {
     const key = `${message.kind}\n${message.id ?? ""}`
     // A gap already tells the client to read everything.
     if (entry.gap || subscription.held.has(key)) return
-    if (entry.heldCount >= MAX_HELD_SIGNALS) return this.holdGap(entry)
+    if (entry.heldCount >= this.limits.maxHeldSignals) return this.holdGap(entry)
     subscription.held.set(key, { type: "signal", sub: subscription.sub, kind: message.kind, ...(message.id === undefined ? {} : { id: message.id }) })
     entry.heldCount++
   }

@@ -1,4 +1,5 @@
 import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, ValidationError, type PersistenceFailureClassification,ForbiddenError} from "@xonava/core/domain"
+import { missingDomainError } from "./missingDomain"
 import { isMySqlDeadlock } from "../drizzle-mysql/mysqlUtils"
 export type DrizzleDialect="postgresql"|"d1"|"mysql"
 const MAX_CAUSE_DEPTH=6
@@ -99,7 +100,7 @@ export function normalizeDrizzleError(error:unknown,dialect:DrizzleDialect):Fram
     if(code==="ER_LOCK_DEADLOCK"||code===1213||code==="ER_LOCK_WAIT_TIMEOUT"||code===1205)return new RetryablePersistenceError("Persistence is temporarily unavailable",details,classification)
     if(code==="ER_QUERY_TIMEOUT"||code===3024)return new TimeoutError("The database statement exceeded its deadline",details)
   }
-  return new PersistenceError("Persistence operation failed",details,classification)
+  return missingDomainError(error,dialect==="postgresql"?"postgres":dialect)??new PersistenceError("Persistence operation failed",details,classification)
 }
 export function rethrowNormalizedDrizzleError(error:unknown,dialect:DrizzleDialect):never{throw normalizeDrizzleError(error,dialect)}
 /** True when the failure (or any wrapped cause, e.g. a DrizzleQueryError) is a unique-constraint violation. */

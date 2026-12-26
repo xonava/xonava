@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { Predicate } from "@xonava/core/domain"
 import { createListHandler } from "../list"
 import { allowAllAbacBundle } from "../../__tests__/canonicalRequest"
-import { MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, type Row } from "./crudUnitHarness"
+import { admitReadStub, MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, type Row } from "./crudUnitHarness"
 import { canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 
 /** An in-memory table of `size` rows behind the repository contract this feature adds: countUpTo, includeTotal and probeNextPage. */
@@ -41,9 +41,8 @@ function listHandler(size: number, pagination?: Record<string, unknown>, extra: 
   })
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => bundle)),
     buildReadScope: vi.fn(() => ({ filter: undefined, ...(bundle ? { cacheScopeKey: "scope-k" } : {}) })),
-    enforceReadRateLimit: vi.fn(async () => undefined),
     buildReadTags: vi.fn(() => ["tag-a"]),
     resolveDefaultSort: () => [{ field: "id", direction: "asc" as const }],
   })
@@ -187,11 +186,10 @@ describe("maxOffset", () => {
     expect(repo.findMany).toHaveBeenCalledTimes(1)
   })
 
-  it("takes the declared depth and the tighter of it and queryLimits.maxOffset", async () => {
+  it("takes the declared depth", async () => {
     expect((await listHandler(5, { maxOffset: 10 }).get("?page=3&pageSize=10")).status).toBe(400)
     expect((await listHandler(5, { maxOffset: 10 }).get("?page=2&pageSize=10")).status).toBe(200)
-    expect((await listHandler(5, { maxOffset: 50 }, { queryLimits: { maxOffset: 10 } }).get("?page=3&pageSize=10")).status).toBe(400)
-    expect((await listHandler(5, undefined, { queryLimits: { maxOffset: 50_000 } }).get("?page=200&pageSize=100")).status).toBe(200)
+    expect((await listHandler(5, { maxOffset: 50_000 }).get("?page=200&pageSize=100")).status).toBe(200)
   })
 })
 
@@ -239,7 +237,7 @@ describe("a read scope", () => {
     })
     const handler = createListHandler(sharedOf(options, {
       routes: { list: true, detail: false, create: false, update: false, delete: false },
-      enforceReadAccess: vi.fn(async () => undefined), buildReadScope: vi.fn(() => ({ filter })), enforceReadRateLimit: vi.fn(async () => undefined),
+      admitRead: admitReadStub(options, vi.fn(async () => undefined)), buildReadScope: vi.fn(() => ({ filter })), 
       buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined,
     }))
     await handler(new Request("https://example.test/widgets"))

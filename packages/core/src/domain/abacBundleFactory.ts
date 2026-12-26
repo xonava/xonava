@@ -4,7 +4,10 @@ import type { AbacFieldDefinition, AbacModuleCatalog } from "./abacCatalog"
 import { normalizeAbacPolicy } from "./abacPolicyNormalizer"
 import { InvalidPolicyConfigurationError } from "./errors"
 import { bindAbacSecurityDigest } from "./abacBundleIntegrity"
+import { isPolicyActive, scopeMatchesContext, scopeRefMissing } from "./abacPolicyScope"
 import { canonicalJsonString } from "../serialization/canonicalJson"
+
+const DEFAULT_MAX_ENTRIES = 64
 
 export interface CreateAbacBundleInput {
   provider: AbacPolicyProvider
@@ -16,33 +19,6 @@ export interface CreateAbacBundleInput {
 }
 
 const SCOPE_ORDER = { role: 5, branch: 4, department: 3, user: 2, tenant_default: 1, platform_default: 0 } as const
-
-function scopeRequiresRef(scopeType: string): boolean {
-  return scopeType === "role" || scopeType === "branch" || scopeType === "department" || scopeType === "user"
-}
-
-function scopeRefMissing(scopeType: string, scopeRefId?: string | null): boolean {
-  return scopeRequiresRef(scopeType) && (scopeRefId == null || scopeRefId === "")
-}
-
-function scopeMatchesContext(policy: NormalizedAbacPolicy | { source: { scopeType: string; scopeRefId?: string | null } }, input: CreateAbacBundleInput): boolean {
-  const { scopeType, scopeRefId } = policy.source
-  const allowed = input.mode === "tenant"
-    ? ["tenant_default", "role", "branch", "department", "user"]
-    : ["platform_default", "role", "user"]
-  if (!allowed.includes(scopeType)) return false
-
-  // A scope type that requires a ref must always have one; a missing ref is
-  // never a match (surface it as POLICY_SCOPE_INVALID in the factory).
-  if (scopeRefMissing(scopeType, scopeRefId)) return false
-
-  const expectedRef = scopeType === "role" ? input.context.roleId
-    : scopeType === "branch" ? input.context.branchId
-      : scopeType === "department" ? input.context.departmentId
-        : scopeType === "user" ? input.context.userId
-          : undefined
-  return scopeRefId == null ? expectedRef == null : scopeRefId === expectedRef
-}
 
 type PolicyFailure = { policyId: string; errors: unknown[] }
 
@@ -149,7 +125,7 @@ async function buildAbacBundle(input: CreateAbacBundleInput, rawPolicies: AbacPo
         inactivePolicyIds.push(policy.source.policyId)
         continue
       }
-      if (scopeMatchesContext(result.policy, input)) normalized.push(result.policy)
+      if (scopeMatchesContext(result.policy.source, input)) normalized.push(result.policy)
       else {
         const invalidRef = scopeRefMissing(result.policy.source.scopeType, result.policy.source.scopeRefId)
         allErrors.push({
@@ -219,14 +195,14 @@ export interface AbacBundleCache {
  * A content-addressed cache for built bundles, and the recommended way to implement `resolveAbacBundle`.
  *
  * The provider is asked on every call, so a changed policy is seen at once; what the cache saves is building the bundle.
- * The key is the SHA-256 of everything the build reads: the mode, module key, context, time, the policies the provider
- * returned and the catalog. The same content therefore gives the same bundle object (and `securityDigest`), a different
+ * The key is the SHA-256 of everything the build reads: the mode, module key, context, time (`at`, or which policy windows
+ * are open now), the policies the provider returned and the catalog. The same content therefore gives the same bundle object (and `securityDigest`), a different
  * policy, context, time or catalog gives a different one, and nothing is ever served for content it was not built from.
  * A bundle is deep-frozen, so sharing it between requests is safe. Failures are not cached: input that cannot be built (or
  * cannot be keyed) takes the same path as {@link createAbacBundle} and raises the same error.
  */
 export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): AbacBundleCache {
-  const maxEntries = options.maxEntries ?? 64
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new InvalidPolicyConfigurationError("The ABAC bundle cache needs a positive whole number of entries. Fix: set maxEntries to 1 or more.", { moduleKey: "", policyId: null, issues: [] })
   const entries = new Map<string, VerifiedAbacPolicyBundle>()
   return {
@@ -234,7 +210,8 @@ export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): Aba
     clear: () => entries.clear(),
     async create(input) {
       const rawPolicies = await resolveRawPolicies(input)
-      const key = await contentKey(input, rawPolicies)
+      const at = input.at ?? new Date()
+      const key = await contentKey(input, rawPolicies, at)
       if (key !== undefined) {
         const hit = entries.get(key)
         if (hit) {
@@ -243,7 +220,7 @@ export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): Aba
           return hit
         }
       }
-      const bundle = await buildAbacBundle(input, rawPolicies)
+      const bundle = await buildAbacBundle({ ...input, at }, rawPolicies)
       if (key !== undefined) {
         entries.set(key, bundle)
         if (entries.size > maxEntries) entries.delete(entries.keys().next().value!)
@@ -253,7 +230,7 @@ export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): Aba
   }
 }
 
-async function contentKey(input: CreateAbacBundleInput, rawPolicies: AbacPolicy[]): Promise<string | undefined> {
+async function contentKey(input: CreateAbacBundleInput, rawPolicies: AbacPolicy[], at: Date): Promise<string | undefined> {
   let canonical: string
   try {
     canonical = canonicalJsonString({
@@ -261,7 +238,8 @@ async function contentKey(input: CreateAbacBundleInput, rawPolicies: AbacPolicy[
       mode: input.mode,
       moduleKey: input.moduleKey,
       context: input.context,
-      at: input.at ? input.at.toISOString() : null,
+      // Without a fixed time, the clock changes the bundle only when a policy's window opens or closes.
+      at: input.at ? input.at.toISOString() : rawPolicies.map((policy) => isPolicyActive(policy.source, at)),
       catalog: input.catalog,
       policies: rawPolicies,
     })

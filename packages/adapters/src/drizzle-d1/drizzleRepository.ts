@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, governedDelete, refuseIfHeld } from "../drizzle-shared/holdGuard"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { withMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
@@ -217,7 +218,7 @@ export function createDrizzleRepository<T extends SelectableRow, TId = string>(
 ): UnversionedRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
-  return withMemberships(withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleRepository<T, TId>(args), args.entity, args.fieldEncryption), args.entity, "domain"), args.schemaGuard), { entity: args.entity, db: args.db, table: args.table, columnMap: args.columnMap, dialect: "sqlite", memberships: args.memberships })
+  return explainMissingDomain(withMemberships(withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleRepository<T, TId>(args), args.entity, args.fieldEncryption), args.entity, "domain"), args.schemaGuard), { entity: args.entity, db: args.db, table: args.table, columnMap: args.columnMap, dialect: "sqlite", memberships: args.memberships }), "d1")
 }
 
 function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
@@ -266,7 +267,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       return probe.length
     },
     async findMany(options?: QueryOptions): Promise<ListResult<T>> {
-      validateQueryPlan({ ...(options?.filter ? { filter: options.filter } : {}), ...(options?.sort ? { sort: options.sort } : {}), ...(options?.projection ? { projection: options.projection } : {}), ...(options?.consistency ? { consistency: options.consistency } : {}) })
+      validateQueryPlan({ ...(options?.filter ? { filter: options.filter } : {}), ...(options?.sort ? { sort: options.sort } : {}), ...(options?.projection ? { projection: options.projection } : {}), ...(options?.consistency ? { consistency: options.consistency } : {}) }, options?.budget)
       const proof = options?.consistency ? await assertRepositoryReadConsistency(options.consistency, readSource, { inTransaction }) : undefined
       const requestedPagination = options?.pagination
       const cursor = requestedPagination?.kind === "cursor" ? requestedPagination : undefined

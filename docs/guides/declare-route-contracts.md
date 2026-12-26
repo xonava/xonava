@@ -1,6 +1,6 @@
 # Declare a route once: OpenAPI and a typed client for custom operations
 
-`CRUD()` routes are documented and called through `generateOpenApiDocument` and `createCrudClient` without any extra declaration. A custom operation or a hand-written endpoint (for example the supporting read in [supporting-reads.md](supporting-reads.md), or the business action in [create-an-operation.md](create-an-operation.md)) has no entity to derive a contract from, so you declare it once with `defineRouteContract` from `@xonava/adapters/openapi`. That one declaration gives the OpenAPI operation, the types of `createOperationClient`, and what `assertOpenApiMatchesHandlers` holds your real handler to.
+`CRUD()` routes are documented and called through `generateOpenApiDocument` and `createCrudClient` without any extra declaration. A custom operation or a hand-written endpoint (for example the supporting read in [supporting-reads.md](supporting-reads.md), or the business action in [create-an-operation.md](create-an-operation.md)) has no entity to derive a contract from, so you declare it once with `defineRouteContract` from `@xonava/adapters/openapi`. For a read, [custom-endpoints.md](custom-endpoints.md) shows the wrapper that serves such a contract. That one declaration gives the OpenAPI operation, the types of `createOperationClient`, and what `assertOpenApiMatchesHandlers` holds your real handler to.
 
 The declaration is HTTP-specific (method, path, headers), so it lives in `@xonava/adapters`; `@xonava/core` stays free of transport concerns.
 

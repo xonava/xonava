@@ -1,0 +1,749 @@
+{
+ "BASE TABLE api_keys": {
+  "lines": [
+   "CREATE TABLE `api_keys` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_id` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`account_id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`secret_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`last_four` varchar(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scopes` json NOT NULL",
+   "`created_by` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`created_at` datetime(3) NOT NULL",
+   "`expires_at` datetime(3) DEFAULT NULL",
+   "`revoked_at` datetime(3) DEFAULT NULL",
+   "`revoked_by` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`last_used_at` datetime(3) DEFAULT NULL",
+   "`successor_key_id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`revision` int NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `api_keys_account_idx` (`scope_id`,`account_id`,`id`)",
+   "KEY `api_keys_expires_idx` (`expires_at`)",
+   "KEY `api_keys_revoked_idx` (`revoked_at`)"
+  ]
+ },
+ "BASE TABLE approval_decisions": {
+  "lines": [
+   "CREATE TABLE `approval_decisions` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`approval_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`approver_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`approver` text NOT NULL",
+   "`decision` varchar(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`input_digest` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`reason` text",
+   "`decided_at_ms` bigint NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `approval_decisions_approval_fk` FOREIGN KEY (`approval_id`) REFERENCES `approval_proposals` (`id`) ON DELETE CASCADE",
+   "CONSTRAINT `approval_decisions_decision_chk` CHECK ((`decision` in (_utf8mb4'approve',_utf8mb4'reject')))",
+   "UNIQUE KEY `approval_decisions_approver_uq` (`approval_id`,`approver_id`)"
+  ]
+ },
+ "BASE TABLE approval_proposals": {
+  "lines": [
+   "CREATE TABLE `approval_proposals` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`operation_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`definition_version` int NOT NULL",
+   "`status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`revision` int NOT NULL",
+   "`payload` mediumtext NOT NULL",
+   "`input_digest` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`proposer_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`proposer_authority` text NOT NULL",
+   "`resource_type` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`resource_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`resource_version` text NOT NULL",
+   "`required_approvals` int NOT NULL",
+   "`created_at_ms` bigint NOT NULL",
+   "`expires_at_ms` bigint NOT NULL",
+   "`closed_at_ms` bigint DEFAULT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `approval_proposals_required_chk` CHECK ((`required_approvals` between 1 and 10))",
+   "CONSTRAINT `approval_proposals_status_chk` CHECK (((`status` in (_utf8mb4'pending',_utf8mb4'approved',_utf8mb4'rejected',_utf8mb4'withdrawn',_utf8mb4'applied')) and ((`closed_at_ms` is null) = (`status` in (_utf8mb4'pending',_utf8mb4'approved')))))",
+   "KEY `approval_proposals_closed_idx` (`status`,`closed_at_ms`)",
+   "KEY `approval_proposals_expiry_idx` (`status`,`expires_at_ms`)",
+   "KEY `approval_proposals_resource_idx` (`tenant_id`,`resource_type`,`resource_id`,`created_at_ms`)",
+   "KEY `approval_proposals_status_idx` (`tenant_id`,`status`,`created_at_ms`)",
+   "KEY `approval_proposals_tenant_idx` (`tenant_id`,`created_at_ms`)"
+  ]
+ },
+ "BASE TABLE atomic_records": {
+  "lines": [
+   "CREATE TABLE `atomic_records` (",
+   "`record_key` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`record` json DEFAULT NULL",
+   "`revision` bigint NOT NULL DEFAULT '0'",
+   "`record_state` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (json_unquote(json_extract(`record`,_utf8mb4'$.state'))) VIRTUAL",
+   "`record_published_at` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (json_unquote(json_extract(`record`,_utf8mb4'$.publishedAt'))) VIRTUAL",
+   "`record_processed_at` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (json_unquote(json_extract(`record`,_utf8mb4'$.processedAt'))) VIRTUAL",
+   "`record_next_attempt_at` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (coalesce(json_unquote(json_extract(`record`,_utf8mb4'$.nextAttemptAt')),_utf8mb4'')) VIRTUAL",
+   "PRIMARY KEY (`record_key`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `atomic_records_due_idx` (`record_state`,`record_next_attempt_at`,`record_key`)",
+   "KEY `atomic_records_processed_idx` (`record_state`,`record_processed_at`)",
+   "KEY `atomic_records_published_idx` (`record_state`,`record_published_at`)"
+  ]
+ },
+ "BASE TABLE audit": {
+  "lines": [
+   "CREATE TABLE `audit` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`created_at` datetime(3) NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`action` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`resource_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`resource_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`actor_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`actor_type` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`old_value` json DEFAULT NULL",
+   "`new_value` json DEFAULT NULL",
+   "`metadata` json DEFAULT NULL",
+   "`seal` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`seal_kid` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`field_digests` text",
+   "`erased` text",
+   "`chain_scope` varchar(110) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`chain_seq` bigint DEFAULT NULL",
+   "`chain_prev` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`chain_mac` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`chain_kid` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`reason` text",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `audit_created_idx` (`created_at`)",
+   "KEY `audit_pending_idx` (`chain_seq`,`created_at`,`id`)",
+   "UNIQUE KEY `audit_chain_uq` (`chain_scope`,`chain_seq`)"
+  ]
+ },
+ "BASE TABLE audit_chain_heads": {
+  "lines": [
+   "CREATE TABLE `audit_chain_heads` (",
+   "`scope` varchar(110) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`seq` bigint NOT NULL",
+   "`mac` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`scope`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE audit_chain_markers": {
+  "lines": [
+   "CREATE TABLE `audit_chain_markers` (",
+   "`scope` varchar(110) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`through_seq` bigint NOT NULL",
+   "`through_mac` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`at_ms` bigint NOT NULL",
+   "`kid` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`mac` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`scope`,`through_seq`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE cache_generations": {
+  "lines": [
+   "CREATE TABLE `cache_generations` (",
+   "`scope` varchar(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`generation` bigint NOT NULL",
+   "PRIMARY KEY (`scope`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE framework_notification_preferences": {
+  "lines": [
+   "CREATE TABLE `framework_notification_preferences` (",
+   "`scope_id` varchar(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`recipient_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`channel` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`enabled` int NOT NULL",
+   "`updated_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`scope_id`,`recipient_id`,`type`,`channel`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE framework_notifications": {
+  "lines": [
+   "CREATE TABLE `framework_notifications` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_id` varchar(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`recipient_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`payload_version` int NOT NULL",
+   "`payload` text NOT NULL",
+   "`subject_type` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`subject_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`dedupe_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`folder` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`unread` int NOT NULL",
+   "`created_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`read_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`expires_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `framework_notifications_expiry_idx` (`expires_at`)",
+   "KEY `framework_notifications_folder_idx` (`scope_id`,`recipient_id`,`folder`,`id`)",
+   "KEY `framework_notifications_unread_idx` (`scope_id`,`recipient_id`,`folder`,`unread`,`id`)",
+   "UNIQUE KEY `framework_notifications_dedupe_uq` (`scope_id`,`recipient_id`,`type`,`dedupe_key`)"
+  ]
+ },
+ "BASE TABLE governance_gate": {
+  "lines": [
+   "CREATE TABLE `governance_gate` (",
+   "`id` int NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE governance_holds": {
+  "lines": [
+   "CREATE TABLE `governance_holds` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`kind` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`target_type` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`target_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`reason` text NOT NULL",
+   "`placed_by` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`placed_at` datetime(3) NOT NULL",
+   "`released_at` datetime(3) DEFAULT NULL",
+   "`released_by` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`release_reason` text",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `governance_holds_active_idx` (`released_at`,`tenant_id`,`id`)"
+  ]
+ },
+ "BASE TABLE governance_requests": {
+  "lines": [
+   "CREATE TABLE `governance_requests` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`kind` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`subject_type` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`subject_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`state` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`revision` int NOT NULL",
+   "`reason` text NOT NULL",
+   "`requested_by` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`progress` mediumtext NOT NULL",
+   "`created_at` datetime(3) NOT NULL",
+   "`updated_at` datetime(3) NOT NULL",
+   "`expires_at` datetime(3) DEFAULT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `governance_requests_subject_idx` (`tenant_id`,`subject_type`,`subject_id`)"
+  ]
+ },
+ "BASE TABLE governance_subject_keys": {
+  "lines": [
+   "CREATE TABLE `governance_subject_keys` (",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`subject_type` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`subject_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`wrapped_by` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`wrapped` text",
+   "PRIMARY KEY (`tenant_id`,`subject_type`,`subject_id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE idempotency": {
+  "lines": [
+   "CREATE TABLE `idempotency` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`fingerprint` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`result` json DEFAULT NULL",
+   "`resource_entity` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`resource_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`resource_version` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`pending_invalidations` json DEFAULT NULL",
+   "`finalizer_claim_owner` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`finalizer_claim_token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`finalizer_claim_expires_at` datetime(3) DEFAULT NULL",
+   "`created_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`completed_at` datetime(3) DEFAULT NULL",
+   "PRIMARY KEY (`scope`,`key`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `idempotency_abandoned_idx` (`status`,`created_at`)",
+   "KEY `idempotency_completed_idx` (`status`,`completed_at`)",
+   "KEY `idempotency_finalizer_idx` (`status`,`finalizer_claim_expires_at`)",
+   "UNIQUE KEY `idempotency_id_uq` (`id`)"
+  ]
+ },
+ "BASE TABLE job_executions": {
+  "lines": [
+   "CREATE TABLE `job_executions` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`job_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`attempt` int NOT NULL",
+   "`worker_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`error_message` text",
+   "`started_at` datetime(3) NOT NULL",
+   "`finished_at` datetime(3) NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `job_executions_job_idx` (`job_id`)"
+  ]
+ },
+ "BASE TABLE job_progress": {
+  "lines": [
+   "CREATE TABLE `job_progress` (",
+   "`job_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`attempt` int NOT NULL",
+   "`sequence` bigint NOT NULL",
+   "`percent` double DEFAULT NULL",
+   "`checkpoint` json DEFAULT NULL",
+   "`updated_at` datetime(3) NOT NULL",
+   "PRIMARY KEY (`job_id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE jobs": {
+  "lines": [
+   "CREATE TABLE `jobs` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`job_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`job_version` int NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`scope` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_key` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`payload` json NOT NULL",
+   "`status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`priority` int NOT NULL DEFAULT '0'",
+   "`attempt` int NOT NULL DEFAULT '0'",
+   "`max_attempts` int NOT NULL DEFAULT '3'",
+   "`run_at` datetime(3) NOT NULL",
+   "`next_attempt_at` datetime(3) DEFAULT NULL",
+   "`worker_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`lease_expires_at` datetime(3) DEFAULT NULL",
+   "`claim_token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`idempotency_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`idempotency_scope` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`fingerprint` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`correlation_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`last_error` text",
+   "`result_payload` json DEFAULT NULL",
+   "`metadata` json DEFAULT NULL",
+   "`partition_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`created_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`started_at` datetime(3) DEFAULT NULL",
+   "`completed_at` datetime(3) DEFAULT NULL",
+   "`active_partition` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS ((case when (`status` = _utf8mb4'running') then `partition_key` else NULL end)) STORED",
+   "`active_partition_tenant` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS ((case when ((`status` = _utf8mb4'running') and (`partition_key` is not null)) then coalesce(`tenant_id`,`scope_key`,_utf8mb4'') else NULL end)) STORED",
+   "`authority` mediumtext",
+   "`claimable` tinyint GENERATED ALWAYS AS ((`status` in (_utf8mb4'pending',_utf8mb4'retrying',_utf8mb4'running'))) VIRTUAL",
+   "`trace_context` text",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `jobs_claim_idx` (`claimable`,`priority`,`run_at`,`id`)",
+   "KEY `jobs_completed_idx` (`status`,`completed_at`)",
+   "KEY `jobs_correlation_idx` (`correlation_id`,`run_at`)",
+   "KEY `jobs_due_idx` (`status`,`next_attempt_at`,`priority`)",
+   "KEY `jobs_list_idx` (`scope`,`tenant_id`,`id`)",
+   "KEY `jobs_list_status_idx` (`scope`,`tenant_id`,`status`,`id`)",
+   "KEY `jobs_partition_head_idx` (`partition_key`,`scope`,`tenant_id`,`status`)",
+   "KEY `jobs_tenant_claim_idx` (`claimable`,`tenant_id`,`priority`,`run_at`,`id`)",
+   "KEY `jobs_waiting_idx` (`status`,(coalesce(`next_attempt_at`,`run_at`)))",
+   "UNIQUE KEY `jobs_active_partition_uq` (`active_partition`,`scope`,`active_partition_tenant`)",
+   "UNIQUE KEY `jobs_idempotency_uq` (`idempotency_scope`,`idempotency_key`)"
+  ]
+ },
+ "BASE TABLE leases": {
+  "lines": [
+   "CREATE TABLE `leases` (",
+   "`resource_key` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`lease` json DEFAULT NULL",
+   "`revision` bigint NOT NULL DEFAULT '0'",
+   "PRIMARY KEY (`resource_key`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE machine_identity_claims": {
+  "lines": [
+   "CREATE TABLE `machine_identity_claims` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`fingerprint` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`target_id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `machine_identity_claims_target_idx` (`target_id`)"
+  ]
+ },
+ "BASE TABLE outbox": {
+  "lines": [
+   "CREATE TABLE `outbox` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`idempotency_scope` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`idempotency_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`event_fingerprint` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`event_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`event_version` int NOT NULL",
+   "`aggregate_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`aggregate_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`payload` json NOT NULL",
+   "`occurred_at` datetime(3) NOT NULL",
+   "`created_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`seal` varchar(70) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`seal_kid` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`sealed_provenance` json DEFAULT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `outbox_created_idx` (`created_at`,`id`)",
+   "UNIQUE KEY `outbox_scope_key_uq` (`idempotency_scope`,`idempotency_key`)"
+  ]
+ },
+ "BASE TABLE quota_receipts": {
+  "lines": [
+   "CREATE TABLE `quota_receipts` (",
+   "`receipt_key` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`bucket` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`amount` bigint NOT NULL",
+   "`quota_limit` bigint NOT NULL",
+   "`used` bigint NOT NULL",
+   "`reset_at_ms` bigint NOT NULL",
+   "`released` int NOT NULL",
+   "PRIMARY KEY (`receipt_key`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `quota_receipts_reset_idx` (`reset_at_ms`)"
+  ]
+ },
+ "BASE TABLE quota_windows": {
+  "lines": [
+   "CREATE TABLE `quota_windows` (",
+   "`bucket` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`quota_key` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`used` bigint NOT NULL",
+   "`reset_at_ms` bigint NOT NULL",
+   "PRIMARY KEY (`bucket`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `quota_windows_chk_1` CHECK ((`used` >= 0))",
+   "KEY `quota_windows_reset_idx` (`reset_at_ms`)"
+  ]
+ },
+ "BASE TABLE records": {
+  "lines": [
+   "CREATE TABLE `records` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`name` varchar(255) NOT NULL",
+   "`version` bigint NOT NULL DEFAULT '1'",
+   "`value` json NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ },
+ "BASE TABLE schedules": {
+  "lines": [
+   "CREATE TABLE `schedules` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_key` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`job_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`job_version` int NOT NULL",
+   "`tenant_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`payload` json NOT NULL",
+   "`cron_expression` varchar(100) NOT NULL",
+   "`timezone` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`enabled` tinyint(1) NOT NULL DEFAULT '1'",
+   "`overlap_policy` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`misfire_policy` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`next_run_at` datetime(3) DEFAULT NULL",
+   "`last_run_at` datetime(3) DEFAULT NULL",
+   "`last_status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`last_error` text",
+   "`worker_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`lease_expires_at` datetime(3) DEFAULT NULL",
+   "`claim_token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`paused` tinyint(1) NOT NULL DEFAULT '0'",
+   "`effective_from` datetime(3) DEFAULT NULL",
+   "`effective_until` datetime(3) DEFAULT NULL",
+   "`remaining_occurrences` int DEFAULT NULL",
+   "`calendar_exclusion_key` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`owner` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`description` varchar(255) DEFAULT NULL",
+   "`failure_count` int NOT NULL DEFAULT '0'",
+   "`authority` mediumtext",
+   "`quarantined_at` datetime(3) DEFAULT NULL",
+   "`quarantine_reason` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `schedules_due_idx` (`enabled`,`next_run_at`)"
+  ]
+ },
+ "BASE TABLE sequences": {
+  "lines": [
+   "CREATE TABLE `sequences` (",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`name` varchar(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`period` varchar(10) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`value` bigint unsigned NOT NULL",
+   "`scope_hash` binary(32) GENERATED ALWAYS AS (unhex(sha2(`scope_id`,256))) STORED NOT NULL",
+   "PRIMARY KEY (`scope_hash`,`name`,`period`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `sequences_chk_1` CHECK ((`value` > 0))",
+   "KEY `sequences_name_period_idx` (`name`,`period`)"
+  ]
+ },
+ "BASE TABLE service_accounts": {
+  "lines": [
+   "CREATE TABLE `service_accounts` (",
+   "`id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`scope_id` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`owner` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`attributes` json NOT NULL",
+   "`created_by` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`created_at` datetime(3) NOT NULL",
+   "`updated_at` datetime(3) NOT NULL",
+   "`revision` int NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `service_accounts_status_check` CHECK ((`status` in (_utf8mb4'active',_utf8mb4'disabled')))",
+   "KEY `service_accounts_scope_idx` (`scope_id`,`id`)"
+  ]
+ },
+ "BASE TABLE temporal_heads": {
+  "lines": [
+   "CREATE TABLE `temporal_heads` (",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`entity_type` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`entity_id` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`revision` bigint unsigned NOT NULL",
+   "`occurred_at` datetime(3) NOT NULL",
+   "`kind` varchar(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`scope_hash` binary(32) GENERATED ALWAYS AS (unhex(sha2(`scope_id`,256))) STORED NOT NULL",
+   "PRIMARY KEY (`scope_hash`,`entity_type`,`entity_id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `temporal_heads_chk_1` CHECK ((`revision` > 0))",
+   "CONSTRAINT `temporal_heads_chk_2` CHECK ((`kind` in (_ascii'created',_ascii'updated',_ascii'deleted',_ascii'restored')))",
+   "CONSTRAINT `temporal_heads_chk_3` CHECK (((`revision` > 1) or (`kind` = _ascii'created')))"
+  ]
+ },
+ "BASE TABLE temporal_revisions": {
+  "lines": [
+   "CREATE TABLE `temporal_revisions` (",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`entity_type` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`entity_id` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`revision` bigint unsigned NOT NULL",
+   "`occurred_at` datetime(3) NOT NULL",
+   "`kind` varchar(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`state` json DEFAULT NULL",
+   "`entity_version` bigint unsigned DEFAULT NULL",
+   "`event_id` varchar(256) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL",
+   "`audit_id` varchar(256) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL",
+   "`scope_hash` binary(32) GENERATED ALWAYS AS (unhex(sha2(`scope_id`,256))) STORED NOT NULL",
+   "PRIMARY KEY (`scope_hash`,`entity_type`,`entity_id`,`revision`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "CONSTRAINT `temporal_revisions_chk_1` CHECK ((`kind` in (_ascii'created',_ascii'updated',_ascii'deleted',_ascii'restored')))",
+   "CONSTRAINT `temporal_revisions_chk_2` CHECK ((((`kind` = _ascii'deleted') and (`state` is null)) or ((`kind` <> _ascii'deleted') and (`state` is not null))))",
+   "KEY `temporal_revisions_time_idx` (`scope_hash`,`entity_type`,`entity_id`,`occurred_at`,`revision`)"
+  ]
+ },
+ "BASE TABLE temporal_snapshots": {
+  "lines": [
+   "CREATE TABLE `temporal_snapshots` (",
+   "`scope_id` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`entity_type` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`entity_id` varchar(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+   "`revision` bigint unsigned NOT NULL",
+   "`occurred_at` datetime(3) NOT NULL",
+   "`state` json DEFAULT NULL",
+   "`scope_hash` binary(32) GENERATED ALWAYS AS (unhex(sha2(`scope_id`,256))) STORED NOT NULL",
+   "PRIMARY KEY (`scope_hash`,`entity_type`,`entity_id`,`revision`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `temporal_snapshots_occurred_idx` (`occurred_at`)"
+  ]
+ },
+ "BASE TABLE webhook_deliveries": {
+  "lines": [
+   "CREATE TABLE `webhook_deliveries` (",
+   "`id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`endpoint_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`event_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`event_type` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`body` mediumtext NOT NULL",
+   "`status` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`attempts` int NOT NULL",
+   "`generation` int NOT NULL",
+   "`history` text NOT NULL",
+   "`created_at` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`updated_at` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `webhook_deliveries_endpoint_idx` (`tenant_id`,`endpoint_id`,`id`)",
+   "KEY `webhook_deliveries_prune_idx` (`status`,`updated_at`)",
+   "UNIQUE KEY `webhook_deliveries_event_uq` (`endpoint_id`,`event_id`)"
+  ]
+ },
+ "BASE TABLE webhook_endpoints": {
+  "lines": [
+   "CREATE TABLE `webhook_endpoints` (",
+   "`id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`tenant_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`url` text NOT NULL",
+   "`description` text NOT NULL",
+   "`event_types` text NOT NULL",
+   "`status` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`status_reason` text",
+   "`secrets` text NOT NULL",
+   "`consecutive_failures` int NOT NULL DEFAULT '0'",
+   "`version` int NOT NULL",
+   "`created_at` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`updated_at` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `webhook_endpoints_tenant_idx` (`tenant_id`,`id`)"
+  ]
+ },
+ "BASE TABLE workflow_signals": {
+  "lines": [
+   "CREATE TABLE `workflow_signals` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`instance_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`name` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`payload` json NOT NULL",
+   "`delivered_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`seq` bigint NOT NULL AUTO_INCREMENT",
+   "`consumed_at` datetime(3) DEFAULT NULL",
+   "`consumed_revision` bigint DEFAULT NULL",
+   "`closed_at` datetime(3) DEFAULT NULL",
+   "`closed_reason` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "PRIMARY KEY (`instance_id`,`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `workflow_signals_closed_idx` (`closed_at`)",
+   "KEY `workflow_signals_consumed_idx` (`consumed_at`)",
+   "KEY `workflow_signals_id_idx` (`id`)",
+   "KEY `workflow_signals_pending_idx` (`instance_id`,`name`,`consumed_at`,`closed_at`,`seq`)",
+   "UNIQUE KEY `workflow_signals_seq_uq` (`seq`)"
+  ]
+ },
+ "BASE TABLE workflows": {
+  "lines": [
+   "CREATE TABLE `workflows` (",
+   "`id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`workflow_type` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`workflow_version` int NOT NULL",
+   "`execution_scope` json NOT NULL",
+   "`status` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`current_step` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`variables` json NOT NULL",
+   "`step_attempt` int NOT NULL DEFAULT '0'",
+   "`compensation_stack` json NOT NULL",
+   "`waiting_signal` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`wake_at` datetime(3) DEFAULT NULL",
+   "`outcome` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`failure` json DEFAULT NULL",
+   "`revision` bigint NOT NULL DEFAULT '0'",
+   "`lease_owner` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`claim_token` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`lease_expires_at` datetime(3) DEFAULT NULL",
+   "`created_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`updated_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "`resume_signal_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`authority` mediumtext",
+   "`parent_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`child_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`depth` int NOT NULL DEFAULT '0'",
+   "`settle_pending_at` datetime(3) DEFAULT NULL",
+   "`has_children` tinyint(1) NOT NULL DEFAULT '0'",
+   "`root_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL",
+   "`tree_size` int NOT NULL DEFAULT '0'",
+   "`trace_context` text",
+   "PRIMARY KEY (`id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": [
+   "KEY `workflows_due_idx` (`status`,`wake_at`,`lease_expires_at`,`updated_at`)",
+   "KEY `workflows_settle_idx` (`settle_pending_at`)",
+   "KEY `workflows_status_id_idx` (`status`,`id`)",
+   "KEY `workflows_status_updated_idx` (`status`,`updated_at`)",
+   "KEY `workflows_type_id_idx` (`workflow_type`,`id`)",
+   "UNIQUE KEY `workflows_parent_key_uq` (`parent_id`,`child_key`)"
+  ]
+ },
+ "BASE TABLE xonava_schema_version": {
+  "lines": [
+   "CREATE TABLE `xonava_schema_version` (",
+   "`migration_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
+   "`applied_at` datetime(3) NOT NULL DEFAULT (utc_timestamp(3))",
+   "PRIMARY KEY (`migration_id`)",
+   ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  ],
+  "keys": []
+ }
+}

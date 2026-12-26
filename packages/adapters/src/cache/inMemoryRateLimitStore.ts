@@ -1,5 +1,5 @@
 import { ConfigurationError, UnavailableError } from "@xonava/core/domain"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import type { AtomicRateLimitStore, RateLimitConsumeRequest, RateLimitStoreCapabilities } from "@xonava/core/rate-limit"
 
 export const DEFAULT_IN_MEMORY_RATE_LIMIT_MAX_BUCKETS = 100_000
@@ -34,7 +34,7 @@ export class InMemoryRateLimitStore implements AtomicRateLimitStore {
       throw new ConfigurationError("InMemoryRateLimitStore maxBuckets must be a positive safe integer")
     }
     this.maxBuckets = maxBuckets
-    this.sweepBatch = resolveIntegerSetting({ name: "InMemoryRateLimitStore sweepBatch", value: options.sweepBatch, defaultValue: DEFAULT_SWEEP_BATCH, min: 1, max: 10_000 })
+    this.sweepBatch = resolveNumberSetting("InMemoryRateLimitStore sweepBatch", { default: DEFAULT_SWEEP_BATCH, min: 1, max: 10_000 }, options.sweepBatch)
   }
 
   async increment(key: string, windowMs: number) { return this.consumeAtomically({ key, windowMs, algorithm: "fixed-window", cost: 1 }) }

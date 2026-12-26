@@ -6,7 +6,7 @@ import { hmacSha256 } from "@xonava/core/serialization"
 import { fingerprintJson } from "../../idempotency"
 import { filtersToPredicate } from "../../filterInterop"
 import { assertHttpPaginationParameters, createListHandler, listCacheScope } from "../list"
-import {
+import { admitReadStub,
   MODULE_KEY,
   baseOptions,
   contextFor,
@@ -105,9 +105,8 @@ function setup(stubs: Stubs = {}) {
   const buildReadTags = vi.fn(() => ["tag-a"])
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => stubs.bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => stubs.bundle), () => { (enforceReadRateLimit as () => unknown)() }),
     buildReadScope: vi.fn(() => ({ filter: stubs.readFilter, ...(stubs.cacheScopeKey !== undefined ? { cacheScopeKey: stubs.cacheScopeKey } : {}) })),
-    enforceReadRateLimit,
     buildReadTags,
     resolveDefaultSort: () => stubs.defaultSort,
   })
@@ -149,14 +148,6 @@ describe("list route availability and wiring", () => {
     }
     expect(build(1)).not.toThrow()
     expect(() => setup({ options: { pagination: { strategy: "offset", cursorTtlMs: 0 } } })).not.toThrow()
-  })
-
-  it("rate limits the list route with its own setting", async () => {
-    const setting = { max: 5, timeWindow: "1 minute", consistency: "atomic" }
-    const { handler, enforceReadRateLimit } = setup({ options: { rateLimit: { list: setting, detail: { max: 1, timeWindow: "1 minute", consistency: "atomic" } } } })
-    const request = new Request("https://example.test/widgets")
-    await handler(request)
-    expect(enforceReadRateLimit).toHaveBeenCalledWith("list", setting, request, expect.objectContaining({ requestId: expect.any(String) }))
   })
 
   it("stamps the request and correlation ids on success and failure", async () => {
@@ -216,7 +207,7 @@ describe("list query parameters", () => {
 
 describe("offset limits", () => {
   it("rejects a page whose offset exceeds the maximum, accepting the boundary", async () => {
-    const { handler } = setup({ options: { queryLimits: { maxOffset: 20 } } })
+    const { handler } = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 } } })
     expect((await get(handler, q({ page: "3", pageSize: "10" }))).status).toBe(200)
     const over = await get(handler, q({ page: "4", pageSize: "10" }))
     expect(over.status).toBe(400)
@@ -227,11 +218,11 @@ describe("offset limits", () => {
 
   it("applies the same limit after a transformQuery hook rewrote the page", async () => {
     const transformQuery = async () => ({ query: { page: 9, pageSize: 10 } })
-    const { handler } = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery } } } })
+    const { handler } = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 }, crud: { list: { transformQuery } } } })
     const response = await get(handler)
     expect(response.status).toBe(400)
     expect(lastError()).toEqual(expect.objectContaining({ message: expect.stringContaining("pagination offset exceeds the configured maximum of 20. Fix: page deeper with cursor pagination") }))
-    const ok = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery: async () => ({ query: { page: 3, pageSize: 10 } }) } } } })
+    const ok = setup({ options: { pagination: { strategy: "offset", maxOffset: 20 }, crud: { list: { transformQuery: async () => ({ query: { page: 3, pageSize: 10 } }) } } } })
     expect((await get(ok.handler)).status).toBe(200)
   })
 
@@ -389,7 +380,7 @@ describe("filters and sorting", () => {
     const sorting = JSON.stringify([{ id: "id" }, { id: "name" }])
     const { handler } = setup({ options: { queryLimits: { maxSortFields: 1 } } })
     expect((await get(handler, q({ sorting }))).status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("query exceeds maximum sort fields"))
+    expect(lastError()).toEqual(new ValidationError("Sorting supports at most 1 keys"))
     const ok = setup({ options: { queryLimits: { maxSortFields: 2 } } })
     expect((await get(ok.handler, q({ sorting }))).status).toBe(200)
   })

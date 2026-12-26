@@ -1,5 +1,5 @@
 import { and, asc, getTableColumns, gt, eq, inArray, or, type AnyColumn, type SQL } from "drizzle-orm"
-import { resolveIntegerSetting } from "./integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { ConfigurationError } from "@xonava/core/domain"
 import { validateOutboxTablePrune, type OutboxDeliveryKey, type OutboxStore, type OutboxTablePruneRequest, type OutboxTablePruneResult, type OutboxTableRetentionPort } from "@xonava/core/events"
 
@@ -64,7 +64,7 @@ export class OutboxTableRetention implements OutboxTableRetentionPort {
     const columns = getTableColumns(table as never) as Record<string, AnyColumn | undefined>
     if (!columns.id || !columns.createdAt) throw new ConfigurationError(`${dialect.label} outbox table retention requires id and createdAt columns`)
     if (!options.deliveryKey && !columns.idempotencyScope) throw new ConfigurationError(`${dialect.label} outbox table retention requires an idempotencyScope column or a deliveryKey option`)
-    this.deliveryCheckConcurrency = resolveIntegerSetting({ name: "deliveryCheckConcurrency", value: options.deliveryCheckConcurrency, defaultValue: DEFAULT_DELIVERY_CHECK_CONCURRENCY, min: 1, max: 256 })
+    this.deliveryCheckConcurrency = resolveNumberSetting("deliveryCheckConcurrency", { default: DEFAULT_DELIVERY_CHECK_CONCURRENCY, min: 1, max: 256 }, options.deliveryCheckConcurrency)
     this.id = columns.id
     this.createdAt = columns.createdAt
     // The default key needs only the id and the scope; a custom deliveryKey may read any column, so it gets the whole row.

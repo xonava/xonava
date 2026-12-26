@@ -1,11 +1,15 @@
-import type { CompiledEntityDefinition, EntityCursorPaginationConfig } from "@xonava/core/entity"
+import { ConfigurationError, settingValues } from "@xonava/core/domain"
+import { describeSettings, type CompiledEntityDefinition, type EntityCursorPaginationConfig, type EntityPageSizeConfig, type EntityRouteName, type EntitySettings } from "@xonava/core/entity"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 import { withDurableAbacGuard } from "../durableAbac"
 import { withRequestScopedAbacBundle } from "../requestScopedAbac"
 import type { CrudRuntime } from "../crud"
+import { assertIdempotencyPort, assertRateLimitStore } from "../routePorts"
+import { compileRouteGates } from "../routeGates"
+import { isPublicRouteBinding } from "./publicRead"
+import { entityRateLimit } from "./shared"
 import type { CrudOptions } from "./types"
 import type { ListPaginationConfig } from "./types"
-import type { ListTotalsSettings } from "./listTotals"
 
 /**
  * The handler options of a compiled definition under a runtime. CRUD() builds them for the entity it serves, and again
@@ -17,6 +21,9 @@ export function crudOptionsFor(
   runtime: CrudRuntime,
   protectedFields: readonly string[] | undefined,
 ): CrudOptions<any, any, any, any, any> {
+  // An included entity may page by cursor, or offset, whatever the root does, so the root's own pagination option is not for it.
+  const settings = describeSettings(compiled, compiled.pagination?.strategy === "cursor" ? { defaults: runtime.defaults } : runtime)
+  const queryLimits = settingValues(settings.queryLimits, "given")
   return {
     adapterDeps: withDurableAbacGuard(compiled.entity, withRequestScopedAbacBundle(runtime.adapterDeps)),
     requestNormalization: runtime.requestNormalization,
@@ -25,18 +32,15 @@ export function crudOptionsFor(
      entity: compiled.entity,
      entityScope: compiled.entityScope,
      policy: compiled.policy,
-     cache: compiled.cache === false ? { enabled: false, tag: compiled.entity.name, keyPrefix: compiled.entity.name } : { enabled: true, ...compiled.cache },
+     cache: compiled.cache === false ? { enabled: false, tag: compiled.entity.name, keyPrefix: compiled.entity.name } : { enabled: true, ...compiled.cache, ...cacheOf(settings) },
     getCacheAdapter: runtime.getCacheAdapter,
-    ...(runtime.adapterDeps.getRateLimitStore
-      ? { getRateLimitStore: runtime.adapterDeps.getRateLimitStore }
-      : {}),
      createPersistence: runtime.createPersistence,
      ...(runtime.live ? { live: runtime.live } : {}),
       ...(runtime.auditSinkFactory ? { auditSinkFactory: runtime.auditSinkFactory } : {}),
       ...(runtime.outboxSinkFactory ? { outboxSinkFactory: runtime.outboxSinkFactory } : {}),
       runtimeCapabilities: runtime.runtimeCapabilities ?? { deferredExecution: false, cache: false },
      validation: compiled.validation,
-     rateLimit: compiled.rateLimit,
+     rateLimit: Object.fromEntries(Object.entries(settings.rateLimit).flatMap(([route, limit]) => limit.value === undefined ? [] : [[route, limit.value]])),
      crud: compiled.crud,
      routes: compiled.routes,
      // Only the compiled map is used: it merges explicit audit entries with
@@ -45,7 +49,7 @@ export function crudOptionsFor(
      // Query allowlists come from the compiled query plan, which strips
      // fields whose classification forbids search/filter/sort probing.
      searchableColumns: [...compiled.compiledQuery.searchableFields],
-     ...(compiled.queryLimits ? { queryLimits: compiled.queryLimits } : {}),
+     ...(Object.keys(queryLimits).length > 0 ? { queryLimits } : {}),
      ...(compiled.searchStrategy ? { searchStrategy: compiled.searchStrategy } : {}),
      ...(compiled.searchStrategy?.kind === "fullText" && compiled.searchStrategy.portKey !== undefined && runtime.searchPorts?.[compiled.searchStrategy.portKey] ? { searchPort: runtime.searchPorts[compiled.searchStrategy.portKey]! } : {}),
      filterableColumns: [...compiled.compiledQuery.filterableFields],
@@ -58,22 +62,33 @@ export function crudOptionsFor(
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(compiled.publicRead ? { publicRead: compiled.publicRead } : {}),
       ...(compiled.pagination?.strategy === "cursor"
-        ? (runtime.cursorIntegrity !== undefined ? { pagination: cursorPaginationOf(compiled.pagination, runtime.cursorIntegrity) } : {})
-        : { pagination: offsetPaginationOf(compiled.pagination, runtime.pagination) }),
+        ? (runtime.cursorIntegrity !== undefined ? { pagination: { ...cursorPaginationOf(compiled.pagination, runtime.cursorIntegrity), ...settingValues<EntityPageSizeConfig>(settings.pagination) } } : {})
+        : { pagination: { strategy: "offset", ...settingValues(settings.pagination) } }),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   }
 }
 
-/** The handler pagination of an offset list: the entity's settings, each overridden by the runtime's when it names one. */
-function offsetPaginationOf(declared: { readonly total?: ListTotalsSettings["total"]; readonly totalCap?: number; readonly maxOffset?: number } | undefined, override: ListTotalsSettings | undefined): ListPaginationConfig {
-  const pick = <K extends keyof ListTotalsSettings>(key: K) => override?.[key] ?? declared?.[key]
-  const total = pick("total"), totalCap = pick("totalCap"), maxOffset = pick("maxOffset")
-  return {
-    strategy: "offset",
-    ...(total !== undefined ? { total } : {}),
-    ...(totalCap !== undefined ? { totalCap } : {}),
-    ...(maxOffset !== undefined ? { maxOffset } : {}),
-  }
+/** The cache settings of both read routes, resolved. */
+function cacheOf({ cache }: EntitySettings): Pick<CrudOptions<any, any, any, any, any>["cache"], "list" | "detail" | "maxEntryBytes"> {
+  if (cache === false) return {}
+  const { list, detail } = cache
+  const maxEntryBytes = (list || detail || undefined)?.maxEntryBytes.value
+  const route = (settings: typeof list) => settings && { ...(settings.ttlMs.value === undefined ? {} : { ttlMs: settings.ttlMs.value }) }
+  return { list: route(list), detail: route(detail), ...(maxEntryBytes === undefined ? {} : { maxEntryBytes }) }
+}
+
+/** The flag and quota of each enabled route. A setting whose service is missing on the runtime is refused here, at startup. */
+export function entityGates(compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>, runtime: CrudRuntime, settings: EntitySettings): NonNullable<CrudOptions<any>["gates"]> {
+  return Object.fromEntries((Object.keys(settings.rateLimit) as EntityRouteName[]).map((route) => {
+    const where = `Entity "${compiled.entity.name}" route ${route}`
+    assertRateLimitStore(where, entityRateLimit(settings.rateLimit[route]!.value), runtime)
+    if (route !== "list" && route !== "detail") assertIdempotencyPort(where, runtime)
+    const quota = settings.quota[route]!.value
+    if (quota?.per === "principal" && isPublicRouteBinding(runtime.requestNormalization, route)) {
+      throw new ConfigurationError(`${where} is public and counts its quota for each principal, but every anonymous caller is the same principal. Fix: use per: "scope", and a rate limit for each address.`)
+    }
+    return [route, compileRouteGates(where, { flag: settings.flag[route]!.value, quota }, runtime, runtime.adapterDeps.telemetry)]
+  }))
 }
 
 /** The handler pagination of a declared cursor strategy and the runtime's integrity port. */

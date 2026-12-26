@@ -1,5 +1,5 @@
 import type { CacheAdapter } from "@xonava/core/cache"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { ConfigurationError } from "@xonava/core/domain"
 import { assertCacheTtl, decodeCacheValue, encodeCacheValue } from "./cacheValueCodec"
 
@@ -85,7 +85,7 @@ export class InMemoryCacheAdapter implements CacheAdapter {
     assertPositiveOption(options.maxBytes, "maxBytes")
     assertPositiveOption(options.maxEntryBytes, "maxEntryBytes")
     this.limits = { page: maxEntries, rateLimit: options.maxRateLimitEntries ?? DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES, nonce: options.maxNonceEntries ?? DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES }
-    this.sweepBatch = resolveIntegerSetting({ name: "InMemoryCacheAdapter sweepBatch", value: options.sweepBatch, defaultValue: DEFAULT_SWEEP_BATCH, min: 1, max: 10_000 })
+    this.sweepBatch = resolveNumberSetting("InMemoryCacheAdapter sweepBatch", { default: DEFAULT_SWEEP_BATCH, min: 1, max: 10_000 }, options.sweepBatch)
     this.maxBytes = options.maxBytes
     this.maxEntryBytes = options.maxEntryBytes
   }

@@ -12,7 +12,7 @@ let fixture: D1Fixture
 let store: MachineIdentityStore
 
 beforeAll(async () => {
-  fixture = await openShippedD1Database()
+  fixture = await openShippedD1Database(["machine-identity", "audit"])
   const registry = new DrizzleEntityRegistry()
   registerMachineIdentityEntities(registry, createD1FrameworkSchema())
   store = createMachineIdentityStore(createDrizzlePersistenceProvider({

@@ -1,13 +1,12 @@
 import { Predicate, type PredicateNode, type PredicateOp, type PredicatePrimitive, type PredicateRangeValue, type PredicateValue } from "@xonava/core/domain"
 import type { FilterFieldMeta, FilterFieldType } from "@xonava/core/domain"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
-import type { EntitySearchStrategy } from "@xonava/core/entity"
+import { DEFAULT_LIST_SORT_FIELDS, type EntitySearchStrategy } from "@xonava/core/entity"
 import { DEFAULT_MAX_SEARCHABLE_COLUMNS, DEFAULT_MIN_SEARCH_CHARS, DEFAULT_QUERY_BUDGET, type SortSpec } from "@xonava/core/query"
 
 export type { FilterFieldMeta, FilterFieldType }
 
 export const DEFAULT_MAX_QUERY_JSON_BYTES = 64 * 1024
-export const DEFAULT_MAX_FILTER_VALUE_BYTES = 64 * 1024
 
 function assertByteBound(value: string, maxBytes: number, message: string): void {
   if (new TextEncoder().encode(value).byteLength > maxBytes) {
@@ -161,7 +160,7 @@ export function predicateFromFilterCondition(
   condition: unknown,
   allowedFields?: string[],
   fieldMetaMap?: Record<string, FilterFieldMeta>,
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   if (!isRecord(condition) || typeof condition.field !== "string" || condition.field.length === 0) {
     throw new ValidationError("Filter condition must include a non-empty field")
@@ -213,15 +212,19 @@ export function predicateFromFilterCondition(
     return value === undefined ? predicate : { ...predicate, value }
 }
 
-const MAX_NESTING_DEPTH = DEFAULT_QUERY_BUDGET.maxPredicateDepth
-const MAX_CONDITIONS = DEFAULT_QUERY_BUDGET.maxPredicateNodes
+/** What one filter may be, before it is a query plan. `maxPredicateDepth` and `maxPredicateNodes` are the entity's `queryLimits`. */
+export interface FilterGroupLimits {
+  maxFilterValueBytes?: number
+  maxPredicateDepth?: number
+  maxPredicateNodes?: number
+}
 
 export function predicateFromFilterGroup(
   group: FilterGroup,
   allowedFields?: string[],
   fieldMetaMap?: Record<string, FilterFieldMeta>,
   depth = 0,
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   const state = { count: 0 }
   return parseFilterGroup(group, allowedFields, fieldMetaMap, depth, state, limits)
@@ -233,10 +236,10 @@ function parseFilterGroup(
   fieldMetaMap?: Record<string, FilterFieldMeta>,
   depth = 0,
   state: { count: number } = { count: 0 },
-  limits?: { maxFilterValueBytes?: number },
+  limits?: FilterGroupLimits,
 ): PredicateNode | undefined {
   if (!isRecord(group)) throw new ValidationError("Filter group must be an object")
-  if (depth > MAX_NESTING_DEPTH) throw new ValidationError("Filter nesting depth exceeds the maximum")
+  if (depth > (limits?.maxPredicateDepth ?? DEFAULT_QUERY_BUDGET.maxPredicateDepth)) throw new ValidationError("Filter nesting depth exceeds the maximum")
   if (group.logic !== undefined && group.logic !== "AND" && group.logic !== "OR") {
     throw new ValidationError("Filter group logic must be AND or OR")
   }
@@ -246,14 +249,15 @@ function parseFilterGroup(
   if (group.search !== undefined && typeof group.search !== "string") {
     throw new ValidationError("Filter search must be a string")
   }
+  const maxConditions = limits?.maxPredicateNodes ?? DEFAULT_QUERY_BUDGET.maxPredicateNodes
   const conditions: unknown[] = Array.isArray(group.conditions) ? group.conditions : []
 
   const predicates: PredicateNode[] = []
 
   if (conditions.length > 0) {
     for (const condition of conditions) {
-      if (++state.count > MAX_CONDITIONS) {
-        throw new ValidationError(`Filter condition count exceeds the maximum of ${MAX_CONDITIONS}`)
+      if (++state.count > maxConditions) {
+        throw new ValidationError(`Filter condition count exceeds the maximum of ${maxConditions}`)
       }
       if (isFilterGroup(condition)) {
         const nested = parseFilterGroup(condition, allowedFields, fieldMetaMap, depth + 1, state, limits)
@@ -303,12 +307,11 @@ export function searchToPredicate(
     : Predicate.or(...predicates)
 }
 
-export interface SearchLimits {
+export interface SearchLimits extends FilterGroupLimits {
   maxSearchBytes?: number
   maxSearchableColumns?: number
   minSearchChars?: number
   maxFilterJsonBytes?: number
-  maxFilterValueBytes?: number
 }
 
 function parseFiltersObject(filters: string, limits: SearchLimits): Record<string, unknown> {
@@ -389,8 +392,6 @@ export interface ParseSortOptions {
   maxBytes?: number
 }
 
-export const DEFAULT_MAX_SORT_KEYS = 3
-
 export function parseSortString(sorting?: string, options: ParseSortOptions = {}): SortSpec[] | undefined {
   if (!sorting) return undefined
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
@@ -402,7 +403,7 @@ export function parseSortString(sorting?: string, options: ParseSortOptions = {}
     throw new ValidationError("Invalid sorting JSON")
   }
   if (!Array.isArray(parsed)) throw new ValidationError("Sorting must be a JSON array")
-  const maxKeys = options.maxKeys ?? DEFAULT_MAX_SORT_KEYS
+  const maxKeys = options.maxKeys ?? DEFAULT_LIST_SORT_FIELDS
   if (parsed.length > maxKeys) throw new ValidationError(`Sorting supports at most ${maxKeys} keys`)
   return parsed.map((entry, index) => {
     if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {

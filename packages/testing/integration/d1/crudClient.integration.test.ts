@@ -4,6 +4,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { defineCrudClientSuite } from "../shared/crudClientSuite.js"
+import { defineCustomEndpointsSuite } from "../shared/customEndpoints.js"
 import { widgetDescriptor } from "../shared/crudOpenApi.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 
@@ -25,3 +26,4 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close() })
 
 defineCrudClientSuite("D1", { provider: () => provider, idempotencyPort: () => store })
+defineCustomEndpointsSuite("D1", { provider: () => provider, idempotencyPort: () => store })

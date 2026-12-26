@@ -4,21 +4,17 @@ import { check, foreignKey, index, integer, primaryKey, real, sqliteTable, text,
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../../drizzle-shared/frameworkSchema"
 
 /**
- * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
- * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
+ * The migrations of D1 (`migrations/d1/<domain>/<file>.sql`), as `<domain>/<file>`, in the order they are applied. Each file
+ * records the domain first and its own id last. See `resolveFrameworkDomains` for choosing domains.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes", "0016_audit_chain", "0017_tenant_fairness", "0018_audit_reason", "0019_approvals", "0020_machine_identity", "0021_webhooks", "0022_data_governance", "0023_trace_context", "0024_audit_coverage", "0025_notifications"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
  * lease, temporal and sequence stores use their names in their own SQL; the job, schedule, idempotency, audit, outbox and tag
  * generation stores take the `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and
- * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map). The reference migrations' fixture-only
- * tables (`framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`,
- * `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`) are not part of the framework schema.
- * The job progress table is `job_progress` (migration `0011`): the progress store fences its writes on the live claim of the `jobs` table.
- * The reference migration 0001 still creates the fixture tables `framework_j1_jobs` and `framework_job_progress` (a published migration never
- * drops a table); no store reads them any more, so the schema does not declare them.
+ * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map).
+ * The job progress table is `job_progress` (the `jobs` domain): the progress store fences its writes on the live claim of the `jobs` table.
  */
 export const D1_FRAMEWORK_TABLES = Object.freeze({
   workflows: "framework_workflows",
@@ -40,6 +36,8 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   temporalRevisions: "framework_temporal_revisions",
   temporalSnapshots: "framework_temporal_snapshots",
   sequences: "framework_sequences",
+  quotaWindows: "framework_quota_windows",
+  quotaReceipts: "framework_quota_receipts",
   serviceAccounts: "service_accounts",
   apiKeys: "api_keys",
   machineIdentityClaims: "machine_identity_claims",
@@ -74,7 +72,7 @@ const KINDS = sql.raw("kind IN ('created','updated','deleted','restored')")
  * Drizzle definitions of the D1 framework tables, matching the reference migrations column for column (names, types, nullability,
  * defaults, keys, indexes, foreign keys and checks). Include the tables in your drizzle-kit schema to have drizzle-kit manage them.
  * Drizzle cannot declare triggers: the `framework_temporal_heads_initial` and `framework_temporal_heads_transition` triggers of
- * reference migration `0001` must be added with a custom drizzle-kit migration (copy them from the file).
+ * the `temporal` migration and the ownership trigger of the `idempotency` one must be added with a custom drizzle-kit migration (copy them from the file).
  */
 export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) {
   const names = resolveFrameworkTableNames("D1", D1_FRAMEWORK_TABLES, options.tables)
@@ -418,6 +416,25 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAtMs),
   ])
 
+  const quotaWindows = sqliteTable(names.quotaWindows, {
+    bucket: text("bucket").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    quotaKey: text("quota_key").notNull(),
+    used: number("used").notNull(),
+    resetAtMs: number("reset_at_ms").notNull(),
+  }, (t) => [check(`${names.quotaWindows}_used_check`, sql.raw("used >= 0")), index(`${names.quotaWindows}_reset_idx`).on(t.resetAtMs)])
+
+  const quotaReceipts = sqliteTable(names.quotaReceipts, {
+    receiptKey: text("receipt_key").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    bucket: text("bucket").notNull(),
+    amount: number("amount").notNull(),
+    quotaLimit: number("quota_limit").notNull(),
+    used: number("used").notNull(),
+    resetAtMs: number("reset_at_ms").notNull(),
+    released: integer("released").notNull(),
+  }, (t) => [index(`${names.quotaReceipts}_reset_idx`).on(t.resetAtMs)])
+
   const sequences = sqliteTable(names.sequences, {
     scopeId: text("scope_id").notNull(),
     name: text("name").notNull(),
@@ -611,7 +628,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     wrapped: text("wrapped"),
   }, (t) => [primaryKey({ columns: [t.tenantId, t.subjectType, t.subjectId] })])
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, quotaWindows, quotaReceipts, serviceAccounts, apiKeys, machineIdentityClaims, webhookEndpoints, webhookDeliveries, notifications, notificationPreferences, approvals, approvalDecisions, schemaVersion, governanceHolds, governanceRequests, governanceSubjectKeys }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -637,6 +654,8 @@ export const xonavaTemporalHeads: D1FrameworkSchema["temporalHeads"] = defaults.
 export const xonavaTemporalRevisions: D1FrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
 export const xonavaTemporalSnapshots: D1FrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: D1FrameworkSchema["sequences"] = defaults.sequences
+export const xonavaQuotaWindows: D1FrameworkSchema["quotaWindows"] = defaults.quotaWindows
+export const xonavaQuotaReceipts: D1FrameworkSchema["quotaReceipts"] = defaults.quotaReceipts
 export const xonavaServiceAccounts: D1FrameworkSchema["serviceAccounts"] = defaults.serviceAccounts
 export const xonavaApiKeys: D1FrameworkSchema["apiKeys"] = defaults.apiKeys
 export const xonavaMachineIdentityClaims: D1FrameworkSchema["machineIdentityClaims"] = defaults.machineIdentityClaims

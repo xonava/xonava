@@ -2,10 +2,13 @@ import { guardIo } from "../operation/ioGuard"
 import { TEMPORAL_HISTORY_IO } from "../operation/ioPorts"
 import type { IoContext } from "../operation/deadline"
 import { systemClock, type Clock } from "../kernel/clock"
-import { ConfigurationError } from "../domain"
-import { assertEntityVersion } from "../serialization"
+import { ConfigurationError } from "../domain/errors"
+import { assertEntityVersion } from "../serialization/version"
 import { snapshotData } from "../kernel/snapshotData"
 import type { TemporalHistoryStore, TemporalReconstruction, TemporalResource, TemporalRevision, TemporalSnapshot } from "./types"
+
+const DEFAULT_MAX_REVISIONS = 10_000
+const DEFAULT_PAGE_SIZE = 250
 
 const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 // RegExp#test coerces its argument (["a"] and 5 would match), so identities must be checked as strings first.
@@ -35,7 +38,7 @@ export function validateTemporalSnapshot<TState extends Readonly<Record<string, 
 export async function reconstructAsOf<TState extends Readonly<Record<string, unknown>>>(store: TemporalHistoryStore<TState>, target: TemporalResource, asOf: Date, options: { maxRevisions?: number; pageSize?: number; io?: IoContext; clock?: Clock } = {}): Promise<TemporalReconstruction<TState>> {
   const guarded = guardIo(store, TEMPORAL_HISTORY_IO as never, { clock: options.clock ?? systemClock, ...(options.io !== undefined ? { io: options.io } : {}) })
   resource(target); if (!validDate(asOf)) throw new ConfigurationError("Temporal as-of timestamp is invalid: asOf must be a valid Date. Fix: pass a valid Date as the as-of time.")
-  const max = options.maxRevisions ?? 10_000, pageSize = options.pageSize ?? Math.min(250, max)
+  const max = options.maxRevisions ?? DEFAULT_MAX_REVISIONS, pageSize = options.pageSize ?? Math.min(DEFAULT_PAGE_SIZE, max)
   if (!Number.isSafeInteger(max) || max < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > max) throw new ConfigurationError("Temporal replay limits are invalid: maxRevisions and pageSize must be positive safe integers with pageSize at most maxRevisions. Fix: pass limits in that range, or omit them for the defaults.")
   const base = await guarded.latestSnapshot(target, asOf)
   let currentRevision = 0, currentState: TState | null = null, replayed = 0, cursor = 0

@@ -236,11 +236,11 @@ Two behaviours to know:
 
 ## 5. Jobs, schedules and workflows
 
-Jobs and schedules run under the `platform` or `system` scope kind, declared on the job definition and carried on the stored job. Jobs, schedules and workflows all keep the full `ExecutionScope`: a job enqueued under `{ kind: "platform", platformKey: "acme" }` reads back with that key (jobs and schedules store it in the `scope_key` column added by migration `0005_job_scope_key`; see [known limitations](../KNOWN-LIMITATIONS.md)), and workflow steps see it as `context.executionScope`.
+Jobs and schedules run under the `platform` or `system` scope kind, declared on the job definition and carried on the stored job. Jobs, schedules and workflows all keep the full `ExecutionScope`: a job enqueued under `{ kind: "platform", platformKey: "acme" }` reads back with that key (jobs and schedules store it in the `scope_key` column; see [known limitations](../KNOWN-LIMITATIONS.md)), and workflow steps see it as `context.executionScope`.
 
 ```ts
 // Jobs and schedules run under the same scope kinds. The stores keep the platformKey or systemKey
-// in the scope_key column (migration 0005_job_scope_key), so the key reads back exactly as enqueued.
+// in the scope_key column, so the key reads back exactly as enqueued.
 export const jobs = createJobRegistry()
 jobs.register({
   type: "announcements.expire",

@@ -12,7 +12,7 @@ import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations
 // Migration 0013 applied through the shipped files, in a throwaway database.
 const DATABASE = `lg_scope_width_${process.pid}`
 
-describe("MySQL: idempotency scopes longer than 255 characters (migration 0013)", () => {
+describe("MySQL: idempotency scopes longer than 255 characters", () => {
   const pool: Pool = mysqlPoolFor(DATABASE)
   const db = drizzle(pool)
   const store = createDrizzleMySqlIdempotencyStore<unknown>(db as never, mysqlIdempotency)
@@ -34,10 +34,9 @@ describe("MySQL: idempotency scopes longer than 255 characters (migration 0013)"
     await admin.end()
   })
 
-  it("widens the three idempotency scope columns to 512 and records the migration", async () => {
+  it("gives the three idempotency scope columns 512 characters", async () => {
     const columns = await rows("SELECT TABLE_NAME AS t, COLUMN_NAME AS c, CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ((TABLE_NAME = 'idempotency' AND COLUMN_NAME = 'scope') OR (TABLE_NAME IN ('jobs', 'outbox') AND COLUMN_NAME = 'idempotency_scope'))")
     expect(columns.map((row) => `${String(row.t)}.${String(row.c)}=${Number(row.n)}`).sort()).toEqual(["idempotency.scope=512", "jobs.idempotency_scope=512", "outbox.idempotency_scope=512"])
-    expect((await rows("SELECT 1 FROM xonava_schema_version WHERE migration_id = '0013_idempotency_scope_width'")).length).toBe(1)
   })
 
   it("writes and replays a tenant HTTP write scope built from UUID tenant, actor and subject ids", async () => {

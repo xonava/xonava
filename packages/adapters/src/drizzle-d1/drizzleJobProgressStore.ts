@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { ConfigurationError, ConflictError, FencedOutError } from "@xonava/core/domain"
 import { decodeStoredJobCheckpoint, validateJobProgress, validateJobProgressPrune, type JobProgress, type JobProgressFence, type JobProgressPort, type JobProgressPruneRequest, type JobProgressRetentionPort, type JobPruneResult } from "@xonava/core/execution"
@@ -17,7 +18,7 @@ export interface D1JobProgressFenceColumns {
   leaseExpiresAt: string
 }
 
-/** The shipped jobs table's columns (`migrations/d1/0010_remaining_framework_tables.sql`). */
+/** The shipped jobs table's columns (`migrations/d1/jobs`). */
 const DEFAULT_FENCE_COLUMNS: D1JobProgressFenceColumns = { id: "id", status: "status", workerId: "lease_owner", claimToken: "claim_token", attempt: "attempts", leaseExpiresAt: "lease_expires_at" }
 
 export interface DrizzleD1JobProgressStoreOptions {
@@ -105,4 +106,6 @@ export class DrizzleD1JobProgressStore implements JobProgressPort, JobProgressRe
     const result = await this.database.prepare(`DELETE FROM ${this.progress} WHERE job_id IN (SELECT p.job_id FROM ${this.progress} p WHERE NOT EXISTS (SELECT 1 FROM ${this.jobs} j WHERE j.${this.fence.id}=p.job_id AND j.${this.fence.status} IN ('pending','retrying','running')) AND ${notHeld(D1_HOLD_TABLES, this.tenantColumn === undefined ? "any" : { tenant: `(SELECT hj.${this.tenantColumn} FROM ${this.jobs} hj WHERE hj.${this.fence.id}=p.job_id)` })} LIMIT ?)`).bind(limit).run()
     return { deleted: result.meta?.changes ?? 0 }
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }

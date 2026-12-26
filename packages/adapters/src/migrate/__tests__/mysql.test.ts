@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { createMySqlSchemaMigrator, MYSQL_LOCK_NAME_SQL, type MySqlMigrationConnection } from "../mysql"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "../../drizzle-mysql/schema/frameworkSchema"
+import { FRAMEWORK_DOMAINS } from "../../drizzle-shared/frameworkDomains"
+import { recordsOf } from "../classify"
 import { mysqlStatements, readShippedMigration } from "../sources"
 
-interface Script { locked?: number; unlockFails?: boolean; failOn?: string; recorded: string[] | null; probe: boolean; log: string[]; released: string[] }
+const ALL = recordsOf(MYSQL_FRAMEWORK_MIGRATIONS)
+
+interface Script { locked?: number; unlockFails?: boolean; failOn?: string; recorded: string[] | null; log: string[]; released: string[] }
 
 function pool(script: Script) {
   return {
@@ -15,10 +19,10 @@ function pool(script: Script) {
           if (sql.includes("GET_LOCK")) return [[{ locked: "locked" in script ? script.locked : 1 }]]
           if (sql.includes("RELEASE_LOCK")) { if (script.unlockFails === true) throw new Error("release failed"); return [[{}]] }
           if (sql.includes("information_schema.TABLES") && values?.[1] === "xonava_schema_version") return [script.recorded === null ? [] : [{ present: 1 }]]
-          if (sql.includes("information_schema.TABLES")) return [script.probe ? [{ present: 1 }] : []]
+          if (sql.includes("information_schema.TABLES")) return [[]]
           if (sql.startsWith("SELECT migration_id")) return [(script.recorded ?? []).map((id) => ({ migration_id: id }))]
           if (script.failOn !== undefined && mysqlStatements(readShippedMigration("mysql", script.failOn, MYSQL_FRAMEWORK_MIGRATIONS)).includes(sql)) throw new Error(`injected ${script.failOn}`)
-          const inserted = /INSERT IGNORE INTO xonava_schema_version/.test(sql) ? MYSQL_FRAMEWORK_MIGRATIONS.filter((id) => sql.includes(`'${id}'`)) : []
+          const inserted = /INSERT IGNORE INTO xonava_schema_version/.test(sql) ? [...MYSQL_FRAMEWORK_MIGRATIONS, ...FRAMEWORK_DOMAINS].filter((id) => sql.includes(`'${id}'`)) : []
           if (inserted.length > 0) script.recorded = [...new Set([...(script.recorded ?? []), ...inserted])]
           if (sql.startsWith("CREATE TABLE IF NOT EXISTS xonava_schema_version")) script.recorded = script.recorded ?? []
           return [[]]
@@ -29,7 +33,7 @@ function pool(script: Script) {
     },
   }
 }
-const script = (overrides: Partial<Script> = {}): Script => ({ recorded: null, probe: false, log: [], released: [], ...overrides })
+const script = (overrides: Partial<Script> = {}): Script => ({ recorded: null, log: [], released: [], ...overrides })
 
 describe("MySQL schema migrator over a scripted connection", () => {
   it("rejects an unsafe database name", () => {
@@ -37,7 +41,7 @@ describe("MySQL schema migrator over a scripted connection", () => {
   })
 
   it("switches to the named database first and gives the connection back after a status", async () => {
-    const s = script({ recorded: [...MYSQL_FRAMEWORK_MIGRATIONS], probe: true })
+    const s = script({ recorded: [...ALL] })
     expect(await createMySqlSchemaMigrator({ pool: pool(s), database: "app" }).status()).toMatchObject({ dialect: "mysql", state: "current" })
     expect(s.log[0]).toBe("USE `app`")
     expect(s.log.some((sql) => sql.includes("GET_LOCK"))).toBe(false)
@@ -45,12 +49,12 @@ describe("MySQL schema migrator over a scripted connection", () => {
   })
 
   it("takes the named lock before the first statement, applies statement by statement and releases the lock before the connection", async () => {
-    const s = script({ recorded: MYSQL_FRAMEWORK_MIGRATIONS.slice(0, 19) as string[], probe: true })
-    const result = await createMySqlSchemaMigrator({ pool: pool(s) }).apply()
-    expect(result).toMatchObject({ applied: true, migrations: ["0020_approvals", "0021_machine_identity", "0022_webhooks", "0023_data_governance", "0024_trace_context", "0025_audit_coverage", "0026_notifications"] })
+    const s = script({ recorded: ["base", "base/0001_baseline"] })
+    const result = await createMySqlSchemaMigrator({ pool: pool(s), domains: ["approvals"] }).apply()
+    expect(result).toMatchObject({ applied: true, migrations: ["legal-holds/0001_baseline", "approvals/0001_baseline"] })
     expect(s.log[0]).toContain("GET_LOCK")
     expect(s.log[0]).toContain(MYSQL_LOCK_NAME_SQL)
-    expect(s.log.some((sql) => sql.startsWith("CREATE TABLE IF NOT EXISTS approval_proposals "))).toBe(true)
+    expect(s.log.some((sql) => sql.startsWith("CREATE TABLE IF NOT EXISTS `approval_proposals` "))).toBe(true)
     expect(s.log.at(-1)).toContain("RELEASE_LOCK")
     expect(s.released).toEqual(["release"])
   })
@@ -62,21 +66,21 @@ describe("MySQL schema migrator over a scripted connection", () => {
 
   it("is refused, running nothing else, when GET_LOCK does not return 1", async () => {
     for (const locked of [0, null as unknown as number]) {
-      const s = script({ locked, recorded: [], probe: false })
+      const s = script({ locked, recorded: [] })
       expect(await createMySqlSchemaMigrator({ pool: pool(s) }).apply()).toMatchObject({ applied: false, reason: "SCHEMA_LOCKED", migrations: [] })
       expect(s.log.some((sql) => sql.includes("RELEASE_LOCK") || sql.startsWith("CREATE"))).toBe(false)
     }
   })
 
   it("stops at the failing statement, names its migration, and releases the lock", async () => {
-    const s = script({ failOn: "0002_workflow_signal_buffering" })
+    const s = script({ failOn: "legal-holds/0001_baseline" })
     const result = await createMySqlSchemaMigrator({ pool: pool(s) }).apply()
-    expect(result).toMatchObject({ applied: false, reason: "MIGRATION_FAILED", failed: { id: "0002_workflow_signal_buffering" }, migrations: ["0001_framework"] })
+    expect(result).toMatchObject({ applied: false, reason: "MIGRATION_FAILED", failed: { id: "legal-holds/0001_baseline" }, migrations: ["base/0001_baseline"] })
     expect(s.log.at(-1)).toContain("RELEASE_LOCK")
   })
 
   it("destroys a connection whose named lock could not be released", async () => {
-    const s = script({ unlockFails: true, recorded: [...MYSQL_FRAMEWORK_MIGRATIONS], probe: true })
+    const s = script({ unlockFails: true, recorded: [...ALL] })
     await createMySqlSchemaMigrator({ pool: pool(s) }).apply()
     expect(s.released).toEqual(["destroy"])
   })

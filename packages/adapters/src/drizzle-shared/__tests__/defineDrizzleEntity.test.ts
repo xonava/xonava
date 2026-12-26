@@ -258,7 +258,7 @@ describe("defineDrizzleEntity: result and registration", () => {
     filterableColumns: ["name"],
     sortableColumns: ["name"],
     listDefaults: { sortColumn: "name" },
-    queryLimits: { maxOffset: 100 },
+    queryLimits: { maxCount: 100 },
     crud: { create: { transformInput: async ({ input }: { input: { name: string } }) => input } },
   }
 

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { MAX_LIST_PAGE_SIZE } from "@xonava/core/entity"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -17,7 +18,7 @@ import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../
 import type {
   CrudScopeConfig,
   ScopedFrameworkValidatedContext,
-} from "../createFrameworkWriteHandler"
+} from "../writeRoute"
 import type { FilterFieldMeta } from "@xonava/core/domain"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 
@@ -96,8 +97,8 @@ export interface AuditConfig {
 }
 export type ListDefaults = { sortColumn?: string; sortDesc?: boolean }
 export type ListPaginationConfig =
-  | ({ strategy: "offset" } & import("./listTotals").ListTotalsSettings)
-  | { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
+  | ({ strategy: "offset" } & import("@xonava/core/entity").ListPaginationSettings)
+  | import("@xonava/core/entity").EntityPageSizeConfig & { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
 export type OptimisticConcurrencyConfig<TRow extends SelectableRow> = {
   versionField?: keyof TRow & string
 }
@@ -120,8 +121,6 @@ export type ResolveReadPersistence = (args: {
 }) => Promise<ResolvedReadPersistence>
 
 export type EntityQueryLimitsWithBytes = import("@xonava/core/entity").EntityQueryLimits & {
-  maxFilterJsonBytes?: number
-  maxSortJsonBytes?: number
   maxFilterValueBytes?: number
 }
 
@@ -141,13 +140,14 @@ export interface CrudOptions<
   policy: CapabilityCheckConfig
   cache: { enabled?: boolean } & import("@xonava/core/entity").EntityCacheConfig
   getCacheAdapter: () => Promise<CacheAdapter>
-  getRateLimitStore?: () => Promise<import("@xonava/core/rate-limit").RateLimitStore>
   createPersistence: (context: RequestContext) => PersistenceProvider
   auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities: RuntimeCapabilities
   validation?: ValidationSchemas
   rateLimit?: RateLimitConfigs
+  /** The entity's flag and quota per enabled route, bound to the runtime's services. */
+  gates?: Partial<Record<keyof CrudRoutesConfig, import("../routeGates").RouteGates>>
   crud?: CrudLifecycle<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>
   routes?: Partial<CrudRoutesConfig>
   audit?: AuditConfig
@@ -191,12 +191,12 @@ export const MAX_LIST_PAGE = 1_000_000
 
 export const defaultListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_LIST_PAGE).optional(),
-  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  pageSize: z.coerce.number().int().min(1).max(MAX_LIST_PAGE_SIZE).optional(),
   sorting: z.string().max(64 * 1024).optional(),
   filters: z.string().max(64 * 1024).optional(),
   cursor: z.string().max(32 * 1024).optional(),
   before: z.string().max(32 * 1024).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIST_PAGE_SIZE).optional(),
   fields: z.string().max(16 * 1024).optional(),
 })
 export const defaultIdParams = z.object({ id: z.string().uuid() }).strict()
@@ -236,22 +236,17 @@ export type CrudShared<
   /** The tags a cached read depends on; a detail read passes the row id. */
   buildReadTags: (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => string[]
   /** The live signal of this entity's write handlers; present when the entity opted in. */
-  writeLive?: import("../createFrameworkWriteHandler").WriteHandlerLive<unknown>
+  writeLive?: import("../writeRoute").WriteHandlerLive<unknown>
   resolveDefaultSort: () =>
     import("@xonava/core/query").SortSpec[] | undefined
-  enforceReadRateLimit: (
-    route: "list" | "detail",
-    config:
-      import("@xonava/core/entity").EntityRateLimitSetting | undefined,
-    request: Request,
-    context: RequestContext
-  ) => Promise<void>
+  /** Admission of the list and the detail route. */
+  admitRead: import("./readAdmission").AdmitRead
+  /** The read permission of this entity for a request that reaches it through another route. */
   enforceReadAccess: (
-    request: Request | undefined,
     context: RequestContext,
     /** Present for a public route: the read runs as the anonymous principal under the declared public policies. */
     publicAccess?: import("./publicRead").PublicReadAccess,
-  ) => Promise<import("../../server").AbacBundle | undefined>
+  ) => Promise<import("../../server").AbacBundle>
   buildReadScope: (bundle: import("../../server").AbacBundle | undefined) => {
     filter:
       import("@xonava/core/domain").PredicateNode | undefined

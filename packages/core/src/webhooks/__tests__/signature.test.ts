@@ -13,7 +13,7 @@ const vector = {
 const bytes = (text: string) => new TextEncoder().encode(text)
 const at = (seconds: number) => new Date(seconds * 1000)
 const verify = (headers: Headers | Record<string, string>, body: string, secrets: string[], now = at(vector.timestamp)) =>
-  standardWebhookVerifier.verify({ headers: new Headers(headers), body: bytes(body), secrets, now, toleranceSeconds: 300 })
+  standardWebhookVerifier.verify({ headers: new Headers(headers), body: bytes(body), secrets, now, toleranceMs: 300_000 })
 
 describe("Standard Webhooks signatures", () => {
   it("matches the published test vector", () => {

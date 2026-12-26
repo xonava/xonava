@@ -9,7 +9,7 @@ export const WEBHOOK_ID_HEADER = "webhook-id"
 export const WEBHOOK_TIMESTAMP_HEADER = "webhook-timestamp"
 export const WEBHOOK_SIGNATURE_HEADER = "webhook-signature"
 export const WEBHOOK_SECRET_PREFIX = "whsec_"
-export const DEFAULT_WEBHOOK_TOLERANCE_SECONDS = 300
+export const DEFAULT_WEBHOOK_TOLERANCE_MS = 300_000
 /** Signatures one request may carry, and secrets one check may try. */
 const MAX_SIGNATURES = 16
 const MAX_ID_LENGTH = 255
@@ -77,7 +77,7 @@ export interface WebhookVerificationRequest {
   readonly body: Uint8Array
   readonly secrets: readonly string[]
   readonly now: Date
-  readonly toleranceSeconds: number
+  readonly toleranceMs: number
 }
 
 /** Another provider's signature scheme. Return null for every failure, without saying why. */
@@ -90,14 +90,14 @@ export interface WebhookVerifier {
  * timestamp then fails its own format, and a repeated signature header matches no signature.
  */
 export const standardWebhookVerifier: WebhookVerifier = {
-  verify({ headers, body, secrets, now, toleranceSeconds }) {
+  verify({ headers, body, secrets, now, toleranceMs }) {
     const id = headers.get(WEBHOOK_ID_HEADER) ?? ""
     const timestamp = headers.get(WEBHOOK_TIMESTAMP_HEADER) ?? ""
     const signatures = (headers.get(WEBHOOK_SIGNATURE_HEADER) ?? "").split(" ")
     if (!validId(id) || id.includes(",") || id.includes(".") || !/^\d{1,12}$/.test(timestamp) || signatures.length > MAX_SIGNATURES) return null
     // Every entry must be `version,base64`: a second signature header arrives comma-joined and fails here.
     if (!signatures.every((signature) => /^[a-z0-9]{1,8},[A-Za-z0-9+/]+={0,2}$/.test(signature))) return null
-    if (Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) > toleranceSeconds) return null
+    if (Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) * 1000 > toleranceMs) return null
     const content = signedContent(id, timestamp, body)
     let matched = false
     for (const secret of secrets) {

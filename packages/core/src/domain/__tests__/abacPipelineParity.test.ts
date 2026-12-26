@@ -214,7 +214,8 @@ describe("per-bundle memoisation does not change a decision", () => {
         expect(expected.allowed).toBe(evaluatePredicateTruth(record, buildActionScope({ bundle: warm, action: "read" }).filter) === true)
       }
     }
-  })
+  // Many generated cases: a second alone, longer when every package tests at once.
+  }, 60_000)
 
   it("computes a verified bundle's action policies and scope once, and never shares them across bundles or actions", async () => {
     const make = () => createAbacBundle({ provider: { resolve: async () => [policy("p1", "allow", 1, "status", "open")] }, mode: "tenant", moduleKey: "tenant.patients", context, catalog })
@@ -319,6 +320,27 @@ describe("createAbacBundleCache", () => {
     const later = await cache.create(base(p, { at: new Date("2030-01-01T00:00:00Z") }))
     expect(later).not.toBe(a)
     expect(cache.size).toBe(5)
+  })
+
+  it("without a fixed time, stops serving a policy whose window closed and serves one whose window opened", async () => {
+    vi.useFakeTimers({ now: new Date("2026-06-01T12:00:00Z"), toFake: ["Date"] })
+    try {
+      const cache = createAbacBundleCache()
+      const ends = policy("ends", "allow", 1, "status", "open")
+      const starts = policy("starts", "allow", 1, "status", "closed")
+      const p = provider(() => [
+        { ...ends, source: { ...ends.source, endsAt: "2026-06-01T13:00:00Z" } },
+        { ...starts, source: { ...starts.source, startsAt: "2026-06-01T13:00:01Z" } },
+      ])
+      const before = await cache.create(base(p))
+      expect(before.policies.map((entry) => entry.source.policyId)).toEqual(["ends"])
+      vi.setSystemTime(new Date("2026-06-01T13:00:00Z"))
+      expect(await cache.create(base(p))).toBe(before)
+      vi.setSystemTime(new Date("2026-06-01T13:00:01Z"))
+      expect((await cache.create(base(p))).policies.map((entry) => entry.source.policyId)).toEqual(["starts"])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("matches the uncached result on random policy sets, including the decisions drawn from it", async () => {

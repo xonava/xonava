@@ -5,22 +5,16 @@
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { join } from "node:path"
+import { installPacked, packPackages, root } from "./packedPackages.mjs"
 
-const root = resolve(fileURLToPath(new URL("../..", import.meta.url)))
 const example = process.argv[2] ?? "hono-postgres"
 const exampleRoot = join(root, "examples", example)
 const work = mkdtempSync(join(tmpdir(), "xonava-installed-"))
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, stdio: "inherit", env: process.env })
 
 try {
-  const tarballs = {}
-  mkdirSync(join(work, "tarballs"))
-  for (const name of ["core", "adapters", "testing"]) {
-    const out = execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", join(work, "tarballs"), "--json"], { cwd: join(root, "packages", name), encoding: "utf8" })
-    tarballs[`@xonava/${name}`] = `file:${join(work, "tarballs", JSON.parse(out)[0].filename)}`
-  }
+  const tarballs = packPackages(["core", "adapters", "testing"], join(work, "tarballs"))
   const app = join(work, "app")
   mkdirSync(app)
   for (const entry of ["src", "test", "migrations", "scripts", "tsconfig.json", "tsconfig.build.json", "vitest.config.ts"]) {
@@ -35,7 +29,7 @@ try {
   // @xonava/adapters depends on @xonava/core by version: take it from the tarball too.
   manifest.overrides = { "@xonava/core": tarballs["@xonava/core"] }
   writeFileSync(join(app, "package.json"), JSON.stringify(manifest, null, 2))
-  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], app)
+  installPacked(app)
   run("npx", ["tsc", "-p", "tsconfig.json", "--noEmit"], app)
   run("npm", ["run", "test:example"], app)
   console.log(`installed example verified: ${example} typechecks and passes its tests against the packed packages`)

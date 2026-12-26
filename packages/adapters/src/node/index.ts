@@ -7,6 +7,9 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { ShutdownCoordinator, ShutdownReport } from "@xonava/core/execution"
 
+const DEFAULT_FORCE_EXIT_MS = 2_000
+const DEFAULT_EXIT_AFTER_MS = 10_000
+
 /**
  * Registers a `node:http` (or `node:https`) server, including the one under Express or Fastify (`app.server`). Once the
  * shutdown starts every response asks its client to close the connection, so keep-alive clients move to another process
@@ -69,8 +72,8 @@ export interface ShutdownSignalOptions {
  */
 export function installShutdownSignals(shutdown: ShutdownCoordinator, options: ShutdownSignalOptions = {}): () => void {
   const target: ShutdownProcess = options.process ?? process
-  const forceExitMs = options.forceExitMs ?? 2_000
-  const exitAfterMs = options.exitAfterMs ?? 10_000
+  const forceExitMs = options.forceExitMs ?? DEFAULT_FORCE_EXIT_MS
+  const exitAfterMs = options.exitAfterMs ?? DEFAULT_EXIT_AFTER_MS
   for (const [name, value] of [["forceExitMs", forceExitMs], ["exitAfterMs", exitAfterMs]] as const) {
     if (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) throw new ConfigurationError(`Shutdown ${name} must be a whole number of milliseconds from 0 to 2147483647. Fix: pass a valid ${name}, or remove it.`)
   }

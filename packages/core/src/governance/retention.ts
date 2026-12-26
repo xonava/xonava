@@ -1,9 +1,11 @@
-import { ValidationError } from "../domain"
+import { ValidationError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { RetentionPrune } from "../execution/retentionRunner"
 import { pruneCountOf } from "../operation/pruneCount"
 import type { LegalHoldStore } from "./holds"
 import { actOnRow, deletesRow, governedEntities, rowHeld, rowId, rowsAfter, type Governed, type GovernedEntity, type TenantPersistence } from "./rows"
+
+const DEFAULT_PRUNE_LIMIT = 100
 
 const DAY_MS = 86_400_000
 /** Rows read per page; an `in`-free keyset read, so it stays far below D1's 100 bound values. */
@@ -33,7 +35,7 @@ export interface BusinessRetentionOptions {
  * each tenant in primary key order; what it acted on is no longer due (deleted, or already anonymized), so a run that stops
  * anywhere is resumed by the next one. Held rows are passed over.
  */
-export function createBusinessRetentionPrunes(options: BusinessRetentionOptions, limit = 100): readonly RetentionPrune[] {
+export function createBusinessRetentionPrunes(options: BusinessRetentionOptions, limit = DEFAULT_PRUNE_LIMIT): readonly RetentionPrune[] {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new ValidationError("Business retention limit must be a positive integer")
   const now = options.now ?? (() => new Date())
   return governedEntities(options.entities).filter((governed) => governed.governance.retention !== undefined).map((governed): RetentionPrune => {
