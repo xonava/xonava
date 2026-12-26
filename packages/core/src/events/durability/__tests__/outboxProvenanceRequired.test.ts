@@ -3,9 +3,10 @@ import { ConfigurationError } from "../../../domain/errors"
 import { encodeExecutionScopeId } from "../../../domain/executionScope"
 import type { DurableAuthorityProvenanceV1 } from "../../../domain"
 import {
-  assertOutboxRecordClassified, createDurableOutboxRecord, createEnvelopeFromOutboxRecord, createInternalOutboxRecord, isInternalOutboxRecord,
+  assertOutboxRecordClassified, createDurableOutboxRecord, createInternalOutboxRecord, isInternalOutboxRecord,
   normalizeOutboxRecord, type NewDurableOutboxRecord, type NewInternalOutboxRecord, type ClassifiedNewOutboxRecord, type OutboxRecord,
 } from "../outbox"
+import { createEnvelopeFromOutboxRecord } from "../outboxEnvelope"
 
 const scope = { kind: "tenant", tenantId: "t1" } as const
 const scopeId = encodeExecutionScopeId(scope)

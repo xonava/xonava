@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { createEventEnvelope } from "../eventEnvelope"
-import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope, normalizeOutboxRecord, type OutboxRecord } from "../durability/outbox"
+import { normalizeOutboxRecord, type OutboxRecord } from "../durability/outbox"
+import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope } from "../durability/outboxEnvelope"
 import { ConfigurationError } from "../../domain/errors"
 import { encodeExecutionScopeId } from "../../domain/executionScope"
 

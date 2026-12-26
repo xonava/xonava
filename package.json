@@ -58,6 +58,7 @@
     "lint:examples": "npm run lint:example --workspaces --if-present",
     "test:examples": "npm run test:example -w @xonava-examples/hono-postgres -w @xonava-examples/cloudflare-d1",
     "test:examples:installed": "node scripts/verification/verifyInstalledExample.mjs",
+    "test:examples:standalone": "node scripts/verification/verifyStandaloneExamples.mjs",
     "test:integration:pg": "npm run test:integration:pg -w @xonava/testing",
     "test:integration:d1": "npm run test:integration:d1 -w @xonava/testing",
     "test:integration:libsql": "npm run test:integration:libsql -w @xonava/testing",

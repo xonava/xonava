@@ -40,7 +40,7 @@ export class D1AtomicLeaseBackend implements AtomicLeaseBackend {
       const statement = row
         ? this.database.prepare(`UPDATE ${this.table} SET lease = ?, revision = revision + 1 WHERE resource_key = ? AND revision = ?`).bind(encoded, key, row.revision)
         : this.database.prepare(`INSERT OR IGNORE INTO ${this.table} (resource_key, lease, revision) VALUES (?, ?, 1)`).bind(key, encoded)
-      const [result] = await this.database.batch<D1Result>([statement])
+      const [result] = await this.database.batch([statement])
       if ((result?.meta?.changes ?? 0) === 1) return outcome.result as T
     }
     throw new Error("D1 lease transition exceeded retry budget")

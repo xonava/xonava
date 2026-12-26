@@ -68,5 +68,10 @@ test("a standalone bundle that pulls in another domain, or nothing, is refused",
   assert.deepEqual(foreignDomainFailures("rate-limit", good, STANDALONE_BUNDLES["rate-limit"]), [])
   const seeded = await bundledFiles(`import { enforceRateLimit } from "@xonava/core/rate-limit"\nimport { CacheService } from "@xonava/core/cache"\nexport const x = [enforceRateLimit, CacheService]`, coreRoot)
   assert.match(foreignDomainFailures("rate-limit", seeded, STANDALONE_BUNDLES["rate-limit"]).join("\n"), /the rate-limit bundle contains cache\/cache\.ts, which belongs to another domain/)
+  // A single allowed file does not open its folder.
+  const outbox = [`import { deliverOutboxMessage } from "@xonava/core/events"`, `export const x = [deliverOutboxMessage`]
+  assert.deepEqual(foreignDomainFailures("outbox", await bundledFiles(`${outbox[0]}\n${outbox[1]}]`, coreRoot), STANDALONE_BUNDLES.outbox), [])
+  const jobs = await bundledFiles(`${outbox[0]}\nimport { createJobRegistry } from "@xonava/core/execution"\n${outbox[1]}, createJobRegistry]`, coreRoot)
+  assert.match(foreignDomainFailures("outbox", jobs, STANDALONE_BUNDLES.outbox).join("\n"), /the outbox bundle contains execution\/jobRegistry\.ts/)
   assert.deepEqual(foreignDomainFailures("empty", await bundledFiles(`export const x = 1`, coreRoot), []), ["the empty bundle contains no core code, so it proves nothing"])
 })

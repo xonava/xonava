@@ -32,19 +32,7 @@ These need no database:
 | [Query checks](#query-checks) | `query` | A filter, a sort, a page |
 | [Live updates](#live-updates) | `live` | A message bus |
 
-These also need a database, its adapter and the framework's tables. Their own guides show how:
-
-| Domain | Import from `@xonava/core/` | Guide |
-| --- | --- | --- |
-| Events, outbox, audit, idempotency | `events` | [Events and workflows](events-and-workflows.md) |
-| Jobs and schedules | `execution` | [Events and workflows](events-and-workflows.md) |
-| Workflows | `workflow` | [Events and workflows](events-and-workflows.md) |
-| Files | `storage`, `object-store` | [Durable uploads](durable-uploads.md) |
-| Notifications | `notifications` | [Notifications](notifications.md) |
-| Webhooks | `webhooks` | [Webhooks](webhooks.md) |
-| Service accounts and API keys | `machine-identity` | [Machine identity](machine-identity.md) |
-| Approvals | `approval` | [Approvals](approvals.md) |
-| Number sequences, history of a row | `sequence`, `temporal` | [Export reference](../reference/package-exports.md) |
+Audit, idempotency, outbox, jobs, schedules, workflows, number sequences, the history of a row, files, notifications, webhooks, API keys and approvals must remember things, so they need a database. See [use one domain with a database](use-one-domain-with-a-database.md): one complete program for each.
 
 ## Rate limit
 

@@ -76,6 +76,8 @@ Call `notify` inside the operation that does the work. The notification and the 
 - **PostgreSQL and MySQL:** in `execute` of a mutation.
 - **D1, and any operation with `atomicity: { kind: "atomic-batch" }`:** in `prepare` of an operation with `commands: "semantic"`.
   Register the table with the provider first: `registerNotificationEntities(registry, schema)`.
+- **No operation at all:** in a script or another framework, pass `createCallerContext({ scope, principal })`. The notification is
+  written at once. This works for types with only the inbox. See [use one domain with a database](use-one-domain-with-a-database.md#notifications).
 
 You choose the recipients, at most 100 a call. Use principal ids of the operation's scope: the framework cannot know who
 belongs to a tenant. To reach more people, enqueue a job that calls `notify` once per page of them, with the same `dedupeKey`.

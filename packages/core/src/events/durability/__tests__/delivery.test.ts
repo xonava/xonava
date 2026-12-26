@@ -11,7 +11,8 @@ import { consumeInboxMessage, createInboxRecord, deliverOutboxMessage } from "..
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "../outboxStore"
 import { defineConsumer } from "../../consumerDefinition"
-import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope, type OutboxRecord } from "../outbox"
+import type { OutboxRecord } from "../outbox"
+import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope } from "../outboxEnvelope"
 import { ConfigurationError, ConflictError, StaleClaimError, ValidationError, RetryablePersistenceError } from "../../../domain/errors"
 import type { EventEnvelope } from "../../eventEnvelope"
 
