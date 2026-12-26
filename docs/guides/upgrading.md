@@ -214,6 +214,21 @@ What else changed:
 
 If you run the SQL files with your own tool, do the adoption with the migrator once, then point your tool at the new files.
 
+Then change what 0.15.0 breaks:
+
+| Before | Now |
+|--------|-----|
+| `createFrameworkWriteHandler({ ... })` | `defineMutation({ ... })`, then `createMutationHandler(runtime, mutation)` ([custom endpoints](custom-endpoints.md#a-custom-write)) |
+| `validation`, `resolveInput`, `resolveExistingRecord`, `resolveResourceIdentity`, `recoverCommittedResponse`, `definition` | `contract`, `toInput`, `loadExisting`, `resource`, `recover`, `operation` |
+| `invalidateTags` and `live.changed` on a custom write | `changes` |
+| `getRateLimitStore` on a custom write | `adapterDeps.getRateLimitStore` |
+| A route binding under the name of the action | `bindRoute(runtime, mutation)`, or `createApplication` |
+| An empty list or relation for a caller whom no policy lets read | 403 |
+| A missing idempotency or rate-limit store failed on the first request | Refused at startup |
+| Two operations with one action shared an `Idempotency-Key` | The second is refused with 409 |
+
+The keys of the rate limits changed, so running counters start again once.
+
 ### Upgrading to 0.14.0: from 0.13.x
 
 Apply one migration before deploying; the schema version check lists it. It creates `framework_notifications` and

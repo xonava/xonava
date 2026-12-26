@@ -12,7 +12,7 @@ import { createTenantScopedPersistenceProvider, type PersistenceProvider } from 
 import type { RateLimitConfig, RateLimitStore } from "@xonava/core/rate-limit"
 import { z } from "zod"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { createFrameworkWriteHandler, type CrudScopeConfig, type WriteHandlerLive } from "./createFrameworkWriteHandler"
+import { createWriteRoute, type CrudScopeConfig, type WriteHandlerLive } from "./writeRoute"
 import { invalidateEntityCache } from "./entityLive"
 import { admitModuleAction, resolveEndpointRequestContext } from "./customEndpoint"
 import { frameworkJson } from "./handleFrameworkCoreError"
@@ -127,7 +127,7 @@ export function createApprovalHandlers(options: ApprovalHandlerOptions): Approva
       ...(name === "propose" ? { toResponse: (view: unknown) => frameworkJson(view, { status: 201 }) } : {}),
     }
     writeRunners.set(args, (context, input) => run(context, input as never))
-    return createFrameworkWriteHandler(args as unknown as Parameters<typeof createFrameworkWriteHandler>[0])
+    return createWriteRoute(args as unknown as Parameters<typeof createWriteRoute>[0])
   }
 
   function read(name: "get" | "list", run: (environment: OperationEnvironment, request: Request, context?: { params?: Promise<unknown> }) => Promise<unknown>): Handler {

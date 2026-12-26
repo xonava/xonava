@@ -17,7 +17,7 @@ import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } fr
 
 export type Order = { id: string; tenantId: string; owner: string; title: string; version: number }
 /** One process, so what it holds in memory is shared by everyone there is. */
-class SharedCache extends InMemoryCacheAdapter { override readonly capabilities = { tagGenerationConsistency: "linearizable", coherenceScope: "shared", generationsDecideValidity: true } as never }
+export class SharedCache extends InMemoryCacheAdapter { override readonly capabilities = { tagGenerationConsistency: "linearizable", coherenceScope: "shared", generationsDecideValidity: true } as never }
 /** What a user may read: every row, their own rows, or nothing. Everyone who may read may also write. */
 export type Right = "all" | "own" | "none"
 

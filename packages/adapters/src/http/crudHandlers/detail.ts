@@ -22,7 +22,7 @@ import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/co
 import type { ReadSourceReport } from "@xonava/core/query"
 import { writeReadAudit } from "./readAudit"
 import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./readConsistency"
-import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor } from "./publicRead"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { listCacheScope } from "./list"
 import type { CrudShared, SelectableRow } from "./types"
@@ -31,7 +31,6 @@ import {
   deriveSecurityCachePartition,
   getRequestIp,
   assertCrudRouteBinding,
-  normalizeCrudRequest,
   routeCacheOf,
   toCrudReadContext,
   withScopedPersistence,
@@ -65,25 +64,8 @@ export function createDetailHandler<
       // Validated before anything is read: a path outside the allowlist or over the include budget fails the request.
       const includePlan = resolveRequestedIncludes(options.includes, "detail", new URL(request.url).searchParams.getAll("include"))
       const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
-      const requestContext = await normalizeCrudRequest({
-        request,
-        routeKey: "detail",
-        normalization: options.requestNormalization,
-        expectPublic: publicRoute,
-        requestId: requestMetadata.requestId,
-        correlationId: requestMetadata.correlationId,
-        pathParameters: { id },
-        metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
-      })
-      const publicAccess = publicRoute ? await resolvePublicReadAccess(options, "detail") : undefined
-      const abacBundle = await shared.enforceReadAccess(request, requestContext, publicAccess)
+      const { context: requestContext, bundle: abacBundle, publicAccess } = await shared.admitRead("detail", { request, metadata: requestMetadata, publicRoute, pathParameters: { id } })
       const readScope = shared.buildReadScope(abacBundle)
-      await shared.enforceReadRateLimit(
-        "detail",
-        options.rateLimit?.detail,
-        request,
-        requestContext
-      )
       const basePersistence = options.createPersistence(requestContext)
       // A read that declares a class is routed to the source that proves it, when the application configured a router; the
       // selection must be one core issued.

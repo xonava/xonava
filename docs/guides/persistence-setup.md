@@ -39,7 +39,7 @@ import { createPgSchemaMigrator } from "@xonava/adapters/migrate"
 import { Pool } from "pg"
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
-const domains = ["jobs", "audit"]
+const domains = ["jobs", "audit"] as const
 
 export const migrator = createPgSchemaMigrator({ pool, domains })
 export const schemaCheck = createPgFrameworkSchemaCheck(pool, { datasourceKey: "primary", domains })

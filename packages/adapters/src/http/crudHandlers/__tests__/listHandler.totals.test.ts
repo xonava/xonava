@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { Predicate } from "@xonava/core/domain"
 import { createListHandler } from "../list"
 import { allowAllAbacBundle } from "../../__tests__/canonicalRequest"
-import { MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, type Row } from "./crudUnitHarness"
+import { admitReadStub, MODULE_KEY, baseOptions, fakeRepo, memoryCache, persistenceOf, sharedOf, unscopedEntity, type Row } from "./crudUnitHarness"
 import { canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 
 /** An in-memory table of `size` rows behind the repository contract this feature adds: countUpTo, includeTotal and probeNextPage. */
@@ -41,9 +41,8 @@ function listHandler(size: number, pagination?: Record<string, unknown>, extra: 
   })
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => bundle)),
     buildReadScope: vi.fn(() => ({ filter: undefined, ...(bundle ? { cacheScopeKey: "scope-k" } : {}) })),
-    enforceReadRateLimit: vi.fn(async () => undefined),
     buildReadTags: vi.fn(() => ["tag-a"]),
     resolveDefaultSort: () => [{ field: "id", direction: "asc" as const }],
   })
@@ -239,7 +238,7 @@ describe("a read scope", () => {
     })
     const handler = createListHandler(sharedOf(options, {
       routes: { list: true, detail: false, create: false, update: false, delete: false },
-      enforceReadAccess: vi.fn(async () => undefined), buildReadScope: vi.fn(() => ({ filter })), enforceReadRateLimit: vi.fn(async () => undefined),
+      admitRead: admitReadStub(options, vi.fn(async () => undefined)), buildReadScope: vi.fn(() => ({ filter })), 
       buildReadTags: vi.fn(() => []), resolveDefaultSort: () => undefined,
     }))
     await handler(new Request("https://example.test/widgets"))

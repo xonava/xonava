@@ -2,7 +2,7 @@
 
 A form often needs data from another module to be filled in. Assigning an order to a warehouse needs warehouse labels, but the dispatcher who assigns orders is not a warehouse administrator and should not be handed the warehouse module. This guide shows an application pattern for that case: a **supporting read**, a small read-only endpoint that belongs to the parent module and is admitted by the parent action.
 
-This is a pattern in your application code, not a framework feature. It uses only public APIs: `defineRead` and `createFrameworkReadHandler` for the read, `createFrameworkWriteHandler` for the business action ([custom endpoints](custom-endpoints.md) explains both), and `createAbacBundle` for policies.
+This is a pattern in your application code, not a framework feature. It uses only public APIs: `defineRead` for the read, `defineMutation` for the business action, and `createApplication` to serve both ([custom endpoints](custom-endpoints.md) explains them), and `createAbacBundle` for policies.
 
 Every `ts` block below is compiled and executed by the documentation-example test (`packages/testing/tests/documentationExamples.test.ts`, source in `packages/testing/tests/supportingReadsExample.ts`), and that test fails if a block here drifts from the compiled source. Imports use only public paths from [`package-exports.md`](../reference/package-exports.md). The trusted session, tenant scope and policy provider follow [Ownership for non-staff users](ownership.md); read that guide first for what each layer does.
 
@@ -174,9 +174,9 @@ export function createAdapterDeps(store: PolicyStore, entitlements: Entitlements
 }
 ```
 
-## 4. Session and routes
+## 4. Session
 
-The trusted session and the tenant scope work as in the ownership guide. There are two route bindings: the business action `assignWarehouse` and the read `warehouseOptions`, both owned by the orders module.
+The trusted session and the tenant scope work as in the ownership guide.
 
 ```ts
 export interface VerifiedLogin {
@@ -202,33 +202,10 @@ const resolverBinding: CompiledScopeResolverBinding = {
   allowedTargetKinds: ["tenant"],
 }
 
-function routeBinding(routeKey: "assignWarehouse" | "warehouseOptions"): CompiledRouteBinding {
-  const write = routeKey === "assignWarehouse"
-  return {
-    routeKey,
-    definitionVersion: 1,
-    transport: "http",
-    method: write ? "POST" : "GET",
-    pathTemplate: write ? "/orders/:id/assign-warehouse" : "/orders/warehouse-options",
-    exposure: "authenticated",
-    operationKey: `${ORDERS}.${routeKey}`,
-    scopeResolution: { kind: "resolver", resolverKey: "session-tenant", allowedTargetKinds: ["tenant"] },
-    anonymousPrincipal: { allowed: false },
-    inputPolicy: {},
-    outputPolicy: {},
-    mutation: write ? { allowed: true } : { allowed: false },
-    authorizationPlanKey: ORDERS,
-  }
-}
-
 export function ordersRequestNormalization(
   verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined>,
-): FrameworkRequestNormalization {
+): ApplicationRuntime["requestNormalization"] {
   return {
-    routeBindings: {
-      assignWarehouse: routeBinding("assignWarehouse"),
-      warehouseOptions: routeBinding("warehouseOptions"),
-    },
     resolverBindings: new Map([[resolverBinding.key, resolverBinding]]),
     async resolveTrustedSession({ request }) {
       const login = await verifyLogin(request)
@@ -292,7 +269,6 @@ export type WarehouseOptions = RouteOutput<typeof warehouseOptionsContract>
 
 export const warehouseOptions = defineRead({
   contract: warehouseOptionsContract,
-  routeKey: "warehouseOptions",
   // The PARENT module and action: may this caller assign a warehouse to an order?
   moduleKey: ORDERS,
   action: "assignWarehouse",
@@ -316,9 +292,6 @@ export const warehouseOptions = defineRead({
     }
   },
 })
-
-/** `runtime` is the object you also give to `CRUD()`. */
-export const createWarehouseOptionsHandler = (runtime: CrudRuntime) => createFrameworkReadHandler(runtime, warehouseOptions)
 ```
 
 Who is admitted:
@@ -344,7 +317,7 @@ The business action is the only thing that changes data. The id the user picked 
 3. applies a business rule with `PublicBusinessError`, whose code and message are yours and safe to show (an inactive warehouse is a 4xx with `WAREHOUSE_NOT_ACCEPTING`, not a 403);
 4. calls `enforceAbac` with the order and the new `warehouseId`, so the conditional grant is evaluated against the real record. An order that is not `open` is refused with 403 even though the supporting read was admitted.
 
-`createFrameworkWriteHandler` runs the module and ABAC admission for `assignWarehouse` before `execute` starts. Revoking the action therefore stops the save in the same way as it stops the read.
+The mutation handler runs the module and ABAC admission for `assignWarehouse` before `execute` starts. Revoking the action therefore stops the save in the same way as it stops the read.
 
 ```ts
 const tenantSession: OperationAuthorizationPort<unknown> = {
@@ -360,14 +333,14 @@ const tenantSession: OperationAuthorizationPort<unknown> = {
   },
 }
 
-export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
-  return createOperation<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }>({
+function assignOperation(deps: FrameworkAdapterDeps): OperationDefinition<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }> {
+  return {
     key: `${ORDERS}.assignWarehouse`,
     kind: "mutation",
     idempotency: { mode: "forbidden" },
     atomicity: { kind: "standard", mode: "required" },
     authorization: tenantSession,
-    async execute({ operation, input }: { operation: MutationOperationContext; input: { orderId: string; warehouseId: string } }) {
+    async execute({ operation, input }) {
       const request = operation.request!
       // The persistence is tenant-scoped: another tenant's id is simply not found.
       const order = await operation.persistence.repository<Order>(orderEntity).findById(input.orderId)
@@ -394,37 +367,40 @@ export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
       await operation.persistence.repository<Order>(orderEntity).update(order.id, { warehouseId: warehouse.id })
       return { id: order.id, warehouseId: warehouse.id }
     },
-  })
+  }
 }
 
-export function createAssignWarehouseHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return createFrameworkWriteHandler({
-    adapterDeps: args.adapterDeps,
-    requestNormalization: args.requestNormalization,
-    scope: { scope: "tenant" },
-    moduleKey: ORDERS,
-    action: "assignWarehouse",
-    skipCapabilityCheck: true,
-    runtimeCapabilities: { deferredExecution: false, cache: false },
-    createPersistence: args.createPersistence,
-    validation: {
-      params: z.object({ id: z.string().uuid() }).strict(),
-      body: z.object({ warehouseId: z.string().uuid() }).strict(),
-    },
-    definition: createAssignWarehouse(args.adapterDeps).definition,
-    resolveInput: async ({ validated }) => ({
-      orderId: (validated.validatedParams as { id: string }).id,
-      warehouseId: (validated.validatedBody as { warehouseId: string }).warehouseId,
-    }),
-  })
-}
+export const assignWarehouse = (deps: FrameworkAdapterDeps) => defineMutation({
+  contract: defineRouteContract({
+    operationId: "assignWarehouse",
+    method: "POST",
+    path: "/orders/{id}/assign-warehouse",
+    params: { id: contractSchema.uuid() },
+    body: contractSchema.object({ warehouseId: contractSchema.uuid() }),
+    output: contractSchema.object({ id: contractSchema.uuid(), warehouseId: contractSchema.uuid() }),
+    idempotency: "forbidden",
+    errors: { 400: ["WAREHOUSE_NOT_ACCEPTING"], 404: ["NOT_FOUND"] },
+  }),
+  moduleKey: ORDERS,
+  action: "assignWarehouse",
+  skipCapabilityCheck: true,
+  toInput: ({ input }) => ({ orderId: input.params.id, warehouseId: input.body.warehouseId }),
+  operation: assignOperation(deps),
+})
 ```
 
-The sample's operation declares `idempotency: { mode: "forbidden" }` to stay short. For real write routes declare `{ mode: "required" }` (or `derived`) on the operation and supply `createIdempotencyPort` in the adapter dependencies, a `resolveResourceIdentity` and a `recoverCommittedResponse` (see [`readCommittedRecord`](../typescript/http-adapters.md)).
+The sample declares `idempotency: "forbidden"` to stay short. For real write routes use `"required"` (or `"derived"`), supply `createIdempotencyPort` in the adapter dependencies, and add `resource` and `recover` to the mutation ([custom endpoints](custom-endpoints.md#settings-of-definemutation)).
+
+## 7. Serve both
+
+```ts
+/** Both routes, from one runtime. `application.handle` answers their requests. */
+export const createDispatchApplication = (runtime: ApplicationRuntime) => createApplication({
+  runtime,
+  reads: { warehouseOptions },
+  mutations: { assignWarehouse: assignWarehouse(runtime.adapterDeps) },
+})
+```
 
 ## What each point guarantees
 
@@ -443,4 +419,3 @@ The sample's operation declares `idempotency: { mode: "forbidden" }` to stay sho
 - **A list is not a permission.** Never skip the re-check on save because "the client could only have picked a listed id". Ids can be forged, replayed, or stale.
 - **Keep the allowlist small.** Add fields to the contract's output deliberately.
 - **Persistence.** The documentation test runs against an in-memory stand-in. Run your own database through the persistence conformance suites in `@xonava/testing` before relying on these queries in SQL.
-- **Route bindings.** `routeBindings` needs only the keys you use; the five CRUD keys are required only by CRUD handlers that are enabled.

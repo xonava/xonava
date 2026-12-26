@@ -30,7 +30,7 @@ export function entityLiveAccess(definition: AnyDefinition, runtime: CrudRuntime
 
   /** The row scope of the caller. Throws when the caller may not read the entity at all. */
   const readScope = async (context: RequestContext, signal: AbortSignal) => {
-    const bundle = await enforceReadAccess(undefined, context)
+    const bundle = await enforceReadAccess(context)
     signal.throwIfAborted()
     if (bundle === undefined) throw new ForbiddenError("ABAC authorization bundle unavailable")
     return createAbacAuthorizer(bundle).assertCollectionAction("read").scope

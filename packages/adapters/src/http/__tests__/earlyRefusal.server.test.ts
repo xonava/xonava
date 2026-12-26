@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { createExpressHandler } from "../../express"
 import { fastifyCrudPlugin } from "../../fastify"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { HttpHandler } from "../frameworkAdapter"
 import { createOverloadProtection } from "../overloadProtection"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
@@ -22,7 +22,7 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close() })
 const seen: unknown[] = []
 function writeHandler(): HttpHandler {
   const base = canonicalRequestNormalization(trustedSession(), MODULE)
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: { assertValidCsrf: () => {}, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey), resolveModuleAuthorizationFacts: allowAllModuleFacts },
     requestNormalization: { ...base, resolveTrustedSession: async (args) => args.request.headers.get("x-user") ? base.resolveTrustedSession(args) : undefined },
     scope: { scope: "platform" },

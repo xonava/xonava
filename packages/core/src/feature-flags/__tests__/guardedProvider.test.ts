@@ -21,6 +21,17 @@ describe("createGuardedFeatureFlagProvider", () => {
     expect(t.seen[0]).toMatchObject({ name: FEATURE_FLAG_EVALUATED_EVENT, severity: "debug", attributes: { flagKey: "k", outcome: "success", source: "native", valueType: "string", variant: "on", reason: "STATIC", durationMs: 0 } })
     expect(JSON.stringify(t.seen)).not.toContain("secret-ish")
   })
+  it("gives back a provider it already returned, so nothing is checked or reported twice, and wraps every other", async () => {
+    const t = events()
+    const guarded = createGuardedFeatureFlagProvider(provider(async () => fact()), { telemetry: t.port })
+    const again = createGuardedFeatureFlagProvider(guarded, { telemetry: t.port })
+    expect(again).toBe(guarded)
+    await again.evaluate("k", context)
+    expect(t.seen).toHaveLength(1)
+    // A copy was not returned by the guard, so it is wrapped like any provider.
+    const copy = { ...guarded }
+    expect(createGuardedFeatureFlagProvider(copy)).not.toBe(copy)
+  })
   it("passes the validated context, not the caller's object", async () => {
     let seen: FeatureFlagContext | undefined
     const guarded = createGuardedFeatureFlagProvider(provider(async (_k, c) => { seen = c; return fact() }))

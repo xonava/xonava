@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unused-vars, @typescript-eslint/unbound-method, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unnecessary-type-assertion */
 import { describe, expect, it, vi, type Mock } from "vitest"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { deserializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
@@ -34,7 +34,7 @@ function createPort(acquireFn: SerializedResponseIdempotencyPort["acquire"]): Tr
 }
 
 function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi.fn>, recoverCommittedResponse?: (args: { resource: { entity: string; id: string; version?: number }; context: import("@xonava/core/domain").RequestContext }) => Promise<unknown>, invalidations?: string[], resourceVersion?: number) {
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
     scope: { scope: "platform" },

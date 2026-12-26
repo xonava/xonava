@@ -214,8 +214,8 @@ export function planEntity(input: EntityPlanInput): EntityPlan {
     { path: `test/${name}.test.ts`, content: testSource(name, input.fields) },
   ]
   const wiring = [
-    `1. src/app.ts: import { ${name}Entity } from "./${name}.js", then mount its routes next to the tasks routes:`,
-    `   app.route("/${name}", createHonoCrudApp(CRUD(${name}Entity, runtime), adapter))`,
+    `1. src/app.ts: import { ${name}Entity } from "./${name}.js", then add it to the entities of createApplication:`,
+    `   ${name}: { definition: ${name}Entity, path: "/${name}" },`,
     `2. src/authorization.ts: in resolveAbacBundle, answer for "app.${name}" with ${name}Bundle({ userId, tenantId }) before the module check;`,
     `   in resolveModuleAuthorizationFacts, add "app.${name}" to enabledModuleKeys and to enabledModuleActions (read, create, update, delete).`,
     `3. src/${name}.ts: list an allow policy in ${name}Policies only where members should act. Until then every action is refused.`,

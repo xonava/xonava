@@ -12,7 +12,7 @@ import {
 } from "@xonava/core/domain"
 import { deleteCommand, updateCommand } from "@xonava/core/persistence"
 import type { EntityVersion } from "@xonava/core/serialization"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import type { CrudShared, DeleteOperationInput, SelectableRow } from "./types"
 import { assertEntityVersion } from "@xonava/core/serialization"
@@ -30,6 +30,7 @@ import {
   toCrudContext,
   toCrudPostCommitContext,
   resolveActionScopeForContext,
+  entityRateLimit,
 } from "./shared"
 import { registerDurableAudit } from "./durableAudit"
 
@@ -198,7 +199,7 @@ export function createDeleteHandler<
       : {}),
   }
   registerDurableAudit(definition, entity.name, options.audit?.fallbackAuditGuarantee)
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: shared.deps,
     requestNormalization: options.requestNormalization,
     scope: options.scope,
@@ -208,11 +209,9 @@ export function createDeleteHandler<
     resolveResourceIdentity: ({ input }) => ({ entity: options.moduleKey, id: storedRecordId(entity, input) }),
     recoverCommittedResponse: async (): Promise<{ success: true } | null> => ({ success: true }),
     validation: { params: shared.idParamsSchema },
-    ...(options.rateLimit?.delete
-       ? { rateLimit: { config: options.rateLimit.delete, consistency: options.rateLimit.delete.consistency, ...(options.rateLimit.delete.failureMode !== undefined ? { failureMode: options.rateLimit.delete.failureMode } : {}) } }
-      : {}),
+    rateLimit: entityRateLimit(options.rateLimit?.delete),
+    gates: options.gates?.delete,
     getCacheAdapter: options.getCacheAdapter,
-    ...(options.getRateLimitStore ? { getRateLimitStore: options.getRateLimitStore } : {}),
     runtimeCapabilities: shared.writeRuntimeCapabilities,
     ...(auditActive && options.auditSinkFactory
       ? { auditSinkFactory: options.auditSinkFactory }

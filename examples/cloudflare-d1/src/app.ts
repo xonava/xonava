@@ -1,12 +1,12 @@
 // --8<-- imports
 import { Hono } from "hono"
 import { drizzle } from "drizzle-orm/d1"
-import { CRUD } from "@xonava/adapters/http"
-import { createHonoCrudApp, createHonoHandler } from "@xonava/adapters/hono"
+import { createApplication } from "@xonava/adapters/http"
+import { createHonoHandler } from "@xonava/adapters/hono"
 import { createDrizzleD1Adapter, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-d1"
 import { xonavaIdempotencyAssertions, xonavaIdempotencyReceipts } from "@xonava/adapters/drizzle-d1/schema"
 import { createAdapterDeps } from "./authorization.js"
-import { createCompleteTaskHandler } from "./completeTask.js"
+import { completeTask } from "./completeTask.js"
 import { createRequestNormalization, type VerifiedLogin } from "./session.js"
 import { registry, tasks } from "./task.js"
 // --8<-- end
@@ -44,14 +44,17 @@ export function createApp(options: AppOptions): Hono {
   } as const
   // --8<-- end
 
+  // --8<-- application
+  const application = createApplication({
+    runtime,
+    // list, detail, create, update and delete under /tasks
+    entities: { tasks: { definition: tasks, path: "/tasks" } },
+    // POST /tasks/:id/complete
+    mutations: { completeTask },
+  })
+
   const app = new Hono()
-  const adapter = options.reportError === undefined ? {} : { reportError: options.reportError }
-  // --8<-- crud-routes
-  // list, detail, create, update and delete under /tasks
-  app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime), adapter))
-  // --8<-- end
-  // --8<-- operation-route
-  app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime), adapter))
+  app.all("*", createHonoHandler(application.handle, options.reportError === undefined ? {} : { reportError: options.reportError }))
   // --8<-- end
   return app
 }

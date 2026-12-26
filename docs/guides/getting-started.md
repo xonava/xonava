@@ -75,7 +75,7 @@ The finished project has this layout. You will create each file in turn:
 migrations/0001_tasks.sql       your own tables
 src/task.ts                     the table and the entity
 src/authorization.ts            the ABAC catalog, the ownership policy and the adapter dependencies
-src/session.ts                  the trusted session and the route bindings
+src/session.ts                  the trusted session: who the caller is
 src/completeTask.ts             the custom operation and its HTTP handler
 src/app.ts                      persistence and routes, as a Hono app
 src/migrate.ts                  applies the framework's migrations, then yours
@@ -165,12 +165,12 @@ Persistence is a provider built from a Drizzle database and the registry. CRUD w
 import { Hono } from "hono"
 import { drizzle } from "drizzle-orm/node-postgres"
 import type { Pool } from "pg"
-import { CRUD } from "@xonava/adapters/http"
-import { createHonoCrudApp, createHonoHandler } from "@xonava/adapters/hono"
+import { createApplication } from "@xonava/adapters/http"
+import { createHonoHandler } from "@xonava/adapters/hono"
 import { createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore, createPgSession } from "@xonava/adapters/drizzle-pg"
 import { xonavaIdempotencyReceipts } from "@xonava/adapters/drizzle-pg/schema"
 import { createAdapterDeps } from "./authorization.js"
-import { createCompleteTaskHandler } from "./completeTask.js"
+import { completeTask } from "./completeTask.js"
 import { createRequestNormalization, type VerifiedLogin } from "./session.js"
 import { registry, tasks } from "./task.js"
 ```
@@ -191,8 +191,8 @@ The framework never decides who the caller is. Your code verifies the login and 
 
 <!-- example: hono-postgres/src/session.ts#session -->
 ```ts
-import type { FrameworkRequestNormalization } from "@xonava/adapters/server"
-import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
+import type { ApplicationRuntime } from "@xonava/adapters/http"
+import type { CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 import { ForbiddenError, type Principal } from "@xonava/core/domain"
 import { createVerifiedScopeResolution, type ScopeResolver } from "@xonava/core/security"
 import { MODULE_KEY } from "./task.js"
@@ -221,46 +221,10 @@ const resolverBinding: CompiledScopeResolverBinding = {
   allowedTargetKinds: ["tenant"],
 }
 
-const ROUTES = {
-  list: { method: "GET", path: "/tasks", mutation: false },
-  detail: { method: "GET", path: "/tasks/:id", mutation: false },
-  create: { method: "POST", path: "/tasks", mutation: true },
-  update: { method: "PATCH", path: "/tasks/:id", mutation: true },
-  delete: { method: "DELETE", path: "/tasks/:id", mutation: true },
-  complete: { method: "POST", path: "/tasks/:id/complete", mutation: true },
-} as const
-
-function routeBinding(action: keyof typeof ROUTES): CompiledRouteBinding {
-  const route = ROUTES[action]
-  return {
-    routeKey: `tasks.${action}`,
-    definitionVersion: 1,
-    transport: "http",
-    method: route.method,
-    pathTemplate: route.path,
-    exposure: "authenticated",
-    operationKey: `${MODULE_KEY}.${action}`,
-    scopeResolution: { kind: "resolver", resolverKey: "session-tenant", allowedTargetKinds: ["tenant"] },
-    anonymousPrincipal: { allowed: false },
-    inputPolicy: {},
-    outputPolicy: {},
-    mutation: { allowed: route.mutation },
-    authorizationPlanKey: MODULE_KEY,
-  }
-}
-
 export function createRequestNormalization(
   verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined>,
-): FrameworkRequestNormalization {
+): ApplicationRuntime["requestNormalization"] {
   return {
-    routeBindings: {
-      list: routeBinding("list"),
-      detail: routeBinding("detail"),
-      create: routeBinding("create"),
-      update: routeBinding("update"),
-      delete: routeBinding("delete"),
-      complete: routeBinding("complete"),
-    },
     resolverBindings: new Map([[resolverBinding.key, resolverBinding]]),
     // The only place that decides who the caller is. Return undefined and the route answers 401.
     async resolveTrustedSession({ request }) {
@@ -302,7 +266,7 @@ export function createRequestNormalization(
 }
 ```
 
-`verifyLogin` is yours: a session cookie, a JWT, your identity provider. The tenant reaches the framework through `resolverFacts`, which only `resolveTrustedSession` can set. Route bindings are written out by hand here to keep the example short; larger applications take them from compiled route plans (`@xonava/core/bootstrap`).
+`verifyLogin` is yours: a session cookie, a JWT, your identity provider. The tenant reaches the framework through `resolverFacts`, which only `resolveTrustedSession` can set. The routes are not listed here: `createApplication` makes them from your declarations (step 6).
 
 ## 5. Write the ownership policy
 
@@ -399,9 +363,9 @@ export function createAdapterDeps(idempotency: <TResult>() => IdempotencyPort<TR
 
 Returning `null` from `resolveAbacBundle` for anything you cannot vouch for makes the route answer 403. [Ownership](ownership.md) goes deeper: field projection, write allowlists and what each of the four protection layers covers.
 
-## 6. Serve CRUD routes
+## 6. Serve the routes
 
-Bring the dependencies, the session and persistence together into one `runtime`, then mount the routes. `CRUD(entity, runtime)` returns list, detail, create, update and delete handlers over standard `Request` and `Response` objects; `createHonoCrudApp` mounts them on Hono.
+Bring the dependencies, the session and persistence together into one `runtime`. Then make one call, `createApplication`: it serves everything you declare. `handle` takes a standard `Request` and returns a `Response`, so one line mounts it on Hono. `completeTask` is the operation of step 7.
 
 <!-- example: hono-postgres/src/app.ts#runtime -->
 ```ts
@@ -415,10 +379,18 @@ const runtime = {
 } as const
 ```
 
-<!-- example: hono-postgres/src/app.ts#crud-routes -->
+<!-- example: hono-postgres/src/app.ts#application -->
 ```ts
-// list, detail, create, update and delete under /tasks
-app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime), adapter))
+const application = createApplication({
+  runtime,
+  // list, detail, create, update and delete under /tasks
+  entities: { tasks: { definition: tasks, path: "/tasks" } },
+  // POST /tasks/:id/complete
+  mutations: { completeTask },
+})
+
+const app = new Hono()
+app.all("*", createHonoHandler(application.handle, options.reportError === undefined ? {} : { reportError: options.reportError }))
 ```
 
 | Route | What the framework enforces |
@@ -435,128 +407,96 @@ CRUD covers creating, reading, changing and deleting rows. A business action, he
 
 <!-- example: hono-postgres/src/completeTask.ts#operation -->
 ```ts
-import { z } from "zod"
-import { createFrameworkWriteHandler } from "@xonava/adapters/http"
-import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
-import { ConflictError, createAbacAuthorizer, ForbiddenError, NotFoundError, type RequestContext } from "@xonava/core/domain"
-import { createOperation, type OperationAuthorizationPort } from "@xonava/core/operation"
-import { createTenantScopedPersistenceProvider, updateCommand, type PersistenceProvider } from "@xonava/core/persistence"
+import { defineMutation } from "@xonava/adapters/http"
+import { contractSchema as s, defineRouteContract } from "@xonava/adapters/openapi"
+import { ConflictError, NotFoundError } from "@xonava/core/domain"
+import type { OperationDefinition } from "@xonava/core/operation"
+import { updateCommand } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan } from "@xonava/core/security"
 import { MODULE_KEY, taskEntity, type Task } from "./task.js"
 
-export interface CompleteTaskInput {
-  /** The task as the member sees it: loaded through their tenant-scoped persistence before the operation starts. */
-  existing: Task
-}
+/** The route: what it takes and what it answers. The API document and the typed client are made from it. */
+export const completeTaskContract = defineRouteContract({
+  operationId: "completeTask",
+  method: "POST",
+  path: "/tasks/{id}/complete",
+  params: { id: s.uuid() },
+  body: s.object({}),
+  output: s.object({ id: s.uuid(), tenantId: s.string(), ownerId: s.string(), title: s.string(), done: s.boolean(), version: s.integer() }),
+  // Completing twice is harmless, so the route takes no Idempotency-Key.
+  idempotency: "forbidden",
+  errors: { 404: ["NOT_FOUND"], 409: ["CONFLICT"] },
+})
 
-// The member must hold the `complete` action on THIS row (the ownership policy), and may write the `done` field only.
-function authorizeCompletion(deps: FrameworkAdapterDeps): OperationAuthorizationPort<CompleteTaskInput> {
-  return {
-    async authorize({ operation, input }) {
-      const request = operation.request
-      if (request?.scope.kind !== "tenant") return { allowed: false, reason: "A tenant-scoped session is required" }
-      const bundle = await deps.resolveAbacBundle({ moduleKey: MODULE_KEY, context: request })
-      if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-      // Throws ForbiddenError for a task the member does not own, and for a policy that does not grant `complete`.
-      createAbacAuthorizer(bundle).assertWrite({
-        action: "complete",
-        existing: input.existing,
-        record: { ...input.existing, done: true },
-        changedFields: ["done"],
-      })
-      // The decision is made above, row by row, so the plan constrains nothing else: it only limits the written fields.
+const operation: OperationDefinition<{ existing: Task }, Task> = {
+  key: `${MODULE_KEY}.complete`,
+  kind: "mutation",
+  idempotency: { mode: "forbidden" },
+  // One atomic batch: a transaction on PostgreSQL, a single D1 batch on Cloudflare.
+  atomicity: { kind: "atomic-batch" },
+  commands: "semantic",
+  authorization: {
+    async authorize({ operation: { request, enforceAbac }, input: { existing } }) {
+      if (!request || !enforceAbac) return { allowed: false, reason: "The caller's policies are needed" }
+      // The member must hold `complete` on THIS row, before and after the change. Refuses a task the member does not own.
+      enforceAbac.enforce("complete", existing, ["done"])
+      enforceAbac.enforce("complete", { ...existing, done: true }, ["done"])
+      // The decision is made above, row by row, so the plan only limits the written fields.
       return {
         allowed: true,
         plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(["done"]) }),
       }
     },
-  }
+  },
+  prepare({ input: { existing } }) {
+    return {
+      commands: [
+        updateCommand({
+          entity: { name: taskEntity.name, primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: Object.keys(taskEntity.fields) },
+          id: existing.id,
+          values: { done: true },
+          // The write applies only to the version that was read; a concurrent change makes the whole batch fail.
+          expectedVersion: existing.version,
+        }),
+      ],
+      result: { ...existing, done: true, version: existing.version + 1 },
+      verify({ commandResults }) {
+        const [updated] = commandResults as [{ affectedRows?: number; meta?: { changes?: number } } | undefined]
+        if ((updated?.affectedRows ?? updated?.meta?.changes) !== 1) throw new ConflictError("This task was changed by someone else. Reload and try again.")
+      },
+    }
+  },
 }
 
-export function createCompleteTask(deps: FrameworkAdapterDeps) {
-  return createOperation<CompleteTaskInput, Task>({
-    key: `${MODULE_KEY}.complete`,
-    kind: "mutation",
-    // Completing twice is harmless, so the operation takes no Idempotency-Key.
-    idempotency: { mode: "forbidden" },
-    // One atomic batch: a transaction on PostgreSQL, a single D1 batch on Cloudflare.
-    atomicity: { kind: "atomic-batch" },
-    commands: "semantic",
-    authorization: authorizeCompletion(deps),
-    prepare({ input }) {
-      const { existing } = input
-      return {
-        commands: [
-          updateCommand({
-            entity: { name: taskEntity.name, primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: Object.keys(taskEntity.fields) },
-            id: existing.id,
-            values: { done: true },
-            // The write applies only to the version that was read; a concurrent change makes the whole batch fail.
-            expectedVersion: existing.version,
-          }),
-        ],
-        result: { ...existing, done: true, version: existing.version + 1 },
-        verify({ commandResults }) {
-          const [updated] = commandResults as [{ affectedRows?: number; meta?: { changes?: number } } | undefined]
-          if ((updated?.affectedRows ?? updated?.meta?.changes) !== 1) throw new ConflictError("This task was changed by someone else. Reload and try again.")
-        },
-      }
-    },
-  })
-}
-
-export function createCompleteTaskHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return createFrameworkWriteHandler({
-    adapterDeps: args.adapterDeps,
-    requestNormalization: args.requestNormalization,
-    scope: { scope: "tenant" },
-    moduleKey: MODULE_KEY,
-    action: "complete",
-    skipCapabilityCheck: true,
-    runtimeCapabilities: { deferredExecution: false, cache: false },
-    createPersistence: args.createPersistence,
-    validation: {
-      params: z.object({ id: z.string().uuid() }).strict(),
-      body: z.object({}).strict(),
-    },
-    definition: createCompleteTask(args.adapterDeps).definition,
-    // Another tenant's task is simply not found: the persistence is scoped to the session's tenant.
-    resolveExistingRecord: async ({ validated, context }) => {
-      if (context.scope.kind !== "tenant") throw new ForbiddenError("A tenant-scoped session is required")
-      const persistence = createTenantScopedPersistenceProvider(args.createPersistence(context), context.scope.tenantId)
-      const task = await persistence.repository<Task>(taskEntity).findById((validated.validatedParams as { id: string }).id)
-      if (!task) throw new NotFoundError("Task not found")
-      return task
-    },
-    resolveInput: async ({ existing }) => {
-      if (!existing) throw new NotFoundError("Task not found")
-      return { existing }
-    },
-  })
-}
+export const completeTask = defineMutation({
+  contract: completeTaskContract,
+  moduleKey: MODULE_KEY,
+  action: "complete",
+  skipCapabilityCheck: true,
+  // Reads through the caller's tenant: another tenant's task is simply not found.
+  async loadExisting({ input, persistence }) {
+    const task = await persistence.repository<Task>(taskEntity).findById(input.params.id)
+    if (!task) throw new NotFoundError("Task not found")
+    return task
+  },
+  toInput: ({ existing }) => ({ existing: existing! }),
+  operation,
+})
 ```
 
 Points worth knowing:
 
 - **`complete` is its own action.** A business action is a domain verb granted separately in the catalog and in policies; it never implies `update`. A member who may update a title is not thereby allowed to complete the task unless a policy says so.
-- **Mutations need an authorization decision.** The authorizer returns a plan; `createUnrestrictedMutationPlan` states explicitly that row access was decided above and limits the writable fields to `done`.
+- **Mutations need an authorization decision.** `enforceAbac` asks the policies of the caller about this one row. The authorizer then returns a plan; `createUnrestrictedMutationPlan` states explicitly that row access was decided above and limits the writable fields to `done`.
+- **The contract is the route.** Its path, input and answer are checked on every request, and the API document and the typed client are made from it.
 - **The batch is semantic.** `updateCommand` is plain data the framework validates, constrains with the plan and hands to the database adapter, which applies it atomically: as one transaction on PostgreSQL and as one `batch` on D1, which has no interactive transactions. The same operation therefore runs on both databases unchanged. [Create an operation](create-an-operation.md) lists the other shapes (standard transactional, reads).
 - **No idempotency key.** `idempotency: { mode: "forbidden" }` rejects a key on this route. Operations that must not repeat declare `required` or `derived` instead.
 
-Mount the route next to the CRUD routes:
-
-<!-- example: hono-postgres/src/app.ts#operation-route -->
-```ts
-app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime), adapter))
-```
+It is mounted already: step 6 passed `completeTask` to `createApplication` under `mutations`.
 
 ## 8. Run the framework migrations
 
-The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. See [apply the migrations first](upgrading.md#apply-the-migrations-first) for what each framework file adds.
+The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. The tables are split by domain, and `domains` names the ones this application uses: only idempotency, because it runs no jobs and writes no audit records. Leave `domains` out to get every table. [Choose the domains you need](persistence-setup.md#choose-the-domains-you-need) lists them.
 
 <!-- example: hono-postgres/src/migrate.ts#migrate -->
 ```ts
@@ -568,13 +508,16 @@ import type { Pool } from "pg"
 
 const appMigrations = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations")
 
+// The framework domains this application uses; the tables they need come with them. Add a name when you start to use one, such as "jobs".
+const domains = ["idempotency"] as const
+
 /**
  * Applies the framework's own migrations with its migrator (the same one `xonava migrate apply` runs), then this
- * application's. The migrator takes a lock, applies only what is missing and never touches your tables.
+ * application's. The migrator takes a lock, applies only what these domains are missing and never touches your tables.
  * `schema` is where everything lives (default `public`); the connection's `search_path` must name it for the application's table.
  */
 export async function migrate(pool: Pool, schema = "public"): Promise<void> {
-  const result = await createPgSchemaMigrator({ pool, schema }).apply()
+  const result = await createPgSchemaMigrator({ pool, schema, domains }).apply()
   if (result.failed !== undefined) throw new Error(`framework migration ${result.failed.id} failed: ${result.failed.message}`)
   if (!result.applied && result.remaining.length > 0) throw new Error(`framework schema not applied: ${result.reason ?? "refused"}`)
   const files = (await readdir(appMigrations)).filter((name) => name.endsWith(".sql")).sort()
@@ -582,9 +525,9 @@ export async function migrate(pool: Pool, schema = "public"): Promise<void> {
 }
 ```
 
-The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). Your own migrations are plain SQL files you keep under version control; apply later releases' framework migrations by running the migrator again. [Persistence setup](persistence-setup.md) and [known limitations](../KNOWN-LIMITATIONS.md) say what each release adds.
+The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). Your own migrations are plain SQL files you keep under version control; to add a domain later, or to apply the framework migrations of a later release, run the migrator again.
 
-The migrator is the same one the operations command line runs. Once you add it to an operations config as `schema: createPgSchemaMigrator({ pool })` (see the [CLI reference](../reference/cli.md#framework-schema-commands)), `xonava migrate status` shows what is applied, `xonava migrate apply --yes` applies the rest in a deployment step (add `--dry-run` first to see the plan), and `xonava doctor` checks that the wiring matches the database: the schema is current, the audit sink exists, and the persistence provider can do what your entities and operations need. `doctor` only reads. Run the CLI with a database user that may create tables, and give the application's runtime user less.
+The migrator is the same one the operations command line runs. Once you add it to an operations config as `schema: createPgSchemaMigrator({ pool, domains })` (see the [CLI reference](../reference/cli.md#framework-schema-commands)), `xonava migrate status` shows what is applied, `xonava migrate apply --yes` applies the rest in a deployment step (add `--dry-run` first to see the plan), and `xonava doctor` checks that the wiring matches the database: the schema is current, the audit sink exists, and the persistence provider can do what your entities and operations need. `doctor` only reads. Run the CLI with a database user that may create tables, and give the application's runtime user less.
 
 ## 9. Run it
 
@@ -729,7 +672,7 @@ npm test
 | Entity and provider | `@xonava/adapters/drizzle-pg` | `@xonava/adapters/drizzle-d1`, with the idempotency and mutation assertion tables (below) |
 | Writes | One interactive transaction | One atomic `batch`. The provider needs `mutationAssertionTable` (and `idempotencyAssertionTable`), or it refuses updates and deletes before any I/O |
 | Entry point | `serve({ fetch: app.fetch })` on Node | `export default { fetch(request, env) }`; the database is `env.DB` |
-| Migrations | Files applied with `pg` | The same reference files, one statement per line, with `db.exec` |
+| Migrations | Files applied with `pg` | The framework's D1 migrator, then your files, one statement per line, with `db.exec` |
 | Run | `npm start` | `npm run dev` (Miniflare with a local D1 database), or deploy the bundle with `wrangler` |
 | Test | `app.request` against PostgreSQL | The bundled Worker on Miniflare, through `dispatchFetch` |
 

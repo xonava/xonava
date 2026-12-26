@@ -203,11 +203,11 @@ Traceability: `savepoints.test.ts` and `savepoint.test.ts` (core), `drizzle-shar
 
 ## Business actions (normative)
 
-A business action is a domain verb on a module, such as `approve`, `reject` or `ship`, that is authorized by its own grant and is not an `update` of the row. `createFrameworkWriteHandler` accepts `action: "create" | "update" | "delete" | <business action name>`.
+A business action is a domain verb on a module, such as `approve`, `reject` or `ship`, that is authorized by its own grant and is not an `update` of the row. `defineMutation` accepts `action: "create" | "update" | "delete" | <business action name>`.
 
-**Name.** A business action name matches `/^[a-z][a-zA-Z0-9_-]{0,63}$/` and MUST NOT be `read`, `manage`, `create`, `update` or `delete`. The handler checks this at construction and throws `ConfigurationError` otherwise.
+**Name.** A business action name matches `/^[a-z][a-zA-Z0-9_-]{0,63}$/` and MUST NOT be `read`, `manage`, `create`, `update` or `delete`. The declaration is checked at construction and throws `ConfigurationError` otherwise.
 
-**Route binding.** The handler normalizes its request against `requestNormalization.routeBindings[routeKey]`. The optional `routeKey` argument defaults to `action`. The binding map is the five CRUD bindings plus any number of additional bindings keyed by string. A `routeKey` with no binding is a `ConfigurationError` at handler construction, never at request time. The binding's `operationKey` MUST equal the handler definition's `key`, as for CRUD.
+**Route binding.** The handler normalizes its request against `requestNormalization.routeBindings[operationId]`, the `operationId` of its route contract; `bindRoute` and `createApplication` make that binding from the declaration. The binding map is the five CRUD bindings plus any number of additional bindings keyed by string. An `operationId` with no binding is a `ConfigurationError` at handler construction, never at request time. The binding's `operationKey` MUST equal the `key` of the operation, as for CRUD.
 
 **Authorization.** The action string is the only thing that grants a business action:
 
@@ -217,10 +217,10 @@ A business action is a domain verb on a module, such as `approve`, `reject` or `
 - The business operation enforces the write by calling `operation.enforceAbac.enforce(action, record, changedFields)`, which reaches `AbacAuthorizer.assertWrite` and `enforceAbacWrite` with the action as a plain string. `evaluateWriteConditionTruth` special-cases only `create`, so a business action is evaluated like `update`: an UNKNOWN condition fails closed (an allow grants nothing, a deny applies), and the field-write tier and the record decision are checked against both the pre-image (`existing`) and the post-image.
 - The bundle is resolved on every request and its `securityDigest` is part of the idempotency fingerprint. Revoking a grant by issuing a new bundle refuses the next call, and a receipt created under the old bundle is not replayed under the new one.
 
-**Idempotency and rate limits.** The idempotency scope (`<scopeId>:<moduleKey>:<action>:principal:<identity>`, where `<scopeId>` is the request's execution scope id `fscope:v1:...` for every scope kind, tenants included), the idempotency fingerprint and the rate-limit key (`<scopeId>:<moduleKey>:<action>:<principal and ip>`) all include the action. A key used for `approve` is therefore independent of the same key used for `update`: it cannot replay the other action's response. Reusing a key for a different `approve` request is a 409 conflict.
+**Idempotency and rate limits.** The idempotency scope (`<scopeId>:<moduleKey>:<action>:principal:<identity>`, where `<scopeId>` is the request's execution scope id `fscope:v1:...` for every scope kind, tenants included), and the idempotency fingerprint include the action; the fingerprint also holds the operation key, so two operations with one action never replay each other (409). The rate-limit key is `<scopeId>:<moduleKey>:route:<operationId>:<kind>:<principal>:<ip>` for a declared route and `<scopeId>:<moduleKey>:crud:<route>:<kind>:<principal>:<ip>` for a generated one, or the text of `rateLimit.key` in place of the last three parts. A key used for `approve` is therefore independent of the same key used for `update`: it cannot replay the other action's response. Reusing a key for a different `approve` request is a 409 conflict.
 
 **Atomicity.** A business action is an ordinary standard or atomic-batch mutation. Its audit record, outbox records and idempotency receipt commit with the business change and roll back with it.
 
 **Reserving fields (`protectedFields`).** `CRUD(definition, { update: { protectedFields } })` lists entity fields that only a business action may change. A generic update whose patch contains any of them, including a patch produced by `transformInput`, is refused with `ForbiddenError` (403). The names MUST be entity fields; `CRUD()` throws `ConfigurationError` otherwise. They are added to the always-protected set (primary key, tenant field, version field, `immutableFields`).
 
-Traceability: `packages/adapters/src/http/createFrameworkWriteHandler.ts`, `packages/adapters/src/http/crud.ts`, `packages/adapters/src/http/__tests__/businessActionWrites.test.ts`.
+Traceability: `packages/adapters/src/http/writeRoute.ts`, `packages/adapters/src/http/createMutationHandler.ts`, `packages/adapters/src/http/crud.ts`, `packages/adapters/src/http/__tests__/businessActionWrites.test.ts`.

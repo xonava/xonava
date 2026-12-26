@@ -97,13 +97,13 @@ describe("buildCrudIncludeConfig", () => {
 describe("the include reader's guards", () => {
   it("refuses a target that is not one of the route's include targets", async () => {
     const { config, request, context, persistence } = await capture()
-    const reader = new CrudIncludeReader(config, request, context, persistence)
+    const reader = new CrudIncludeReader(config, context, persistence)
     await expect(reader.authorize(entities().organization)).rejects.toThrow('Entity "organization" is not an include target of this route.')
   })
 
   it("refuses to read a target before it was authorized", async () => {
     const { config, request, context, persistence, h } = await capture()
-    const reader = new CrudIncludeReader(config, request, context, persistence)
+    const reader = new CrudIncludeReader(config, context, persistence)
     await expect(reader.readPage(readRequest(h.graph.organization))).rejects.toThrow('Entity "organization" was read before it was authorized, which would skip its authorization. Fix: authorize every include target before reading it.')
   })
 })
@@ -139,13 +139,13 @@ describe("the lookup an included read sends", () => {
   it("sorts by the target's primary key, and by id when it declares none", async () => {
     const { h, config, request, context, persistence } = await capture()
     const options = config.targets.get(h.graph.organization)!
-    const reader = new CrudIncludeReader(config, request, context, persistence)
+    const reader = new CrudIncludeReader(config, context, persistence)
     await reader.authorize(h.graph.organization)
     h.store.calls.length = 0
     await reader.readPage(readRequest(h.graph.organization))
     expect(lookups(h).at(-1)!.sort).toEqual([{ field: "id", direction: "asc" }])
     const keyed = { ...config, targets: new Map([[h.graph.organization, { ...options, entity: { ...options.entity, primaryKey: "name" } }]]) } as CrudIncludeConfig
-    const keyedReader = new CrudIncludeReader(keyed, request, context, persistence)
+    const keyedReader = new CrudIncludeReader(keyed, context, persistence)
     await keyedReader.authorize(h.graph.organization)
     h.store.calls.length = 0
     await keyedReader.readPage(readRequest(h.graph.organization))
@@ -155,7 +155,7 @@ describe("the lookup an included read sends", () => {
   it("conjoins the structural scope and the read scope with the key membership, each only when it exists", async () => {
     const rows = Predicate_rows()
     const { h, config, request, context, persistence } = await capture({ policies: { organization: { rows } } })
-    const reader = new CrudIncludeReader(config, request, context, persistence)
+    const reader = new CrudIncludeReader(config, context, persistence)
     await reader.authorize(h.graph.organization)
     h.store.calls.length = 0
     await reader.readPage(readRequest(h.graph.organization))
@@ -165,7 +165,7 @@ describe("the lookup an included read sends", () => {
     expect(scoped).toContain("o2")
 
     // A reader with neither structural nor read scope (a public route's anonymous caller): the lookup carries the keys only.
-    const open = new CrudIncludeReader(config, request, context, persistence)
+    const open = new CrudIncludeReader(config, context, persistence)
     ;(open as unknown as { access: Map<unknown, unknown> }).access.set(h.graph.organization, { options: config.targets.get(h.graph.organization), bundle: undefined, readScopeFilter: undefined, structural: undefined })
     h.store.calls.length = 0
     await open.readPage(readRequest(h.graph.organization))
@@ -176,7 +176,7 @@ describe("the lookup an included read sends", () => {
 
     // Structural scope without a read scope, and the read scope without a structural one.
     const only = (extra: Record<string, unknown>) => {
-      const reader2 = new CrudIncludeReader(config, request, context, persistence)
+      const reader2 = new CrudIncludeReader(config, context, persistence)
       ;(reader2 as unknown as { access: Map<unknown, unknown> }).access.set(h.graph.organization, { options: config.targets.get(h.graph.organization), bundle: undefined, readScopeFilter: undefined, structural: undefined, ...extra })
       return reader2
     }
@@ -200,7 +200,7 @@ describe("the read audit of included reads", () => {
     const base = config.targets.get(target)!
     const targets = new Map([[target, options.mutate ? options.mutate(base) : base]])
     const caller = { ...context }
-    const reader = new CrudIncludeReader({ ...config, targets } as CrudIncludeConfig, request, caller, persistence)
+    const reader = new CrudIncludeReader({ ...config, targets } as CrudIncludeConfig, caller, persistence)
     await reader.authorize(target)
     await reader.readPage(readRequest(target))
     await reader.readPage(readRequest(target, { keys: ["o1"] }))

@@ -1,5 +1,5 @@
 import type { SpanHandle } from "@xonava/core/telemetry"
-import { ConfigurationError, createAbacAuthorizer, Predicate, ValidationError, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, createAbacAuthorizer, Predicate, type RequestContext } from "@xonava/core/domain"
 import { buildBoundedKey, securityCachePartition, securityCacheScope, serializeCacheKeyPart } from "@xonava/core/cache"
 import { buildAuditRecord } from "@xonava/core/events"
 import { withSchemaGuard } from "@xonava/core/bootstrap"
@@ -8,13 +8,12 @@ import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/co
 import type { ReadConsistencyDeclaration } from "@xonava/core/query"
 import { assertFrameworkAdapterDeps, type AbacBundle } from "../server"
 import { applicationCacheService } from "../cache/applicationCacheService"
-import { assertContractBinding } from "../openapi/operationRoutes"
 import type { RouteContract } from "../openapi/routeContract"
 import type { CrudRuntime } from "./crud"
 import { crudOptionsFor } from "./crudHandlers/options"
 import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./crudHandlers/readConsistency"
 import { writeReadAudit } from "./crudHandlers/readAudit"
-import { buildCrudReadTags, buildStructuralScope, capabilityModeOf, createShared, crudRoutesOf, normalizeEntityRateLimitSetting, withScopedPersistence } from "./crudHandlers/shared"
+import { buildCrudReadTags, buildStructuralScope, capabilityModeOf, createShared, crudRoutesOf, withScopedPersistence } from "./crudHandlers/shared"
 import { isDefinedRead, type DefinedRead, type ReadInput } from "./defineRead"
 import { assertSameScope } from "./entityScopeKinds"
 import { frameworkJson } from "./handleFrameworkCoreError"
@@ -25,10 +24,11 @@ import { admitRequest } from "./requestAdmission"
 import { resolveRequestMetadata } from "./requestBody"
 import { frameworkErrorResponse } from "./requestErrorReporter"
 import { withRequestScopedAbacBundle } from "./requestScopedAbac"
-import { readRouteParams, readRouteQuery } from "./routeRequest"
+import { compileRouteDeclaration } from "./routeDeclaration"
+import { readRouteTarget } from "./routeRequest"
 
-/** The handler of a custom read. `context.params` holds the path parameters, as the framework adapters pass them. */
-export type FrameworkReadHandler = (request: Request, context?: { params?: Promise<unknown> }) => Promise<Response>
+/** The handler of a declared read or mutation. `context.params` holds the path parameters, as the framework adapters pass them. */
+export type CustomRouteHandler = (request: Request, context?: { params?: Promise<unknown> }) => Promise<Response>
 
 /** How the rows of the returned entity are judged: with the entity's own read permission, capability and row scope, as its list route. */
 function returnedEntityAccess(read: DefinedRead<any>, runtime: CrudRuntime): (context: RequestContext) => Promise<ReturnedEntityAccess | undefined> {
@@ -36,8 +36,7 @@ function returnedEntityAccess(read: DefinedRead<any>, runtime: CrudRuntime): (co
   const options = crudOptionsFor(read.returns.entity, runtime, undefined)
   const { enforceReadAccess, buildReadScope } = createShared(options, crudRoutesOf(options), capabilityModeOf(options))
   return async (context) => {
-    // Anonymous callers were refused, so there is always a bundle.
-    const bundle = await enforceReadAccess(undefined, context) as AbacBundle
+    const bundle = await enforceReadAccess(context)
     const structural = buildStructuralScope(options.entity, context, options.entityScope)
     const { filter } = buildReadScope(bundle)
     return { bundle, scope: Predicate.and(...[structural, filter].filter((part) => part !== undefined)) }
@@ -46,25 +45,21 @@ function returnedEntityAccess(read: DefinedRead<any>, runtime: CrudRuntime): (co
 
 /**
  * Builds the handler of a read declared with `defineRead`, on the same runtime `CRUD()` takes. Every request goes through one fixed
- * order: input, session and scope, permission, rate limit, cache, `load`, field rules, output, audit.
+ * order: input, session and scope, permission, flag, rate limit, quota, cache, `load`, field rules, output, audit.
  */
-export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRead<any>): FrameworkReadHandler {
-  if (!isDefinedRead(read)) throw new ConfigurationError("createFrameworkReadHandler() needs a read made by defineRead(), because a copy or a cast was never checked. Fix: pass the object defineRead() returned.")
+export function createReadHandler(runtime: CrudRuntime, read: DefinedRead<any>): CustomRouteHandler {
+  if (!isDefinedRead(read)) throw new ConfigurationError("createReadHandler() needs a read made by defineRead(), because a copy or a cast was never checked. Fix: pass the object defineRead() returned.")
   assertFrameworkAdapterDeps(runtime.adapterDeps)
   const contract = read.contract as RouteContract
-  const { routeKey, moduleKey, returns, cache, audit } = read
+  const { moduleKey, returns, cache, audit } = read
+  const { operationId } = contract
   const where = `Read "${contract.operationId}"`
-  const bindings = runtime.requestNormalization.routeBindings
-  const binding = Object.hasOwn(bindings, routeKey) ? bindings[routeKey] : undefined
-  if (binding === undefined) throw new ConfigurationError(`${where} has no route binding "${routeKey}", so no request can reach it. Fix: add a route binding with that key to requestNormalization.routeBindings.`)
-  assertContractBinding(contract, binding)
+  const { binding, rateLimit, rateLimitName, gates } = compileRouteDeclaration(where, read, runtime)
   if (returns !== "plain") assertSameScope(`${where}: returns`, returns.entity, binding)
   for (const entity of cache?.reads ?? []) assertSameScope(`${where}: cache.reads`, entity, binding)
   if (cache && !runtime.getCacheAdapter) throw new ConfigurationError(`${where} declares cache, but the runtime has no getCacheAdapter, so nothing could be stored. Fix: pass getCacheAdapter, or remove cache.`)
   if (audit && !runtime.auditSinkFactory) throw new ConfigurationError(`${where} declares audit, but the runtime has no auditSinkFactory, so no record could be written. Fix: pass auditSinkFactory, or remove audit.`)
   if (read.consistency && !runtime.resolveReadPersistence) throw new ConfigurationError(`${where} declares consistency, but the runtime has no resolveReadPersistence, so nothing could prove how fresh an answer is. Fix: pass resolveReadPersistence, or remove consistency.`)
-  const limit = read.rateLimit && normalizeEntityRateLimitSetting(read.rateLimit)
-  if (limit?.consistency === "atomic" && !runtime.adapterDeps.getRateLimitStore) throw new ConfigurationError(`${where} declares an atomic rate limit, but the runtime has no rate-limit store, so requests could not be counted. Fix: pass adapterDeps.getRateLimitStore, or use consistency "best-effort".`)
 
   const deps = withRequestScopedAbacBundle(runtime.adapterDeps)
   const accessOf = returnedEntityAccess(read, runtime)
@@ -91,7 +86,7 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
     })
     const declaration = await declarationHash
     return buildBoundedKey(
-      `read:${moduleKey}:${routeKey}`,
+      `read:${moduleKey}:${operationId}`,
       () => securityCacheScope({ partition: serializeCacheKeyPart(partitions.map((part) => part.partition)), scope: context.scope, scopeId: context.scopeId, cacheScopeKey: bundle.cacheScopeKey }),
       { type: "read", declaration, caller: sharedByCallers ? null : [actor.kind, actor.id, subject.kind, subject.id], params: input.params, query: input.query },
     )
@@ -101,21 +96,14 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
     let metadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
       metadata = resolveRequestMetadata(request, deps.resolveClientIp, deps.resolveHttpMetadata?.(request))
-      const { searchParams } = new URL(request.url)
-      // Left out silently, a misspelled filter would answer more than the caller asked for.
-      if ([...searchParams.keys()].some((name) => !Object.hasOwn(contract.query, name))) throw new ValidationError("The request has a query parameter this route does not take")
-      const rawParams = await params
-      const input: ReadInput = { params: readRouteParams(contract, rawParams), query: readRouteQuery(contract, request) }
-      const consistency = consistencyRoute && resolveRequestedReadConsistency(searchParams, consistencyRoute)
+      const { pathParameters, ...input } = readRouteTarget(contract, request, await params)
+      const consistency = consistencyRoute && resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
       const { context, bundle } = await admitRequest({
-        deps, normalization: runtime.requestNormalization, routeKey, moduleKey, action: read.action, capabilityKey: read.customCapabilityKey,
-        request, metadata,
-        pathParameters: Object.fromEntries(Object.keys(contract.params).map((name) => [name, (rawParams as Record<string, string>)[name]!])),
+        deps, normalization: runtime.requestNormalization, routeKey: operationId, moduleKey, action: read.action, capabilityKey: read.customCapabilityKey,
+        request, metadata, pathParameters,
         clearsCache: false,
         getCacheAdapter: runtime.getCacheAdapter,
-        rateLimit: limit && { config: limit.config, consistency: limit.consistency, ...limit.policy, ...(read.rateLimit?.key ? { key: read.rateLimit.key } : {}) },
-        getRateLimitStore: deps.getRateLimitStore,
-        rateLimitName: `custom-read:${moduleKey}:${read.action}:${routeKey}`,
+        rateLimit, rateLimitName, gates,
       })
       const operationInput: OperationInput = { input, access: await accessOf(context), bundle, consistency }
 
@@ -163,7 +151,7 @@ export function createFrameworkReadHandler(runtime: CrudRuntime, read: DefinedRe
           id: crypto.randomUUID(),
           occurredAt: new Date(),
           actor: context.identity.actor,
-          action: `${audit.resource}.${routeKey}`,
+          action: `${audit.resource}.${operationId}`,
           resourceType: audit.resource,
           resourceId: "",
           tenantId: context.scope.kind === "tenant" ? context.scope.tenantId : null,
