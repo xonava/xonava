@@ -17,7 +17,7 @@ describe("MySQL job queue statistics", () => {
     const url = new URL(mysqlCertificationUrl())
     url.pathname = `/${DATABASE}`
     pool = mysql.createPool({ uri: url.toString(), connectionLimit: 4 })
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["jobs", "events"])
   })
   afterAll(async () => { await pool?.end(); await admin?.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await admin?.end() })
 

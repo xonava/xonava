@@ -68,6 +68,7 @@ function createMemoryProvider(): PersistenceProvider {
       const matches = (row: T, filter: unknown): boolean => {
         if (!filter || typeof filter !== "object") return true
         const node = filter as { kind?: string; field?: string; op?: string; value?: unknown; filters?: unknown[]; filter?: unknown }
+        if (node.kind === "condition" && node.op === "in") return (node.value as unknown[]).includes(row[node.field as keyof T])
         if (node.kind === "condition") return node.op === "eq" && row[node.field as keyof T] === node.value
         if (node.kind === "and") return (node.filters ?? []).every((child) => matches(row, child))
         if (node.kind === "or") return (node.filters ?? []).some((child) => matches(row, child))

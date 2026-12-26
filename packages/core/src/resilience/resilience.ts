@@ -25,6 +25,7 @@ export function validateResiliencePolicy(policy: ResiliencePolicy, semantics: Ex
   positive(policy.timeoutMs,"timeoutMs");positive(policy.retry?.maxAttempts,"retry.maxAttempts");positive(policy.retry?.backoffMs,"retry.backoffMs");positive(policy.circuitBreaker?.failureThreshold,"circuitBreaker.failureThreshold");positive(policy.circuitBreaker?.resetAfterMs,"circuitBreaker.resetAfterMs");positive(policy.bulkhead?.maxConcurrent,"bulkhead.maxConcurrent")
   // Timers above 2^31-1 ms fire immediately; one shared cap (7 days) bounds every resilience delay.
   if(policy.retry!==undefined&&policy.retry.maxAttempts>MAX_BACKOFF_ATTEMPTS) throw new ConfigurationError(`retry.maxAttempts must not exceed ${MAX_BACKOFF_ATTEMPTS}`)
+  if(policy.retry?.backoffMs!==undefined&&policy.retry.backoffMs>MAX_BACKOFF_DELAY_MS) throw new ConfigurationError(`retry.backoffMs must not exceed ${MAX_BACKOFF_DELAY_MS}`)
   if(policy.timeoutMs!==undefined&&policy.timeoutMs>MAX_BACKOFF_DELAY_MS) throw new ConfigurationError(`timeoutMs must not exceed ${MAX_BACKOFF_DELAY_MS}`)
   if(policy.bulkhead?.maxQueue!==undefined&&(!Number.isSafeInteger(policy.bulkhead.maxQueue)||policy.bulkhead.maxQueue<0)) throw new ConfigurationError("bulkhead.maxQueue must be a non-negative safe integer")
   if(semantics.kind==="idempotent-mutation"&&(typeof semantics.idempotencyKey!=="string"||!semantics.idempotencyKey.trim())) throw new ConfigurationError("idempotent mutation requires a non-empty idempotency key")

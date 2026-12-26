@@ -62,11 +62,11 @@ describe("MySQL persistence provider", () => {
 
   it("validates page size and constraint map and passes them to repositories", async () => {
     const { db } = database(() => [])
-    expect(() => createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry(), maxPageSize: 0 })).toThrow("maxPageSize")
-    expect(() => createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry(), maxPageSize: 1.5 })).toThrow(ConfigurationError)
+    expect(() => createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry(), limits: { maxPageSize: 0 } })).toThrow("maxPageSize")
+    expect(() => createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry(), limits: { maxPageSize: 1.5 } })).toThrow(ConfigurationError)
     expect(() => createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry(), constraintMap: [] as never })).toThrow("constraintMap")
     const duplicate = database(() => { throw Object.assign(new Error("dup"), { errno: 1062, sqlMessage: "Duplicate entry 'x' for key 'things.things_name_uq'" }) })
-    const provider = createDrizzleMySqlPersistenceProvider({ db: duplicate.db as never, registry: registry(), maxPageSize: 5, constraintMap: { things_name_uq: "name" } })
+    const provider = createDrizzleMySqlPersistenceProvider({ db: duplicate.db as never, registry: registry(), limits: { maxPageSize: 5 }, constraintMap: { things_name_uq: "name" } })
     expect(provider.capabilities.maxPageSize).toBe(5)
     const repo = provider.repository(entity as never) as unknown as { insert(row: unknown): Promise<unknown> }
     const error = await repo.insert({ id: "t2", name: "n", version: 1 }).catch((e: unknown) => e)

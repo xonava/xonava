@@ -4,7 +4,7 @@ import { createAdminRunner, defineOperationsConfig, type AdminSchemaPorts, type 
 import { allowAll, harness, type Harness } from "./adminFixtures"
 
 const status = (overrides: Partial<SchemaStatusView> = {}): SchemaStatusView => ({
-  dialect: "postgres", state: "pending", migrations: [{ id: "0001_a", applied: true }, { id: "0002_b", applied: false }], pending: ["0002_b"], unknown: [], canApply: true, ...overrides,
+  dialect: "postgres", state: "pending", domains: [{ name: "base", selected: true, applied: true }], migrations: [{ id: "0001_a", applied: true }, { id: "0002_b", applied: false }], pending: ["0002_b"], unknown: [], canApply: true, ...overrides,
 })
 const applied: SchemaApplyResult = { applied: true, state: "current", migrations: ["0002_b"], remaining: [] }
 
@@ -105,5 +105,26 @@ describe("operations config schema port", () => {
     const h = harness()
     for (const schema of [{}, { status: async () => status() }, { apply: async () => applied }, null, "x"]) expect(() => defineOperationsConfig({ ...h.config, schema: schema as never })).toThrow(ConfigurationError)
     expect(() => defineOperationsConfig({ ...h.config, schema: { status: async () => status(), apply: async () => applied } })).not.toThrow()
+  })
+})
+
+describe("the domains of a schema action", () => {
+  it("reach the port as the request, before the call's io, and only when they were given", async () => {
+    const h = harness()
+    const { ports, config } = withSchema(h)
+    const runner = createAdminRunner(config)
+    await runner.run({ action: "schema.status" })
+    await runner.run({ action: "schema.status", domains: ["jobs"] })
+    await runner.run({ action: "schema.apply", domains: ["jobs", "legal-holds"], confirm: true })
+    expect(ports.status.mock.calls.map(([request]) => request)).toEqual([{}, { domains: ["jobs"] }])
+    expect(ports.apply.mock.calls.map(([request]) => request)).toEqual([{ domains: ["jobs", "legal-holds"] }])
+  })
+
+  it("are a list of 1 to 100 names", async () => {
+    const { ports, config } = withSchema(harness())
+    const run = (domains: unknown) => createAdminRunner(config).run({ action: "schema.status", domains })
+    for (const domains of ["jobs", [], [""], ["Jobs"], ["jobs;"], ["-a"], [1], ["a".repeat(65)], Array.from({ length: 101 }, () => "jobs"), null]) await expect(run(domains), JSON.stringify(domains)).rejects.toBeInstanceOf(ValidationError)
+    expect(ports.status).not.toHaveBeenCalled()
+    await expect(run(["a".repeat(64), ...Array.from({ length: 99 }, () => "jobs")])).resolves.toBeDefined()
   })
 })

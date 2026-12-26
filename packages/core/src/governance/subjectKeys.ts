@@ -1,4 +1,4 @@
-import { ValidationError } from "../domain"
+import { ValidationError } from "../domain/errors"
 import type { FieldKeySource } from "../encryption/keys"
 
 /** A subject's data key, wrapped by the tenant's field key. `wrapped` is null once destroyed, and the row stays. */

@@ -191,6 +191,11 @@ describe("transaction support and capabilities", () => {
     })
     expect(timed.calls[2]).toEqual({ timeoutMs: 5_000, io: expect.anything() })
 
+    // A database takes at most 2^31 - 1 ms, and a deadline may be further away.
+    const far = createExecutionDeadline(new Date(deadline.expiresAt.getTime() + 2 ** 31))
+    await runOperation({ operation: environment({ persistence: timed.provider, deadline: far }), definition: mutation(), input: {} })
+    expect(timed.calls[3]).toEqual({ timeoutMs: 2 ** 31 - 1, io: expect.anything() })
+
     const untimed = recordingProvider()
     await runOperation({ operation: environment({ persistence: untimed.provider, deadline }), definition: mutation(), input: {} })
     // Without the timeout capability the transaction still carries the run's `io`, and nothing else.

@@ -3,7 +3,7 @@ import type { AdminResult, OperationsConfig, SchemaStatusView } from "@xonava/co
 import { EXIT, renderDoctor, runCli, runDoctor, type DoctorProject } from ".."
 import { configFailureReport, summarize } from "../doctor"
 
-const view = (overrides: Partial<SchemaStatusView> = {}): SchemaStatusView => ({ dialect: "postgres", state: "current", migrations: [{ id: "0001_a", applied: true }], pending: [], unknown: [], canApply: true, ...overrides })
+const view = (overrides: Partial<SchemaStatusView> = {}): SchemaStatusView => ({ dialect: "postgres", state: "current", migrations: [{ id: "0001_a", applied: true }], domains: [{ name: "base", selected: true, applied: true }], pending: [], unknown: [], canApply: true, ...overrides })
 const caps = { interactiveTransactions: true, atomicBatch: false, durableCodecs: true, execution: { "transaction.savepoint": { status: "proven" } } }
 
 function config(options: { audit?: boolean; schema?: boolean; capabilities?: Record<string, unknown>; outboxSink?: boolean; jobs?: unknown; workflows?: unknown; outbox?: unknown } = {}): OperationsConfig {

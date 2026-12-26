@@ -1,12 +1,17 @@
-import { ConfigurationError, type CompiledRouteBindingRef, type RequestContext } from "../domain"
+import { ConfigurationError } from "../domain/errors"
+import type { CompiledRouteBindingRef } from "../domain/routeExposure"
+import type { RequestContext } from "../domain/requestContext"
 import type { OutboxRetentionPort, OutboxTableRetentionPort } from "../events/durability/deliveryRetention"
 import type { OutboxAdminPort } from "../events/durability/outboxAdmin"
 import type { OutboxDeliveryKey, OutboxStore } from "../events/durability/outboxStore"
 import type { JobAdminPort } from "../execution/jobAdmin"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
 import type { IoArgs, JobRequester, JobStore, JobTransitionResult, StoredJob } from "../execution/types"
-import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
-import type { AuthorizationDecision, AuthorizationOperationContext, OperationEnvironment } from "../operation"
+import type { AtomicBatchCommand } from "../persistence/atomicBatchCommands"
+import type { PersistenceProvider } from "../persistence/provider"
+import type { AuthorizationDecision } from "../operation/operationDefinition"
+import type { AuthorizationOperationContext } from "../operation/operationContext"
+import type { OperationEnvironment } from "../operation/operationRunContext"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowInstanceRetentionPort } from "../workflow/instanceRetention"
 import type { TemporalRetentionPort } from "../temporal/retention"
@@ -20,7 +25,7 @@ import type { WorkflowRegistry } from "../workflow/workflowRegistry"
 import type { IoContext } from "../operation/deadline"
 import type { PruneCount } from "../operation/pruneCount"
 import type { IoSpec } from "../operation/ioGuard"
-import type { AdminAction, SchemaApplyResult, SchemaStatusView } from "./types"
+import type { AdminAction, SchemaApplyResult, SchemaRequest, SchemaStatusView } from "./types"
 
 /**
  * How an application gives the operator tool its ports. A port is bound once per action, to the persistence the action's
@@ -134,12 +139,12 @@ export interface AdminOutboxPorts {
  * advisory lock on a session). `apply` never throws once it has changed anything: it reports the migration that failed.
  */
 export interface AdminSchemaPorts {
-  status(io?: IoContext): Promise<SchemaStatusView>
-  apply(io?: IoContext): Promise<SchemaApplyResult>
+  status(request?: SchemaRequest, io?: IoContext): Promise<SchemaStatusView>
+  apply(request?: SchemaRequest, io?: IoContext): Promise<SchemaApplyResult>
 }
 
 /** Where the schema port takes its `io`: the optional first parameter of both methods. */
-export const SCHEMA_ADMIN_IO: IoSpec<AdminSchemaPorts> = Object.freeze({ status: 0, apply: 0 })
+export const SCHEMA_ADMIN_IO: IoSpec<AdminSchemaPorts> = Object.freeze({ status: 1, apply: 1 })
 
 /**
  * What the application is asked for to run one action as its operator. The route names the operation the action runs as

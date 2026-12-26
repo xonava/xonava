@@ -10,12 +10,12 @@ sections first, then the notes for every version between your current release an
 - [Schema migrations and deployment](#schema-migrations-and-deployment)
   - [Apply the migrations first](#apply-the-migrations-first)
   - [Framework schema commands](#framework-schema-commands)
-  - [Migration operations](#migration-operations)
   - [After upgrading past D1 0008](#after-upgrading-past-d1-0008)
   - [Framework schema in drizzle-kit](#framework-schema-in-drizzle-kit)
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.15.0: from 0.14.x](#upgrading-to-0150-from-014x)
   - [Upgrading to 0.14.0: from 0.13.x](#upgrading-to-0140-from-013x)
   - [Upgrading to 0.13.0: from 0.12.x](#upgrading-to-0130-from-012x)
   - [Upgrading to 0.12.0: from 0.11.x](#upgrading-to-0120-from-011x)
@@ -44,134 +44,39 @@ sections first, then the notes for every version between your current release an
 
 ### Apply the migrations first
 
-The reference schema ships in the package as `@xonava/adapters/migrations/<postgres|mysql|d1>/` (files in
-`node_modules/@xonava/adapters/migrations/`), copies of the fixture migrations (MySQL `0001` without the fixture's `DROP TABLE` resets) under
-`packages/testing/fixtures/<database>/migrations/` (`npm run verify:fixtures` enforces this). The table, schema and
-column names in them are fixture defaults that the store factories let you change; rename them in the files you apply, or
-port the migrations to your own schema. Apply them before you deploy the new adapters. Apply the files in order; the
-adapters README lists which files are safe to re-run (the published MySQL `0001` omits the fixture's table resets and is safe to re-run).
+The framework keeps its own tables in your database. They ship as SQL files in the package, one directory per domain:
+`@xonava/adapters/migrations/<postgres|mysql|d1>/<domain>/`. Run them before you deploy the new code:
 
-| Database   | Migration                              | Required                                                                                      |
-|------------|----------------------------------------|-----------------------------------------------------------------------------------------------|
-| PostgreSQL | `0002_workflow_signal_buffering.sql`   | Yes                                                                                           |
-| PostgreSQL | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
-| PostgreSQL | `0004_lease_records.sql`               | Only if you use `createPgLeaseStore` / `PgAtomicLeaseBackend`                                  |
-| PostgreSQL | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
-| MySQL      | `0002_workflow_signal_buffering.sql`   | Yes                                                                                           |
-| MySQL      | `0003_schedule_next_run_nullable.sql`  | Yes; without it a schedule with no future occurrence cannot retire                             |
-| MySQL      | `0004_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
-| MySQL      | `0005_job_scope_key.sql`               | Yes; the job and schedule stores read and write `scope_key`                                    |
-| MySQL      | `0006_byte_exact_identifiers.sql`      | Yes; without it keys differing by case or trailing space collide and non-ASCII sequence/temporal scopes fail; also widens `cache_generations.scope` to `VARCHAR(256)` so cache tags of up to 256 bytes fit |
-| D1         | `0002_workflow_signal_buffering.sql`   | Yes                                                                                           |
-| D1         | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
-| D1         | `0004_lease_records.sql`               | Only if you use `createD1LeaseStore` / `D1AtomicLeaseBackend`                                  |
-| D1         | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
-| PostgreSQL | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
-| MySQL      | `0007_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0006` |
-| D1         | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
-| PostgreSQL | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
-| MySQL      | `0008_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`; apply it after `0007`              |
-| D1         | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
-| PostgreSQL | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance; the store's insert targets `(instance_id, id)`, so it fails without the new key; apply it after `0007` |
-| MySQL      | `0009_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0008` |
-| D1         | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0007` |
-| PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
-| MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
-| D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
-| PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
-| D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
-| MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
-| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
-| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
-| D1         | `0012_assertion_retention.sql`         | Yes (0.6.1; the schema version check lists it); adds `created_at_ms` to `idempotency_assertions` (map it as `createdAtMs`; the Drizzle export does), which the batches now stamp and the guard retention prune reads; apply it after `0011` (see [Upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)) |
-| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
-| MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
-| PostgreSQL | `0012_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at` and `root_id` to `workflows` with a unique key on (`parent_id`, `child_key`) and an index on `settle_pending_at` (the workflow store reads and writes them on every commit); apply it after `0011` |
-| MySQL      | `0014_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at`, `root_id`, `tree_size` and `has_children` (set when an instance starts its first child; the cancel cascade skips the gap-locking scan by `parent_id` for instances that never had one) to `workflows` with a unique key and an index (instant column adds on MySQL 8.0.12 or later); apply it once, after `0013` |
-| D1         | `0013_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at_ms` and `root_id` to `framework_workflows` with a unique index and two indexes; apply it once, after `0012` |
-| PostgreSQL | `0013_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only (`job_executions`, audit, idempotency, jobs, outbox, delivery records, workflows, temporal snapshots, sequences); `CREATE INDEX IF NOT EXISTS`, so it is safe to rerun; apply it before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
-| MySQL      | `0015_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); adds keys and three virtual generated columns on `atomic_records` (`record_state`, `record_published_at`, `record_processed_at`; the delivery prune reads them); the `ALTER`s cannot be guarded, so apply it once, after `0014` |
-| D1         | `0014_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0013` |
-| PostgreSQL | `0014_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only: `jobs_claim_idx` (the claim order over claimable jobs) and a partial `<table>_due_idx` on the inbox and outbox delivery records (what `listDue` reads); `CREATE INDEX IF NOT EXISTS`, safe to rerun; apply it after `0013` and before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
-| MySQL      | `0016_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); adds the virtual `jobs.claimable` column with `jobs_claim_idx`, and the virtual `atomic_records.record_next_attempt_at` column with `atomic_records_due_idx`; the `ALTER`s cannot be guarded, so apply it once, after `0015` |
-| D1         | `0015_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0014` |
-| PostgreSQL | `0015_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md) |
-| MySQL      | `0017_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md). Its `ADD COLUMN` runs once: apply it exactly once, in order |
-| D1         | `0016_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md). Its `ADD COLUMN` runs once: apply it exactly once, in order |
-| PostgreSQL | `0016_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
-| MySQL      | `0018_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
-| D1         | `0017_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in); apply it once, after `0016` |
+```sh
+npx xonava migrate status
+npx xonava migrate apply --yes
+```
 
-The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
-transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
+The command applies what is missing and nothing else. By default it applies every domain;
+[persistence setup](persistence-setup.md#choose-the-domains-you-need) shows how to apply only the ones you use.
+
+This version ships one new baseline per domain. It takes over a database that holds the complete schema of 0.14 (see
+[upgrading to 0.15.0](#upgrading-to-0150-from-014x)). A database older than that goes to 0.14 first, with the 0.14 package and
+the 0.14 edition of this guide (it ships inside that package). File names such as `0008_workflow_signal_scope.sql` in the version
+notes below are files of those older packages.
 
 ### Framework schema commands
 
-`xonava migrate apply` applies only the framework's shipped migrations; the limits of what it can promise:
+What `xonava migrate apply` can and cannot promise:
 
-- **D1 has no session lock.** The migrator takes a lease row (`xonava_schema_apply_lock`, one atomic compare-and-set, renewed before each migration, 10 minutes by default). It excludes other `migrate apply` runs, not someone running the files by hand or with wrangler. A crashed applier's lease blocks the next run until it expires. Each D1 file runs as one atomic batch, so a failed file changes nothing.
-- **MySQL files are not atomic.** DDL commits implicitly, so a file that fails midway leaves its earlier statements applied and the file unrecorded. The migrator stops and names the migration; inspect the database before running it again, because MySQL files are not safe to re-run. `migrate apply` refuses a MySQL or D1 database with framework tables but no version records (`SCHEMA_UNVERSIONED`) rather than guess what ran.
-- **PostgreSQL fixture schema name.** The shipped PostgreSQL files name the schema `framework_test`; the migrator rewrites it to its `schema` (default `public`). Table or column renames you made in your own copies are not supported by the migrator.
-- **Audit after the change.** The migrator runs on its own connection, so the `admin.schema.apply` audit record is written after the schema changed. If that write fails, the command exits 1 although the schema changed. Run `xonava migrate status`. The first apply on an empty database is audited normally (the framework audit table exists once apply ran); only a custom audit sink table that the framework migrations do not create can fail there.
-- **D1 fresh databases.** D1 `0003`, `0005`, `0007` and `0009` alter or index `jobs` and `schedules`, which `0010` creates (with every column those files add). The migrator skips exactly those statements while the table does not exist, using a reviewed list in code (`D1_DEFERRED_TABLES`: migration id, table, columns, the later migration that creates it, and the reason). A test holds each entry to the shipped files: the later migration must create the table with those columns. Nothing else is skipped: any other statement on a missing table, including one in a future migration, fails the apply and is reported by migration id. The rule never matches an error message. Applying the raw D1 files by hand to an empty database in order fails on those statements; SQLite has no `ALTER ... IF EXISTS`, and a published migration is not rewritten. PostgreSQL files are guarded and MySQL `0001` creates the tables first, so neither has the problem; the fresh-database integration scenarios run on all three.
+- **It refuses what it cannot prove.** An older or changed schema, records out of order, a newer schema, or a framework table that no
+  record explains: nothing is changed, and the message says what was found. The [CLI reference](../reference/cli.md#framework-schema-commands) lists the refusals.
+- **D1 has no session lock.** The migrator takes a lease row (`xonava_schema_apply_lock`, one atomic compare-and-set, renewed before each
+  migration, 10 minutes by default). It excludes other `migrate apply` runs, not someone running the files by hand or with wrangler. A
+  crashed applier's lease blocks the next run until it expires. Each D1 file runs as one atomic batch, so a failed file changes nothing.
+- **MySQL files are not atomic.** Every MySQL statement commits on its own. A run that stops in the middle of a file leaves the
+  earlier statements applied; the domain is then recorded as started. Run the command again: it continues that domain.
+- **PostgreSQL schema name.** The shipped PostgreSQL files name the schema `framework_test`; the migrator rewrites it to its `schema`
+  (default `public`). The migrator does not support tables or columns you renamed in your own copies of the files.
+- **Audit after the change.** The migrator runs on its own connection, so the `admin.schema.apply` audit record is written after the
+  schema changed. If that write fails, the command exits 1 although the schema changed. Run `xonava migrate status`. The audit table
+  must exist by then: select the `audit` domain, or use a sink with its own table.
 - `xonava doctor` compares what the project declares in the config module's `project` export; it cannot see features the code uses but the export omits.
-
-### Migration operations
-
-- **Apply each statement exactly once.** MySQL `0002` is not idempotent after a partial failure, and
-  the D1 files must be applied exactly once.
-- **PostgreSQL `0002` is safe to re-run**, but it holds an exclusive lock on `workflow_signals`
-  during its backfill and unique-index build.
-- **MySQL `0002` rebuilds tables** through `MODIFY` statements. Plan a maintenance window.
-- **Workflow signal scope (PostgreSQL `0008`, MySQL `0009`, D1 `0008`)** swaps the primary key of `workflow_signals`
-  for a composite primary key `(instance_id, id)` and adds a plain index on `id`. Existing rows need no change (the old key made
-  every id unique, so every pair is unique). PostgreSQL swaps `workflow_signals_pkey` in one statement and is safe
-  to re-run; it builds the index under an exclusive lock. MySQL rebuilds the table in one `ALTER`; apply it once. D1
-  (SQLite) cannot drop a primary key, so the file renames the old table to `framework_workflow_signals_before_0008`,
-  creates the new table and copies the rows into it (a published migration never drops a table); apply it once, and
-  `DROP TABLE framework_workflow_signals_before_0008` yourself when you have checked the copy. The old PostgreSQL key is named `workflow_signals_pkey`; a
-  renamed table needs its own constraint name in the file.
-- **Create PostgreSQL indexes with `CREATE INDEX CONCURRENTLY`** in production. It cannot run inside a
-  transaction or a `DO` block.
-- **MySQL `0006` rebuilds every framework table** (`MODIFY` of identifier columns to `utf8mb4_0900_bin`, plus a new
-  primary key on `sequences` and `temporal_*`). Plan a maintenance window; each table is locked for writes while it
-  rebuilds. The `MODIFY` statements are safe to re-apply; the `sequences` / `temporal_*` statements add `scope_hash`
-  and must run once. Comparison becomes stricter (case-sensitive, no padding), so existing rows cannot start to
-  violate a unique key and the migration cannot fail on a duplicate; the pre-check is therefore informational. The
-  old collation already merged `K`/`k` and `'a'`/`'a '` into one row, so no duplicate exists to find, but those
-  merged rows are now distinct identities. To see where callers relied on the merge, look for spellings that
-  differ only by case or padding, for example ``SELECT `scope`, `key` FROM idempotency WHERE `key` <> TRIM(`key`)
-  OR `scope` <> TRIM(`scope`)`` (padded identifiers) and ``SELECT LOWER(`key`), COUNT(*) FROM idempotency GROUP BY
-  LOWER(`scope`), LOWER(`key`) HAVING COUNT(DISTINCT `key`) > 1`` (the second returns rows only on a database that
-  was already case-sensitive). Clients must send each identity in one spelling, as before.
-- **MySQL `0003` is safe to re-apply.** PostgreSQL and D1 already allow a `NULL` `next_run_at`.
-- **The workflow migration backfills existing receipts** as consumed at their delivery time, in
-  delivery order. Otherwise old receipts would become pending and wake future waits.
-- **`0005_job_scope_key.sql` adds a nullable `scope_key` column** to `jobs` and `schedules`. It holds the
-  `platformKey` / `systemKey` of platform and system rows, `NULL` for tenant rows and for the framework
-  defaults (`default`, `framework`). Add a `scopeKey` entry to the job and schedule column maps on PostgreSQL
-  and D1. Without the column, the PostgreSQL and D1 stores still work for default-key jobs and refuse to
-  enqueue a non-default key with a `ConfigurationError` (they never store it under the default). MySQL
-  `0005` also rebuilds `jobs` to redefine the generated `active_partition_tenant` column
-  (`COALESCE(tenant_id, scope_key, '')`), so plan a maintenance window; apply it once.
-- **`failure_count` (0.4.0)** is added with a constant default, so no table is rewritten: PostgreSQL 11 and later
-  store the default in the catalog and MySQL 8.0.12 and later add the column `INSTANT`. Every existing row gets 0.
-  Each file also records itself in `xonava_schema_version`. PostgreSQL `0007` is safe to re-run; the column change of
-  MySQL `0008` and D1 `0007` must be applied once (their version-row insert is safe to repeat).
-- **Remaining framework tables (PostgreSQL and D1 `0010`, 0.4.5)** only create tables and indexes with `IF NOT EXISTS` and record
-  themselves: they are safe to re-run and touch no existing table, except that PostgreSQL `0010` drops the constraint
-  `job_progress_job_id_fkey` (the fixture key from `job_progress` to the fixture table `j1_jobs`, which made a progress
-  row of any real job fail with a foreign key violation; `DROP CONSTRAINT IF EXISTS` is safe to re-run). On a database that
-  already ran `0003`, `0005`, `0007` and `0009` against your own `jobs` and `schedules` tables, the files do nothing to them. D1
-  `0010` is the only file that creates `jobs` and `schedules`, so on a new database the statements of `0003`, `0005`, `0007` and `0009`
-  that target those tables still fail with "no such table" (skip them, as before): `0010` creates the tables with
-  those columns already in place.
-- **The job partition-head index** covers `(partition_key, scope, tenant_id, status)`. It is partial on
-  `partition_key IS NOT NULL` on PostgreSQL and D1.
-- **The schema version migrations** (PostgreSQL and D1 `0006`, MySQL `0007`) create `xonava_schema_version`
-  and insert one row per reference migration shipped so far, including themselves. They are safe to re-run
-  (`IF NOT EXISTS`, and recorded rows are kept). Apply them only after every earlier file: the rows claim that
-  those files were applied. Later reference migrations insert their own row.
 
 ### After upgrading past D1 0008
 
@@ -215,27 +120,22 @@ tables as Drizzle schema objects, so drizzle-kit can create and diff them (see
 [Managing the framework schema with drizzle-kit](../typescript/persistence.md#managing-the-framework-schema-with-drizzle-kit)).
 Integration tests check them against the shipped migrations on every database. Limits:
 
-- **The reference migrations stay the source of truth.** drizzle-kit creates a new database directly in the
-  final shape. It does not reproduce data steps or dangerous rebuilds: the workflow signal backfill (`0002` on
-  every database), the MySQL `0002` and `0006` table rebuilds (`MODIFY`, the `scope_hash` primary keys), and the
-  MySQL `0005` generated column change. Bring an existing database up to date with the reference migrations,
-  then let drizzle-kit take over; never let drizzle-kit generate those changes for a populated database.
+- **The shipped migrations stay the source of truth.** drizzle-kit creates a new database directly in the final shape. Bring an
+  existing database up to date with `xonava migrate apply` first, then let drizzle-kit take over.
 - **Every database covers every table a store reads or writes** (0.4.5): workflows, workflow signals, jobs, job
   executions, job progress, schedules, idempotency receipts, audit records, outbox events, tag generations,
   inbox and outbox delivery records, lease records, temporal history, sequences and the schema version table
   (on D1 also `idempotency_assertions`, the table of the idempotency commit batch item; D1 job progress is the
   table `job_progress`, fenced on the live claim of `jobs`). The job, schedule, idempotency, audit, outbox and tag generation
   stores take these tables as Drizzle objects, so map them with `getTableColumns(xonavaJobs)` and so on; the
-  physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. The reference files'
-  fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
-  `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out; the framework tables of the same
-  purpose have other names on PostgreSQL and D1 (`idempotency_receipts`, `audit_records`, `outbox_events`,
-  `tag_generations`), so the two sets never collide. MySQL covers every table except the sample `records`.
+  physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. A database from 0.14 also has
+  tables that nothing uses any more; drizzle-kit would offer to drop them, so read
+  [Old tables you can drop](#old-tables-you-can-drop) first.
 - **The outbox table of every database has a `created_at` column** that the outbox table retention ages
   (`outbox_events` on PostgreSQL and D1, `outbox` on MySQL since `0012`), so retention targets the shipped table on all three.
 - **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
-  `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
-  drizzle-kit migration.
+  `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from `d1/temporal/0001_baseline.sql` and the
+  ownership trigger from `d1/idempotency/0001_baseline.sql` in a custom drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
 
@@ -284,6 +184,101 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.15.0: from 0.14.x
+
+The framework's migrations are now one set per domain. Your data stays where it is.
+
+1. **Finish 0.14 first.** With `@xonava/adapters` 0.14 still installed, run `npx xonava migrate status`. It must say `current`.
+   If it does not, run `npx xonava migrate apply --yes` with 0.14.
+2. **Install 0.15** and run `npx xonava migrate status`. It says `adoptable`.
+3. **Run `npx xonava migrate apply --yes`.** It checks that the tables of 0.14 are there, records their domains, and creates the
+   two new [quota](quotas.md) tables. It changes no existing table and no row.
+4. Deploy the new code.
+
+If the database is older than the end of 0.14, or its schema was changed, step 3 stops with `SCHEMA_OUTDATED` or names the missing
+tables, and changes nothing. Go back to step 1.
+
+What else changed:
+
+| Before | Now |
+|---|---|
+| `migrations/<database>/0001_framework.sql` … | `migrations/<database>/<domain>/0001_baseline.sql` |
+| Migration id `0007_job_partition_head_index` | Migration id `<domain>/<file>`, for example `jobs/0001_baseline` |
+| `requiredMigrations: [...]` on the schema check | `domains: [...]` |
+| `migrator.apply(io)`, `migrator.status(io)` | `migrator.apply(request?, io?)`, `migrator.status(request?, io?)`; `request` is `{ domains? }` |
+| PostgreSQL re-ran every file on tables without records | Refused with `SCHEMA_UNVERSIONED` on every database |
+| Scrub tables without the version table | `schemaVersion` is required; use `pgGovernanceScrubTables(schema)`, `mysqlGovernanceScrubTables(schema)` or `d1GovernanceScrubTables(schema)` |
+
+If you run the SQL files with your own tool, do the adoption with the migrator once, then point your tool at the new files.
+
+#### Old tables you can drop
+
+The files of 0.14 and older also created a few tables for the framework's own tests. The framework no longer uses them, and 0.15 no
+longer creates them. In an upgraded database they stay as they are, with their rows. `xonava migrate` does not check or
+report them. You can keep them. To remove them:
+
+1. Check that your own code does not use the table. The names are common ones, so be careful.
+2. Check that it is empty: `SELECT COUNT(*) FROM records;` must return `0`. If it has rows, they came from your code: keep the table.
+3. Drop it: `DROP TABLE records;`. This cannot be undone. Never add `CASCADE`.
+
+| Database | Tables that nothing uses |
+|---|---|
+| PostgreSQL | `records`, `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` |
+| MySQL | `records` |
+| D1 and libSQL | `framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`, `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`, `framework_job_progress`, `framework_j1_jobs`, `framework_workflow_signals_before_0008` |
+
+Only drop the names of **your** database. On MySQL the framework does use `idempotency`, `outbox`, `audit`, `cache_generations` and
+`leases`. On D1, drop `framework_job_progress` before `framework_j1_jobs`, and read
+[After upgrading past D1 0008](#after-upgrading-past-d1-0008) before you drop the old signal table; it can have rows.
+
+Then change what 0.15.0 breaks:
+
+| Before | Now |
+|--------|-----|
+| `createFrameworkWriteHandler({ ... })` | `defineMutation({ ... })`, then `createMutationHandler(runtime, mutation)` ([custom endpoints](custom-endpoints.md#a-custom-write)) |
+| `validation`, `resolveInput`, `resolveExistingRecord`, `resolveResourceIdentity`, `recoverCommittedResponse`, `definition` | `contract`, `toInput`, `loadExisting`, `resource`, `recover`, `operation` |
+| `invalidateTags` and `live.changed` on a custom write | `changes` |
+| `getRateLimitStore` on a custom write | `adapterDeps.getRateLimitStore` |
+| A route binding under the name of the action | `bindRoute(runtime, mutation)`, or `createApplication` |
+| An empty list or relation for a caller whom no policy lets read | 403 |
+| A missing idempotency or rate-limit store failed on the first request | Refused at startup |
+| Two operations with one action shared an `Idempotency-Key` | The second is refused with 409 |
+
+The keys of the rate limits changed, so running counters start again once.
+
+**If you call the migrators or schema checks from code:**
+
+| Before | Now |
+|--------|-----|
+| `migrations/<database>/0001_framework.sql` and later files | `migrations/<database>/<domain>/0001_baseline.sql` |
+| `requiredMigrations` on a schema check | `domains` |
+| `requiredFrameworkMigrations`, `assertAppliedFrameworkMigrations` | Removed. Use the schema check of your database with `domains` |
+| `status(io?)`, `apply(io?)` | `status(request?, io?)`, `apply(request?, io?)` |
+| `D1_DEFERRED_TABLES`, `applicableD1Statements` | Removed. Every file creates what it uses |
+| Your own list of tables for erasure | `pgGovernanceScrubTables(schema)`, `mysqlGovernanceScrubTables(schema)` or `d1GovernanceScrubTables(schema)` |
+| `D1AtomicDatabase.batch<T>()` | `batch()`, which returns `D1Result[]` |
+
+**Removed because nothing needed them:** the `debug` option of `CacheService` (it did nothing), `assertEntityQueryLimits`,
+`assertOffsetPaginationSettings`, `resolveLiveSettings`, `DEFAULT_MAX_FILTER_VALUE_BYTES`, `DEFAULT_MAX_SORT_KEYS`, and the helper
+types that `createFrameworkWriteHandler` exported. `DEFAULT_WEBHOOK_TOLERANCE_SECONDS` is now `DEFAULT_WEBHOOK_TOLERANCE_MS`.
+
+**Settings have one name each.** A time ends in `Ms`, a size ends in `Bytes`, a limit starts with `max`. Rename:
+
+| Where | Before | Now |
+|-------|--------|-----|
+| `new CacheService()` | `defaultTtlMs` | `ttlMs` |
+| custom write | `validation.bodyMaxBytes` | `maxBodyBytes` of `defineMutation()`, at most 64 MiB |
+| entity | `queryLimits.maxOffset` | `pagination.maxOffset` |
+| `limits` of a live endpoint | `connections`, `connectionsPerPrincipal`, `subscriptionsPerConnection` | `maxConnections`, `maxConnectionsPerPrincipal`, `maxSubscriptionsPerConnection` |
+| `limits` of a live endpoint | `inboundBytes`, `inboundMessagesPer10s`, `outboundBytes` | `maxInboundBytes`, `maxInboundMessagesPer10s`, `maxOutboundBytes` |
+| `createWebhookReceiver()` and a custom verifier | `toleranceSeconds: 300` | `toleranceMs: 300_000` |
+| body of the webhook secret rotation | `overlapSeconds: 3600` | `overlapMs: 3_600_000` |
+| `createDrizzleMySqlPersistenceProvider()` | `maxPageSize` | `limits.maxPageSize` |
+
+**More values are checked.** Every setting now has a range, and an unknown name is refused when the application starts. The message
+names the allowed range. All names and ranges are in the [settings reference](../reference/settings.md). The new `defaults` of the
+runtime set a value once for all entities.
 
 ### Upgrading to 0.14.0: from 0.13.x
 
@@ -460,7 +455,7 @@ To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-t
 
 ### Upgrading to 0.9.0: settings
 
-Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
+Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [settings reference](../reference/settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
 
 ### Upgrading to 0.8.0: workflow definition pinning
 

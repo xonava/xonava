@@ -8,7 +8,7 @@
  * A workload the release cannot run reports its error text instead of a number.
  */
 import { createHash } from "node:crypto"
-import { readFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { createInterface } from "node:readline"
@@ -31,7 +31,10 @@ const adaptersRoot = join(root, "node_modules/@xonava/adapters")
 const pool = new pg.Pool({ connectionString: process.env.FRAMEWORK_TEST_PG_URL, max: 4 })
 await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`)
 const migrations = join(adaptersRoot, "migrations/postgres")
-for (const file of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) await pool.query(readFileSync(join(migrations, file), "utf8").replaceAll("framework_test", SCHEMA))
+// From 0.15 the files are in one directory per domain and the package lists them in order; before, their names give the order.
+const shipped = (await load("@xonava/adapters/drizzle-pg/schema")).PG_FRAMEWORK_MIGRATIONS
+const files = existsSync(join(migrations, `${shipped[0]}.sql`)) ? shipped.map((id) => `${id}.sql`) : readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()
+for (const file of files) await pool.query(readFileSync(join(migrations, file), "utf8").replaceAll("framework_test", SCHEMA))
 await pool.query(`CREATE TABLE ${SCHEMA}.bench_items (id text PRIMARY KEY, grp text NOT NULL, seq int NOT NULL, name text NOT NULL, version int NOT NULL DEFAULT 1)`)
 await pool.query(`CREATE INDEX ON ${SCHEMA}.bench_items (grp, seq, id)`)
 await pool.query(`CREATE TABLE ${SCHEMA}.bench_docs (id text PRIMARY KEY, tenant_id text NOT NULL, version int NOT NULL DEFAULT 1, grp text NOT NULL, seq int NOT NULL, name text NOT NULL, secret text NOT NULL, body text NOT NULL)`)

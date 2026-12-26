@@ -7,6 +7,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { assertPgFrameworkSchemaColumns, assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { pgCertificationUrl } from "./database.js"
+import { FRAMEWORK_DOMAINS } from "@xonava/adapters/migrate"
 import { applyShippedPgMigrations as applyShipped } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
@@ -86,7 +87,7 @@ async function drizzleShapes(pool: pg.Pool, schema: string, tables: readonly PgT
   return sortedRecord(shapes)
 }
 
-const missingTable = (schema: string) => `PostgreSQL framework schema version table ${schema}.xonava_schema_version is missing, so the schema version cannot be verified (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
+const missingTable = (schema: string) => `PostgreSQL framework schema version table ${schema}.xonava_schema_version is missing, so this database holds no framework schema (needed: ${FRAMEWORK_DOMAINS.join(", ")}). Fix: run \`xonava migrate apply --yes\`, or name in \`domains\` only the domains this application uses.`
 
 describe("PostgreSQL framework schema matches the shipped reference migrations", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
@@ -103,7 +104,7 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     const catalog = await catalogShapes(pool, SCHEMA)
     const drizzle = await drizzleShapes(pool, SCHEMA, Object.values(createPgFrameworkSchema({ schema: SCHEMA })))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(33)
+    expect(Object.keys(drizzle)).toHaveLength(35)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertPgFrameworkSchemaColumns(pool, { schema: SCHEMA })).resolves.toBeUndefined()
   })
@@ -114,29 +115,24 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
   })
 
   it("records every shipped migration in the schema version table", async () => {
-    const shipped = (await readShippedMigrations("postgres")).map((migration) => migration.name.replace(/\.sql$/, ""))
+    const shipped = (await readShippedMigrations("postgres")).map((file) => file.name)
     expect([...PG_FRAMEWORK_MIGRATIONS]).toEqual(shipped)
-    expect((await pool.query(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version ORDER BY migration_id`)).rows.map((row) => row.migration_id)).toEqual(shipped)
+    expect((await pool.query(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version ORDER BY migration_id`)).rows.map((row) => row.migration_id).sort()).toEqual([...FRAMEWORK_DOMAINS, ...shipped].sort())
   })
 
   it("assertPgFrameworkSchemaVersion names a missing table, then missing rows, and passes once everything is recorded", async () => {
-    await applyShipped(pool, VERSION_SCHEMA, 5)
-    const error = await assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(ConfigurationError)
-    expect((error as Error).message).toBe(missingTable(VERSION_SCHEMA))
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(new ConfigurationError(missingTable(VERSION_SCHEMA)))
+
+    await applyShipped(pool, VERSION_SCHEMA, ["sequences"])
+    // The selection decides what is asked for, tables and columns included; a domain that is not there is named with its command.
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA, domains: ["sequences"], columns: true })).resolves.toBeUndefined()
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA, domains: ["sequences", "schedules"] })).rejects.toThrow(/missing the domains jobs, schedules .*`xonava migrate apply --domains jobs,schedules --yes`/)
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(/missing the domains governance, audit, /)
 
     await applyShipped(pool, VERSION_SCHEMA)
     await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).resolves.toBeUndefined()
-
-    await pool.query(`DELETE FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id IN ('0002_workflow_signal_buffering', '0006_schema_version')`)
-    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(new ConfigurationError(`PostgreSQL framework schema is missing reference migrations: 0002_workflow_signal_buffering, 0006_schema_version (not recorded in ${VERSION_SCHEMA}.xonava_schema_version). Fix: apply the reference migrations.`))
-
-    // Re-applying 0006 restores the rows and keeps the ones already recorded.
-    const before = (await pool.query(`SELECT migration_id, applied_at FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id = '0001_framework'`)).rows[0]
-    await applyShipped(pool, VERSION_SCHEMA)
-    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).resolves.toBeUndefined()
-    expect((await pool.query(`SELECT migration_id, applied_at FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id = '0001_framework'`)).rows[0]).toEqual(before)
-    expect((await pool.query(`SELECT count(*)::int AS n FROM ${VERSION_SCHEMA}.xonava_schema_version`)).rows[0].n).toBe(PG_FRAMEWORK_MIGRATIONS.length)
+    await pool.query(`DELETE FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id IN ('jobs/0001_baseline', 'cache/0001_baseline')`)
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(new ConfigurationError(`PostgreSQL framework schema is missing the domains cache, jobs (not recorded in ${VERSION_SCHEMA}.xonava_schema_version: cache/0001_baseline, jobs/0001_baseline). Fix: run \`xonava migrate apply --yes\`, or name in \`domains\` only the domains this application uses.`))
   })
 
   it("runs as a startup check", async () => {

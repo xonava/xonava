@@ -4,11 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@xonava/core/execution"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
-import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration,
-  applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration,
-  applyMySqlQuarantineAndRetentionMigration, applyMySqlWorkflowChildrenMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
-} from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { drizzle } from "drizzle-orm/mysql2"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
@@ -16,10 +12,9 @@ import { encodeDurableExecutionAuthority } from "@xonava/core/security"
 import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
-// Own database: other suites share this server. It is built at 0009 (every reference migration before 0010), seeded with rows from
-// before the migration, and 0010 is applied on top.
+// Own database: other suites share this server. It is seeded with rows that carry no authority.
 const DATABASE = uniqueMySqlDatabase("authority_it")
-const LEGACY_TENANT = "pre-0010-tenant"
+const LEGACY_TENANT = "legacy-tenant"
 
 async function openDatabase(name: string): Promise<Pool> {
   const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 1 })
@@ -31,7 +26,7 @@ async function openDatabase(name: string): Promise<Pool> {
   return mysql.createPool({ uri: url.toString(), connectionLimit: 8 })
 }
 
-describe("MySQL durable execution authority (migration 0010)", () => {
+describe("MySQL durable execution authority", () => {
   let pool: Pool
   let jobStore: DrizzleMySqlJobStore
   let workflowStore: DrizzleMySqlWorkflowStore
@@ -40,16 +35,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
 
   beforeAll(async () => {
     pool = await openDatabase(DATABASE)
-    for (const statement of await readMySqlMigrationStatements("0001_framework.sql")) await pool.query(statement)
-    await applyMySqlSignalBufferingMigration(pool)
-    await applyMySqlScheduleNextRunNullableMigration(pool)
-    await applyMySqlJobPartitionHeadIndexMigration(pool)
-    await applyMySqlJobScopeKeyMigration(pool)
-    await applyMySqlJobClaimOrderMigration(pool)
-    await applyMySqlByteExactIdentifiersMigration(pool)
-    await applyMySqlSchemaVersionMigration(pool)
-    await applyMySqlScheduleFailureCountMigration(pool)
-    await applyMySqlWorkflowSignalScopeMigration(pool)
+    await applyShippedMySqlMigrations(pool, ["schedules", "workflows"])
     await pool.query("INSERT INTO jobs (id,job_type,job_version,tenant_id,scope,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint) VALUES ('pre-job','pre.job',1,?, 'tenant','{}','pending',0,0,3,UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE,UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE,'pre-k',?, 'fp')", [LEGACY_TENANT, `tenant:${LEGACY_TENANT}`])
     await pool.query("INSERT INTO schedules (id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES ('pre-schedule','tenant','pre.scheduled',1,?, '{}','*/5 * * * *','UTC','allow','fire_now',UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE)", [LEGACY_TENANT])
     await pool.query("INSERT INTO workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack) VALUES ('pre-workflow','pre.flow',1,?, 'pending','a','{}','[]')", [JSON.stringify({ kind: "tenant", tenantId: LEGACY_TENANT })])
@@ -58,26 +44,6 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     scheduleStore = new DrizzleMySqlScheduleStore(pool)
   })
   afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
-
-  it("adds a nullable MEDIUMTEXT authority column to jobs, schedules and workflows, keeps existing rows NULL; the fixture applies it once", async () => {
-    expect(await rows("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND COLUMN_NAME='authority'")).toEqual([])
-    expect(await applyMySqlDurableExecutionAuthorityMigration(pool)).toBe(true)
-    expect(await applyMySqlDurableExecutionAuthorityMigration(pool)).toBe(false)
-    // The later migration adds the quarantine columns the schedule store now reads.
-    await applyMySqlQuarantineAndRetentionMigration(pool)
-    // And the linkage columns the workflow store reads (child workflows).
-    await applyMySqlWorkflowChildrenMigration(pool)
-    expect((await rows("SELECT TABLE_NAME AS t, DATA_TYPE AS d, IS_NULLABLE AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND COLUMN_NAME='authority' ORDER BY TABLE_NAME")).map((row) => ({ ...row }))).toEqual([
-      { t: "jobs", d: "mediumtext", n: "YES" }, { t: "schedules", d: "mediumtext", n: "YES" }, { t: "workflows", d: "mediumtext", n: "YES" },
-    ])
-    expect((await rows("SELECT authority FROM jobs WHERE id='pre-job'"))[0]!.authority).toBeNull()
-    expect((await rows("SELECT authority FROM schedules WHERE id='pre-schedule'"))[0]!.authority).toBeNull()
-    expect((await rows("SELECT authority FROM workflows WHERE id='pre-workflow'"))[0]!.authority).toBeNull()
-    expect(await rows("SELECT migration_id FROM xonava_schema_version WHERE migration_id='0010_durable_execution_authority'")).toHaveLength(1)
-    const statements = await readMySqlMigrationStatements("0010_durable_execution_authority.sql")
-    expect(statements).toHaveLength(4)
-    expect(statements[3]).toBe("INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0010_durable_execution_authority')")
-  })
 
   it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)

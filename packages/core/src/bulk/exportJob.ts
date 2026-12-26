@@ -1,11 +1,15 @@
-import type { JobDefinition, JobResult, JobScope } from "../execution"
-import type { ObjectStore } from "../object-store"
+import { resolveNumberSetting } from "../domain/settings"
+import type { JobDefinition, JobResult, JobScope } from "../execution/types"
+import type { ObjectStore } from "../object-store/objectStore"
 import { sha256Hex } from "../serialization/sha256"
 import { csvCellText, csvLine } from "./csvWrite"
 import type { BulkDefinition } from "./definition"
 import { failed, openBulkClaim, toJobResult, type BulkJobStores } from "./jobSupport"
 import type { BulkPageSource } from "./targets"
 import { assertBulkFileOptions, type BulkFileOptions } from "./rows"
+
+const DEFAULT_MAX_ATTEMPTS = 5
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
 
 export interface BulkExportPayload extends BulkFileOptions {
   readonly moduleKey: string
@@ -78,10 +82,10 @@ export function createBulkExportJob<TSession>(options: BulkExportJobOptions<TSes
     type: bulkExportJobType(definition.moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? 5,
+    maxAttempts: resolveNumberSetting("Bulk export maxAttempts", { default: DEFAULT_MAX_ATTEMPTS, min: 1, max: 1_000 }, options.maxAttempts),
     retryDelayMs: 30_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    timeoutMs: resolveNumberSetting("Bulk export timeoutMs", { default: DEFAULT_JOB_TIMEOUT_MS, min: 1, max: 2_147_483_647 }, options.timeoutMs),
     decodePayload(input) {
       const payload = input as BulkExportPayload
       if (payload?.moduleKey !== definition.moduleKey || typeof payload.query !== "string" || typeof payload.prefix !== "string") throw new TypeError("The bulk export payload is not valid for this entity")

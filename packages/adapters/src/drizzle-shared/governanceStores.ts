@@ -1,10 +1,11 @@
 import { governanceRequestFromRow, governanceRequestRow } from "@xonava/core/governance"
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, eq, getTableName, gt, inArray, isNotNull, isNull, or, sql, type AnyColumn, type SQL, type Table as DrizzleTable } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { DOCUMENT_ENVELOPE_PREFIX, type FieldEncryption } from "@xonava/core/encryption"
 import { AUDIT_ERASED_TEXT, checkOutboxSeal, createOutboxSealer, sealAuditErasure, type AuditErasableField, type AuditKeyring } from "@xonava/core/events"
 import type { FrameworkDataScrubber, FrameworkScrubRequest, GovernanceRequest, GovernanceRequestStore, SubjectKeyRecord, SubjectKeyStore } from "@xonava/core/governance"
 import { ConfigurationError, PersistenceError } from "@xonava/core/domain"
+import { FRAMEWORK_TABLE_DOMAINS, FRAMEWORK_DOMAINS, type FrameworkDatabase, type FrameworkDomain } from "./frameworkDomains"
 import { outboxRowFacts } from "./outboxSeal"
 
 type Row = Record<string, unknown>
@@ -19,6 +20,7 @@ interface Session {
 }
 
 export interface GovernanceDialect {
+  readonly database: FrameworkDatabase
   affectedRows(result: unknown): number
   /** A column as text, for searching a JSON payload. */
   asText(column: AnyColumn): SQL
@@ -81,8 +83,13 @@ export function drizzleSubjectKeyStore(db: unknown, table: unknown, dialect: Gov
   })
 }
 
-/** The framework tables a scrub rewrites; leave one out when the application does not use it. */
+/**
+ * The framework tables a scrub rewrites. Give every table of the domains the database holds: a scrub reads `schemaVersion`, leaves out
+ * the tables of domains that are not recorded there, and refuses to run when a recorded domain's table is missing here.
+ */
 export interface GovernanceScrubTables {
+  /** The table that records the domains (`schemaVersion` of the framework schema). */
+  readonly schemaVersion: object
   readonly audit?: object
   readonly outbox?: object
   readonly idempotency?: object
@@ -100,11 +107,22 @@ export interface GovernanceScrubTables {
   readonly apiKeys?: object
 }
 
+type ScrubTables = Omit<GovernanceScrubTables, "schemaVersion">
+
 export interface GovernanceScrubberOptions {
   /** Needed to rewrite sealed audit records. */
   readonly auditKeyring?: AuditKeyring
   /** The approval service's `fieldEncryption`, needed when it has one: its stored inputs can be searched only opened. */
   readonly fieldEncryption?: FieldEncryption
+}
+
+/** The domain each table of a scrub belongs to. */
+const SCRUBBED: Readonly<Record<Exclude<keyof GovernanceScrubTables, "schemaVersion">, FrameworkDomain>> = {
+  audit: "audit", outbox: "events", idempotency: "idempotency", jobs: "jobs",
+  temporalHeads: "temporal", temporalRevisions: "temporal", temporalSnapshots: "temporal",
+  approvals: "approvals", approvalDecisions: "approvals", webhookDeliveries: "webhooks",
+  notifications: "notifications", notificationPreferences: "notifications",
+  serviceAccounts: "machine-identity", apiKeys: "machine-identity",
 }
 
 /** Ids per statement, so one statement stays below D1's 100 bound values. */
@@ -120,7 +138,32 @@ const pattern = (term: string): string => `%${JSON.stringify(term).replace(/[!%_
  * Removes a subject's values from the framework's own tables: audit values (through erasure receipts, so the chain still
  * verifies), outbox, idempotency and job payloads, and temporal history. It checks no hold: the caller holds the shield.
  */
-export function drizzleFrameworkScrubber(db: unknown, tables: GovernanceScrubTables, dialect: GovernanceDialect, options: GovernanceScrubberOptions = {}): FrameworkDataScrubber {
+export function drizzleFrameworkScrubber(db: unknown, given: GovernanceScrubTables, dialect: GovernanceDialect, options: GovernanceScrubberOptions = {}): FrameworkDataScrubber {
+  return Object.freeze({
+    scrub: async (request: FrameworkScrubRequest) => scrubberOf(db, await recordedTables(db as Session, given, dialect.database), dialect, options).scrub(request),
+  })
+}
+
+/** The given tables without the ones of domains this database does not record. Only the record decides; a failed read stops the scrub. */
+async function recordedTables(session: Session, given: GovernanceScrubTables, database: FrameworkDatabase): Promise<ScrubTables> {
+  const column = (given.schemaVersion as Table).migrationId!
+  const rows = await session.select().from(given.schemaVersion).where(inArray(column, [...FRAMEWORK_DOMAINS])).limit(FRAMEWORK_DOMAINS.length)
+  const recorded = new Set(rows.map((row) => String(row.migrationId)))
+  if (recorded.size === 0) throw new ConfigurationError("The framework scrubber found no recorded domain in the schema version table, so it cannot tell which tables exist. Fix: run `xonava migrate apply --yes` with this version first.")
+  const tables: Record<string, object> = {}
+  for (const [name, domain] of Object.entries(SCRUBBED) as [keyof typeof SCRUBBED, FrameworkDomain][]) {
+    const table = given[name]
+    if (table === undefined) {
+      if (recorded.has(domain)) throw new ConfigurationError(`The framework scrubber was not given the table ${name}, but this database holds the domain ${domain}, so a subject's data there would stay. Fix: pass ${name} in its tables.`)
+    } else if (recorded.has(domain) || !FRAMEWORK_TABLE_DOMAINS[database].has(getTableName(table as DrizzleTable))) {
+      // A table under a name of the application's own is its business, not the record's.
+      tables[name] = table
+    }
+  }
+  return tables
+}
+
+function scrubberOf(db: unknown, tables: ScrubTables, dialect: GovernanceDialect, options: GovernanceScrubberOptions): FrameworkDataScrubber {
   const session = db as Session
   const contains = (column: AnyColumn, terms: readonly string[]): SQL[] => terms.map((term) => sql`${dialect.asText(column)} LIKE ${pattern(term)} ESCAPE '!'`)
   const emptied = (column: AnyColumn): unknown => (column.dataType === "string" ? "{}" : {})

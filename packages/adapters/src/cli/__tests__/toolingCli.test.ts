@@ -6,6 +6,9 @@ import { declaredIndexTargets, frameworkIndexTargets, presentIndexes, EXIT, pars
 import { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings } from "../doctorIndexes"
 import { frameworkIndexNames } from "../../migrate/frameworkIndexes"
 import type { DatabaseInspector } from "../../explain"
+import { FRAMEWORK_DOMAINS } from "../../drizzle-shared/frameworkDomains"
+
+const EVERY_DOMAIN = FRAMEWORK_DOMAINS.map((name) => ({ name, selected: true, applied: true }))
 
 const globals = { config: "c", json: false, timeoutMs: undefined }
 const parse = (...argv: string[]) => parseCommandLine(["--config", "c", ...argv])
@@ -137,19 +140,19 @@ describe("doctor index and settings checks", () => {
   })
   it("is skipped without an inspector and without a current schema, in the full doctor run", async () => {
     const config = { environment: { persistence: { dialect: "postgres", capabilities: {} }, auditSinkFactory: {} }, schema: {} } as unknown as OperationsConfig
-    const status = async () => ({ dialect: "postgres", state: "current", migrations: [], pending: [], unknown: [], canApply: true }) as never
+    const status = async () => ({ dialect: "postgres", state: "current", domains: EVERY_DOMAIN, migrations: [], pending: [], unknown: [], canApply: true }) as never
     const none = await runDoctor({ config, project: {}, status })
     expect(none.checks.filter((c) => ["framework-indexes", "declared-indexes", "settings"].includes(c.id)).map((c) => c.status)).toEqual(["skip", "skip", "skip"])
     const withDb = await runDoctor({ config, project: { inspector: inspectorOf("postgres", expected, { statement_timeout: "0" }) }, status })
     expect(withDb.checks.find((c) => c.id === "framework-indexes")!.status).toBe("pass")
     expect(withDb.checks.find((c) => c.id === "settings")).toMatchObject({ status: "fail", fix: expect.stringContaining("statement_timeout") })
-    const pending = await runDoctor({ config, project: { inspector: inspectorOf("postgres", []) }, status: async () => ({ dialect: "postgres", state: "pending", migrations: [{ id: "0001", applied: false }], pending: ["0001"], unknown: [], canApply: true }) as never })
+    const pending = await runDoctor({ config, project: { inspector: inspectorOf("postgres", []) }, status: async () => ({ dialect: "postgres", state: "pending", domains: EVERY_DOMAIN, migrations: [{ id: "0001", applied: false }], pending: ["0001"], unknown: [], canApply: true }) as never })
     expect(pending.checks.find((c) => c.id === "framework-indexes")!.status).toBe("skip")
   })
   it("fails with a Fix when the catalog cannot be read", async () => {
     const config = { environment: { persistence: { dialect: "postgres", capabilities: {} }, auditSinkFactory: {} }, schema: {} } as unknown as OperationsConfig
     const broken = { ...inspectorOf("postgres", []), objectNames: async () => { throw new Error("permission denied for pg_indexes\nstack") } }
-    const report = await runDoctor({ config, project: { inspector: broken }, status: async () => ({ dialect: "postgres", state: "current", migrations: [], pending: [], unknown: [], canApply: true }) as never })
+    const report = await runDoctor({ config, project: { inspector: broken }, status: async () => ({ dialect: "postgres", state: "current", domains: EVERY_DOMAIN, migrations: [], pending: [], unknown: [], canApply: true }) as never })
     expect(report.checks.find((c) => c.id === "framework-indexes")).toMatchObject({ status: "fail", detail: expect.stringContaining("permission denied"), fix: expect.stringContaining("catalog") })
   })
   it("judges risky settings per dialect", () => {
@@ -194,7 +197,7 @@ describe("doctor with an entity the generators refuse", () => {
     const table = pgTable("items", { id: text("id").primaryKey() })
     const entity = { definition: { name: "Item" }, table, columnMap: { id: table.id } }
     const config = { environment: { persistence: { dialect: "postgres", capabilities: {} }, auditSinkFactory: {} }, schema: {} } as unknown as OperationsConfig
-    const report = await runDoctor({ config, project: { inspector: inspectorOf("postgres", []), searches: [{ entity, fields: ["missing"] }] }, status: async () => ({ dialect: "postgres", state: "current", migrations: [], pending: [], unknown: [], canApply: true }) as never })
+    const report = await runDoctor({ config, project: { inspector: inspectorOf("postgres", []), searches: [{ entity, fields: ["missing"] }] }, status: async () => ({ dialect: "postgres", state: "current", domains: EVERY_DOMAIN, migrations: [], pending: [], unknown: [], canApply: true }) as never })
     expect(report.checks.find((c) => c.id === "declared-indexes")).toMatchObject({ status: "fail", detail: expect.stringContaining("not a column"), fix: expect.any(String) })
   })
 })

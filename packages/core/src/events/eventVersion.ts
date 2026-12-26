@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 
 export interface EventUpcaster { readonly from: number; readonly to: number; readonly upcast: (payload: unknown) => unknown }
 

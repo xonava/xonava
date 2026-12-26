@@ -52,13 +52,16 @@ export interface OutboxRetryAction extends AdminConfirmation { readonly action: 
 export interface OutboxPruneAction extends AdminPruneBounds { readonly action: "outbox.prune"; readonly publishedTtlMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
 export interface OutboxPruneTableAction extends AdminPruneBounds { readonly action: "outbox.prune-table"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
 
+/** The domains a schema action is about; without it, the ones the migrator is configured with. */
+export interface SchemaRequest { readonly domains?: readonly string[] }
+
 /** Reports the framework's own schema migrations and which are applied. A read. */
-export interface SchemaStatusAction { readonly action: "schema.status" }
+export interface SchemaStatusAction extends SchemaRequest { readonly action: "schema.status" }
 /**
  * Applies the framework's missing schema migrations in order. Framework migrations only, never the application's. It changes the
  * database schema, so it is a mutation (the authorizer must return a mutation plan) and needs `confirm: true`.
  */
-export interface SchemaApplyAction extends AdminConfirmation { readonly action: "schema.apply" }
+export interface SchemaApplyAction extends AdminConfirmation, SchemaRequest { readonly action: "schema.apply" }
 
 export type AdminAction =
   | SchemaStatusAction | SchemaApplyAction
@@ -183,9 +186,11 @@ export interface AdminPruneResult {
  * `current`: every shipped migration is recorded. `pending`: some are missing and none is recorded out of order. `uninitialised`: no
  * framework table exists yet (a fresh database). `unversioned`: framework tables exist but no schema version table records them, so
  * which migrations ran is unknown. `ahead`: the database records a migration this build does not ship (a newer framework schema).
- * `inconsistent`: a migration is recorded although an earlier one is not.
+ * `inconsistent`: a migration is recorded although an earlier one is not. `adoptable`: the complete schema of the last release before
+ * domains; an apply records its domains. `outdated`: an older or changed schema of those releases. `conflict`: a table of a selected
+ * domain exists although the domain is not recorded.
  */
-export type SchemaState = "current" | "pending" | "uninitialised" | "unversioned" | "ahead" | "inconsistent"
+export type SchemaState = "current" | "pending" | "uninitialised" | "unversioned" | "ahead" | "inconsistent" | "adoptable" | "outdated" | "conflict"
 
 export interface SchemaMigrationView {
   readonly id: string
@@ -195,7 +200,9 @@ export interface SchemaMigrationView {
 export interface SchemaStatusView {
   readonly dialect: string
   readonly state: SchemaState
-  /** Every migration this build ships, in order. */
+  /** Every domain this build ships, whether it is selected (or needed by a selected one) and whether the database holds it. */
+  readonly domains: readonly { readonly name: string; readonly selected: boolean; readonly applied: boolean }[]
+  /** The migrations of the selected domains, in order. */
   readonly migrations: readonly SchemaMigrationView[]
   /** The ids that are not recorded, in the order they would be applied. */
   readonly pending: readonly string[]
@@ -208,7 +215,7 @@ export interface SchemaStatusView {
   readonly reason?: string
 }
 
-/** What an apply did. `applied: false` carries a stable `reason` (`SCHEMA_AHEAD`, `SCHEMA_UNVERSIONED`, `SCHEMA_INCONSISTENT`, `SCHEMA_LOCKED`, `MIGRATION_FAILED`). */
+/** What an apply did. `applied: false` carries a stable `reason` (`SCHEMA_AHEAD`, `SCHEMA_UNVERSIONED`, `SCHEMA_INCONSISTENT`, `SCHEMA_OUTDATED`, `SCHEMA_TABLES_EXIST`, `SCHEMA_LOCKED`, `MIGRATION_FAILED`). */
 export interface SchemaApplyResult {
   readonly applied: boolean
   readonly reason?: string
@@ -217,6 +224,10 @@ export interface SchemaApplyResult {
   readonly migrations: readonly string[]
   /** The migrations still missing after the run (after a failure, the failed one and every later one). */
   readonly remaining: readonly string[]
+  /** The domains recorded without running anything, because the database already held them (an adoption). */
+  readonly adopted?: readonly string[]
+  /** What a refusal found, and what to do. */
+  readonly explanation?: string
   /** The migration that failed and why (the message names no value). The run stopped there. */
   readonly failed?: { readonly id: string; readonly message: string }
 }

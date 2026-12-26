@@ -5,7 +5,7 @@ import type {
   PriorScheduleExecutionStatus,
   ScheduleDefinition,
 } from "./types"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
 import { instantsOfLocalTime, utcMs, zonedFields, zonedFormatter } from "../kernel/zonedTime"
 
 const MAX_ITERATIONS = 5256000

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 import type { Connection, Pool, RowDataPacket } from "mysql2/promise"
 import { DrizzleMySqlSequenceStore, MYSQL_SEQUENCE_UNALLOCATED, type DrizzleMySqlSequenceStoreOptions } from "@xonava/adapters/drizzle-mysql"
-import { openMySqlFixture } from "./database.js"
+import { openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
+
+useOnlyMySqlDomains(["sequences"])
 describe("sequence MySQL integration", () => {
   it("serializes concurrent allocations and restores rollback", async () => { const { pool } = await openMySqlFixture(); try { const values = await Promise.all(Array.from({ length: 20 }, async () => { const connection = await pool.getConnection(); try { await connection.beginTransaction(); const value = await new DrizzleMySqlSequenceStore(connection).next("tenant-a" as never, "invoice", "all"); await connection.commit(); return value } finally { connection.release() } })); expect(values.sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1)); const connection = await pool.getConnection(); try { await connection.beginTransaction(); expect(await new DrizzleMySqlSequenceStore(connection).next("rollback" as never, "case", "all")).toBe(1); await connection.rollback() } finally { connection.release() }; const committed = await pool.getConnection(); try { await committed.beginTransaction(); expect(await new DrizzleMySqlSequenceStore(committed).next("rollback" as never, "case", "all")).toBe(1); await committed.commit() } finally { committed.release() } } finally { await pool.end() } })
 

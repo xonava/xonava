@@ -64,6 +64,7 @@ export interface WorkflowDispatchOptions {
   releaseGraceMs?: number
   /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
   releaseUnsettled?: boolean
+  /** How long one step may run before it is stopped. */
   stepTimeoutMs?: number
   /** Claims executed concurrently within one batch (1..claimLimit, default 1). */
   concurrency?: number

@@ -1,3 +1,4 @@
+import { admitReadStub } from "./crudUnitHarness"
 import { describe, expect, it } from "vitest"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import { Predicate, bindAbacSecurityDigest, type AbacPolicyBundle, type NormalizedAbacPolicy } from "@xonava/core/domain"
@@ -63,9 +64,8 @@ function shared(): Shared {
     entity,
     deps: options.adapterDeps,
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: async () => bundle,
+    admitRead: admitReadStub(options, async () => bundle),
     buildReadScope: () => ({ filter: undefined }),
-    enforceReadRateLimit: async () => undefined,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
   } as unknown as Shared

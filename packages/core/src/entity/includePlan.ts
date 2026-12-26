@@ -93,17 +93,17 @@ const allowlists = new WeakMap<object, { list?: ResolvedAllowlist; detail?: Reso
  * types, and the entity's depth limit. It throws `ConfigurationError` for a path that cannot be served, so CRUD() and
  * OpenAPI generation refuse a bad declaration at startup instead of at the first request. The result is cached.
  */
-export function resolveIncludeAllowlist(definition: RelationTargetDefinition, route: IncludeRoute): ResolvedAllowlist {
+export function resolveIncludeAllowlist(definition: RelationTargetDefinition, route: IncludeRoute, budget: IncludeBudget = compileIncludeBudget(definition.entity.name, definition.includeLimits)): ResolvedAllowlist {
+  const paths = definition.includes?.[route] ?? []
+  // Before the remembered result: another application may resolve the same definition with a lower limit.
+  for (const path of paths) if (path.split(".").length > budget.maxDepth) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" is deeper than its include limit maxDepth (${budget.maxDepth}). Fix: shorten the path, or raise includeLimits.maxDepth.`)
   const cached = allowlists.get(definition)?.[route]
   if (cached) return cached
-  const paths = definition.includes?.[route] ?? []
-  const budget = compileIncludeBudget(definition.entity.name, definition.includeLimits)
   const steps = new Map<string, ResolvedStep>()
   // Ancestors are listed before their descendants only by chance; resolve shortest paths first.
   const ordered = [...paths].sort((a, b) => a.split(".").length - b.split(".").length || (a < b ? -1 : 1))
   for (const path of ordered) {
     const segments = path.split(".")
-    if (segments.length > budget.maxDepth) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" is deeper than its include limit maxDepth (${budget.maxDepth}). Fix: shorten the path, or raise includeLimits.maxDepth.`)
     let owner: RelationTargetDefinition = definition
     for (let index = 0; index < segments.length - 1; index += 1) {
       const parent = steps.get(segments.slice(0, index + 1).join("."))
@@ -122,8 +122,8 @@ export function resolveIncludeAllowlist(definition: RelationTargetDefinition, ro
  * The entities an allowlist reads: the distinct targets of every allowlisted path. CRUD() checks each of them once at
  * startup (read routes enabled, no representation hooks) and OpenAPI generation documents them.
  */
-export function includeTargets(definition: RelationTargetDefinition, route: IncludeRoute): readonly RelationTargetDefinition[] {
-  return [...new Set([...resolveIncludeAllowlist(definition, route).steps.values()].map((step) => step.target))]
+export function includeTargets(definition: RelationTargetDefinition, route: IncludeRoute, budget?: IncludeBudget): readonly RelationTargetDefinition[] {
+  return [...new Set([...resolveIncludeAllowlist(definition, route, budget).steps.values()].map((step) => step.target))]
 }
 
 /**
@@ -131,9 +131,8 @@ export function includeTargets(definition: RelationTargetDefinition, route: Incl
  * A path outside the allowlist, or a tree over `maxRelations`/`maxDepth`, is a `ValidationError`: the request fails
  * and nothing is read. Ancestors of a requested path are part of the tree whether or not they were requested.
  */
-export function resolveIncludePlan(definition: RelationTargetDefinition, route: IncludeRoute, requested: readonly string[]): IncludePlan {
-  const allowlist = resolveIncludeAllowlist(definition, route)
-  const budget = compileIncludeBudget(definition.entity.name, definition.includeLimits)
+export function resolveIncludePlan(definition: RelationTargetDefinition, route: IncludeRoute, requested: readonly string[], budget: IncludeBudget = compileIncludeBudget(definition.entity.name, definition.includeLimits)): IncludePlan {
+  const allowlist = resolveIncludeAllowlist(definition, route, budget)
   const wanted = new Set<string>()
   let depth = 0
   for (const path of requested) {

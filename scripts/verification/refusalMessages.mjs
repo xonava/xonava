@@ -30,7 +30,7 @@ export const OUTCOME_CLASSES = new Set([
   "FrameworkCoreError", "SqlLexError", "LegalHoldError", "SubjectKeyDestroyedError", "WebhookTransportError", "CapabilityError", "Error", "TypeError", "RangeError", "RequiredHeaderMissingError", "IdempotencyKeyNotAllowedError", "PreconditionRequiredError",
   "TimeoutError", "CancelledError", "UnavailableError", "ForbiddenError", "UnauthorizedError", "ConflictError", "StaleClaimError",
   "RetryablePersistenceError", "TransactionRolledBackError", "NotFoundError", "ValidationError", "BusinessRuleError", "PublicBusinessError",
-  "RateLimitError", "PersistenceError", "OptimisticConcurrencyError", "ImmutableFieldViolationError", "OperationContextInactiveError",
+  "RateLimitError", "QuotaExceededError", "PersistenceError", "OptimisticConcurrencyError", "ImmutableFieldViolationError", "OperationContextInactiveError",
   "EffectRegistrationClosedError", "EffectCollectorDisposedError", "EffectCollectorDrainedError", "AggregateInvariantError", "SchemaValidationError",
   "FencedOutError", "WorkflowLeaseLostError", "WorkflowStateError", "ScheduleLeaseLostError", "JobDefinitionUnavailableError", "RetryableJobError",
   "PermanentJobError", "JobScopeMismatchError", "CancelledJobError", "MalformedJobPayloadError", "InvalidJobPayloadError", "CorruptJobMetadataError",

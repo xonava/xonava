@@ -1,3 +1,4 @@
+import { settingsWithDefaults, type SettingRules } from "../domain/settings"
 import { ConfigurationError } from "../domain/errors"
 import type { CompiledEntityDefinition } from "./compileEntity"
 
@@ -95,7 +96,18 @@ export const MAX_INCLUDE_BUDGET: IncludeBudget = Object.freeze({ maxDepth: 4, ma
 /** Keys per `in` lookup: the query budget's `maxInValues`, so a lookup is never refused by the repository. */
 export const INCLUDE_KEYS_PER_QUERY = 100
 
-const BUDGET_KEYS = Object.keys(DEFAULT_INCLUDE_BUDGET) as (keyof IncludeBudget)[]
+/** `includeLimits`: the default and the range of each. */
+export const INCLUDE_LIMIT_RULES: SettingRules<IncludeBudget> = Object.freeze({
+  maxDepth: { default: DEFAULT_INCLUDE_BUDGET.maxDepth, min: 1, max: MAX_INCLUDE_BUDGET.maxDepth },
+  maxRelations: { default: DEFAULT_INCLUDE_BUDGET.maxRelations, min: 1, max: MAX_INCLUDE_BUDGET.maxRelations },
+  maxQueries: { default: DEFAULT_INCLUDE_BUDGET.maxQueries, min: 1, max: MAX_INCLUDE_BUDGET.maxQueries },
+  maxFanout: { default: DEFAULT_INCLUDE_BUDGET.maxFanout, min: 1, max: MAX_INCLUDE_BUDGET.maxFanout },
+  maxRows: { default: DEFAULT_INCLUDE_BUDGET.maxRows, min: 1, max: MAX_INCLUDE_BUDGET.maxRows },
+  concurrency: { default: DEFAULT_INCLUDE_BUDGET.concurrency, min: 1, max: MAX_INCLUDE_BUDGET.concurrency },
+  keysPerQuery: { default: DEFAULT_INCLUDE_BUDGET.keysPerQuery, min: 1, max: MAX_INCLUDE_BUDGET.keysPerQuery },
+  pageSize: { default: DEFAULT_INCLUDE_BUDGET.pageSize, min: 1, max: MAX_INCLUDE_BUDGET.pageSize },
+})
+
 const RELATION_KINDS: ReadonlySet<string> = new Set(["one-to-one", "many-to-one", "one-to-many"])
 const RELATION_NAME = /^[a-z][a-zA-Z0-9]{0,63}$/
 const INCLUDE_PATH = /^[a-z][a-zA-Z0-9]{0,63}(?:\.[a-z][a-zA-Z0-9]{0,63})*$/
@@ -105,16 +117,7 @@ const MAX_ALLOWLIST_PATHS = 64
 /** Strict, frozen include budget: absent keys take the defaults, unknown keys, non-positive values and values above the ceilings are refused. */
 export function compileIncludeBudget(entityName: string, limits?: Partial<IncludeBudget>): IncludeBudget {
   if (limits === undefined) return DEFAULT_INCLUDE_BUDGET
-  if (limits === null || typeof limits !== "object" || Array.isArray(limits)) throw new ConfigurationError(`Entity "${entityName}" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.`)
-  const budget: Record<string, number> = { ...DEFAULT_INCLUDE_BUDGET }
-  for (const [key, value] of Object.entries(limits)) {
-    if (!(BUDGET_KEYS as readonly string[]).includes(key)) throw new ConfigurationError(`Entity "${entityName}" declares unknown include limit "${key}". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).`)
-    if (value === undefined) continue
-    if (!Number.isSafeInteger(value) || (value) <= 0) throw new ConfigurationError(`Entity "${entityName}" include limit "${key}" is not a positive integer. Fix: set it to a whole number of at least 1.`)
-    if ((value) > MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]) throw new ConfigurationError(`Entity "${entityName}" include limit ${key} exceeds the maximum of ${MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]}. Fix: set it to the maximum or lower.`)
-    budget[key] = value
-  }
-  return Object.freeze(budget as unknown as IncludeBudget)
+  return settingsWithDefaults(`Entity "${entityName}" includeLimits`, INCLUDE_LIMIT_RULES, limits) as IncludeBudget
 }
 
 /**

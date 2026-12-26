@@ -93,7 +93,7 @@ describe("live connections over ws", () => {
   })
 
   it("answers the limits with 429 and 503", async () => {
-    const { open } = await world({ hub: { limits: { connections: 2, connectionsPerPrincipal: 1 } } })
+    const { open } = await world({ hub: { limits: { maxConnections: 2, maxConnectionsPerPrincipal: 1 } } })
     await open(); expect(await open()).toMatchObject({ status: 429 })
     await open({ user: "u2" }); expect(await open({ user: "u3" })).toMatchObject({ status: 503 })
   })
@@ -107,7 +107,7 @@ describe("live connections over ws", () => {
 
   it("gives the place back when the client leaves while it is being resolved, or its handshake is invalid", async () => {
     let answer!: (context: RequestContext) => void
-    const { hub, port, open } = await world({ hub: { limits: { connections: 1 } }, endpoint: { resolveContext: (() => { let turn = 0; return () => turn++ === 0 ? new Promise<RequestContext>((resolve) => { answer = resolve }) : Promise.resolve(contextOf("u1")) })() } })
+    const { hub, port, open } = await world({ hub: { limits: { maxConnections: 1 } }, endpoint: { resolveContext: (() => { let turn = 0; return () => turn++ === 0 ? new Promise<RequestContext>((resolve) => { answer = resolve }) : Promise.resolve(contextOf("u1")) })() } })
     const request = (key: string) => `GET /live HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: ${ORIGIN}\r\nSec-WebSocket-Protocol: xonava.live.v1\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\n\r\n`
     const leaving = connectTcp(port, "127.0.0.1"); leaving.write(request("dGhlIHNhbXBsZSBub25jZQ=="))
     await expect.poll(() => typeof answer).toBe("function")
@@ -156,7 +156,7 @@ describe("live connections over ws", () => {
   })
 
   it("closes a client that does not read, and frees what waited", async () => {
-    const { open, hub, publish } = await world({ hub: { limits: { outboundBytes: 1_024 }, timings: { coalesceMs: 0 } } })
+    const { open, hub, publish } = await world({ hub: { limits: { maxOutboundBytes: 1_024 }, timings: { coalesceMs: 0 } } })
     const { ws } = await open(); send(ws, { type: "subscribe", sub: "a", topic: "orders", params: { id: "o1" } }); await new Promise((resolve) => setTimeout(resolve, 50))
     ws.pause()
     for (let index = 0; index < 400 && hub.connectionCount > 0; index++) { for (let burst = 0; burst < 1_000; burst++) void publish("o1"); await new Promise((resolve) => setImmediate(resolve)) }

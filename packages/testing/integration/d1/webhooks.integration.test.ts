@@ -21,7 +21,7 @@ describe("D1 webhooks", () => {
   let jobStore: ReturnType<typeof createDrizzleJobStore> | undefined
   let persistence: ReturnType<typeof createDrizzlePersistenceProvider> | undefined
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["webhooks", "events", "audit", "jobs", "idempotency"])
     await fixture.db.exec("CREATE TABLE webhook_audit_fault (armed INTEGER)")
     await fixture.db.exec("CREATE TRIGGER webhook_audit_fault_trigger BEFORE INSERT ON audit_records WHEN (SELECT count(*) FROM webhook_audit_fault) > 0 BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
   })

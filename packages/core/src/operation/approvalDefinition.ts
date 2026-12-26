@@ -1,4 +1,6 @@
-import { ConfigurationError, type ExecutionIdentity, type RequestContext } from "../domain"
+import { ConfigurationError } from "../domain/errors"
+import type { ExecutionIdentity } from "../domain/principal"
+import type { RequestContext } from "../domain/requestContext"
 import { toValidationSchema } from "../domain/schemaValidation"
 import type { ValidationSchemaInput } from "../kernel/validation"
 import type { AtomicBatchCheckCommand } from "../persistence/atomicBatchCommands"

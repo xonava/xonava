@@ -7,7 +7,7 @@ import {
   type VerifiedAbacPolicyBundle,
 } from "@xonava/core/domain"
 import { createCrudHandlersInternal } from "../createCrudHandlers"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 
@@ -124,7 +124,7 @@ describe("ABAC enforcement requires the verified brand at the enforcement bounda
 
   it("rejects a self-digest, brand-stripped bundle on the write handler", async () => {
     const forged = await forgeBundle()
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: makeAdapterDeps(forged),
       requestNormalization: canonicalRequestNormalization(tenantSession(), "test.brand"),
       scope: { scope: "tenant" },

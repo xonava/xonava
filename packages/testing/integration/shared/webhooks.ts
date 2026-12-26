@@ -89,7 +89,7 @@ export function defineWebhookScenarios(driver: WebhookDriver): void {
       await Promise.all([worker(webhooks, tenant, "w1"), worker(webhooks, tenant, "w2")])
       expect(sent).toHaveLength(3)
       expect(new Set(sent.map((request) => request.headers["webhook-id"])).size).toBe(3)
-      for (const request of sent) expect(standardWebhookVerifier.verify({ headers: new Headers(request.headers), body: new TextEncoder().encode(request.body), secrets: [secret], now: new Date(), toleranceSeconds: 300 })).not.toBeNull()
+      for (const request of sent) expect(standardWebhookVerifier.verify({ headers: new Headers(request.headers), body: new TextEncoder().encode(request.body), secrets: [secret], now: new Date(), toleranceMs: 300_000 })).not.toBeNull()
       const { rows } = await call(webhooks, tenant, "deliveries.list", { endpointId: endpoint.id })
       expect(rows.map((row: { status: string }) => row.status)).toEqual(["succeeded", "succeeded", "succeeded"])
     })

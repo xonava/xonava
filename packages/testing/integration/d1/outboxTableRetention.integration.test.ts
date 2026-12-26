@@ -17,7 +17,7 @@ describe("D1 outbox table retention", () => {
   let retention: OutboxTableRetentionPort
   const lazy = <T extends object>(get: () => T): T => new Proxy({} as T, { get: (_target, property) => (...args: unknown[]) => ((get() as never)[property as never] as (...a: unknown[]) => unknown).apply(get(), args) })
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["events"])
     delivery = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: fixture.db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
     retention = createDrizzleD1OutboxTableRetention(drizzle(fixture.db as never) as never, outbox, { delivery })
   })

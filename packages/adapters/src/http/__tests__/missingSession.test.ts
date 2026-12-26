@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { createAnonymousPrincipal } from "@xonava/core/domain"
 import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { httpCrudFixture } from "./httpCrudFixture"
@@ -50,7 +50,7 @@ describe("a missing login answers 401, not 500", () => {
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
       resolveAbacBundle: async () => null,
     } as never
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: normalization,
       scope: { scope: "platform" },

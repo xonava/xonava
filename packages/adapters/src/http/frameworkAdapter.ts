@@ -8,7 +8,7 @@ export interface HttpHandlerContext {
   params?: Promise<unknown>
 }
 
-/** Compatible with createFrameworkWriteHandler and Fetch-native application handlers. */
+/** Compatible with createWriteRoute and Fetch-native application handlers. */
 export type HttpHandler = (request: Request, context?: HttpHandlerContext) => Response | Promise<Response>
 
 /** The public result of CRUD(), including its distinct detail parameter convention. */

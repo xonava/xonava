@@ -1,12 +1,14 @@
 import { getTableConfig, type MySqlTable } from "drizzle-orm/mysql-core"
 import { createSchemaGuard, type FrameworkStartupCheck, type SchemaGuard } from "@xonava/core/bootstrap"
-import { assertAppliedFrameworkMigrations, FRAMEWORK_SCHEMA_VERSION_TABLE, requiredFrameworkMigrations, runNamedSchemaCheck, schemaCheckKey, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { assertDomainsApplied, FRAMEWORK_SCHEMA_VERSION_TABLE, runNamedSchemaCheck, schemaCheckKey, tablesOfDomains, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { resolveFrameworkDomains } from "../drizzle-shared/frameworkDomains"
 import { assertFrameworkColumnsMatch, baseSqlType, type ExpectedFrameworkTable, type LiveFrameworkColumn } from "../drizzle-shared/frameworkColumns"
 import { mysqlIdentifier, mysqlQualifiedTable } from "./mysqlIdentifiers"
-import { createMySqlFrameworkSchema, MYSQL_FRAMEWORK_MIGRATIONS, type MySqlFrameworkSchemaOptions } from "./schema/frameworkSchema"
+import { createMySqlFrameworkSchema, MYSQL_FRAMEWORK_MIGRATIONS, MYSQL_FRAMEWORK_TABLES, type MySqlFrameworkSchemaOptions } from "./schema/frameworkSchema"
 
 export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "../drizzle-shared/frameworkSchema"
 export type { FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+export { FRAMEWORK_DOMAIN_DEPENDENCIES, FRAMEWORK_DOMAINS, resolveFrameworkDomains, type FrameworkDomain } from "../drizzle-shared/frameworkDomains"
 
 /** The query surface the schema version check needs (a `mysql2/promise` Pool, PoolConnection or Connection). */
 export interface MySqlSchemaVersionClient { query(sql: string, values?: unknown[]): Promise<unknown> }
@@ -32,14 +34,13 @@ export async function readMySqlFrameworkMigrations(client: MySqlSchemaVersionCli
 }
 
 /**
- * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
- * (by default every migration in {@link MYSQL_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
+ * Reads the framework schema version table and throws a ConfigurationError naming the domains whose migrations are not
+ * recorded (`domains`, by default every one), or saying that the table itself is missing.
  */
 export async function assertMySqlFrameworkSchemaVersion(client: MySqlSchemaVersionClient, options: MySqlFrameworkSchemaVersionOptions = {}): Promise<void> {
   const database = options.database === undefined ? undefined : mysqlIdentifier(options.database, "database name")
   const table = mysqlIdentifier(options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
-  const required = requiredFrameworkMigrations("MySQL", options.requiredMigrations, MYSQL_FRAMEWORK_MIGRATIONS)
-  assertAppliedFrameworkMigrations("MySQL", database === undefined ? table : `${database}.${table}`, required, await readMySqlFrameworkMigrations(client, options))
+  assertDomainsApplied("MySQL", database === undefined ? table : `${database}.${table}`, MYSQL_FRAMEWORK_MIGRATIONS, resolveFrameworkDomains(options.domains), await readMySqlFrameworkMigrations(client, options))
   if (options.columns === true) await assertMySqlFrameworkSchemaColumns(client, options)
 }
 
@@ -55,7 +56,7 @@ export async function assertMySqlFrameworkSchemaColumns(client: MySqlSchemaVersi
   const database = options.database === undefined ? undefined : mysqlIdentifier(options.database, "database name")
   const version = mysqlIdentifier(options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const shipped = createMySqlFrameworkSchema({ ...(database === undefined ? {} : { database }), tables: { ...options.tables, schemaVersion: version } })
-  const expected = Object.values(shipped).map((table): ExpectedFrameworkTable => {
+  const expected = tablesOfDomains("mysql", shipped, MYSQL_FRAMEWORK_TABLES, resolveFrameworkDomains(options.domains)).map((table): ExpectedFrameworkTable => {
     const config = getTableConfig(table as MySqlTable)
     const keys = new Set([...config.columns.filter((column) => column.primary), ...(config.primaryKeys[0]?.columns ?? [])].map((column) => column.name))
     return { name: config.name, columns: config.columns.map((column) => ({ name: column.name, type: column.getSQLType(), notNull: column.notNull, primaryKey: keys.has(column.name) })) }

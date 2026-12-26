@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
@@ -334,4 +335,6 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   async getSignal(instanceId: string, name: string): Promise<WorkflowSignal | null> { const result = await this.pool.query(`SELECT ${SIGNAL_COLUMNS} FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 ORDER BY seq DESC LIMIT 1`, [instanceId, name]); return decodeSignal(result.rows[0]) }
   /** The receipt with this id for this instance, pending or consumed. */
   async getSignalById(instanceId: string, signalId: string): Promise<WorkflowSignal | null> { const result = await this.pool.query(`SELECT ${SIGNAL_COLUMNS} FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND id=$2`, [instanceId, signalId]); return decodeSignal(result.rows[0]) }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }

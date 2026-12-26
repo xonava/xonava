@@ -1,8 +1,16 @@
 import { ConfigurationError } from "../../domain/errors"
+import { resolveNumberSetting } from "../../domain/settings"
 import type { SecretProvider, SecretReference } from "../../secrets/secrets"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { hmacSha256Hex } from "../../serialization/hmac"
-import type { AuditRecord } from "./audit"
+import { AUDIT_ERASED_TEXT, type AuditRecord } from "./audit"
+
+const DEFAULT_KEY_CACHE_MS = 300_000
+const DEFAULT_PAGE_SIZE = 500
+const DEFAULT_REWRITE_PAGE_SIZE = 100
+const DEFAULT_SEAL_BATCH_SIZE = 50
+const DEFAULT_SEAL_LIMIT = 10_000
+const DEFAULT_CONFLICT_RETRIES = 5
 
 /**
  * Tamper-evident audit records (0.10). What this proves, what it does not, and the design are in docs/spec/audit-chain.md.
@@ -20,8 +28,6 @@ export const AUDIT_ACTIVATION_SCOPE = "@activation"
 /** Fields whose content may be erased without breaking the chain; each is covered by a salted keyed digest, not by its content. */
 export const AUDIT_ERASABLE_FIELDS = ["actorId", "resourceId", "oldValue", "newValue", "metadata", "reason"] as const
 export type AuditErasableField = (typeof AUDIT_ERASABLE_FIELDS)[number]
-/** What an erased text field holds; erased JSON fields hold null. */
-export const AUDIT_ERASED_TEXT = "[erased]"
 
 const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/
 const MIN_KEY_BYTES = 32
@@ -63,7 +69,7 @@ export function createAuditKeyring(provider: SecretProvider, config: AuditKeyrin
   if (ids.length === 0) throw new ConfigurationError("An audit keyring needs at least one key. Fix: add a key id and a secret reference to keys.")
   for (const id of ids) if (!KEY_ID.test(id)) throw new ConfigurationError(`Audit key id "${id}" is not allowed. Fix: use 1 to 64 letters, digits, dot, dash or underscore.`)
   if (!Object.hasOwn(config.keys, config.activeKeyId)) throw new ConfigurationError("The active audit key id is not one of the configured keys. Fix: set activeKeyId to a key of keys.")
-  const cacheMs = options.cacheMs ?? 300_000
+  const cacheMs = options.cacheMs ?? DEFAULT_KEY_CACHE_MS
   if (!Number.isSafeInteger(cacheMs) || cacheMs < 0) throw new ConfigurationError("Audit keyring cacheMs must be a non-negative integer.")
   const now = options.now ?? Date.now
   const references = new Map(ids.map((id) => [id, config.keys[id]!]))
@@ -369,7 +375,7 @@ export async function verifyAuditCheckpoint(keyring: AuditKeyring, checkpoint: A
  * published somewhere the table's writers cannot edit.
  */
 export async function verifyAuditChain(reader: AuditChainReader, keyring: AuditKeyring, options: AuditVerifyOptions = {}): Promise<AuditVerification> {
-  const pageSize = options.pageSize ?? 500
+  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new ConfigurationError("Audit verify pageSize must be a positive integer.")
   const findings: AuditFinding[] = []
   const reports: AuditScopeReport[] = []
@@ -558,9 +564,9 @@ export interface AuditChainResult { readonly linked: number; readonly scopes: nu
  * number makes one of two overlapping runs lose and retry. Extending a chain whose newest link fails its keyed hash is refused.
  */
 export async function chainAuditRecords(writer: AuditChainWriter, keyring: AuditKeyring, options: AuditChainerOptions = {}): Promise<AuditChainResult> {
-  const batchSize = options.batchSize ?? 50
-  const limit = options.limit ?? 10_000
-  const retries = options.conflictRetries ?? 5
+  const batchSize = options.batchSize ?? DEFAULT_SEAL_BATCH_SIZE
+  const limit = options.limit ?? DEFAULT_SEAL_LIMIT
+  const retries = resolveNumberSetting("Audit chainer conflictRetries", { default: DEFAULT_CONFLICT_RETRIES, min: 0, max: 100 }, options.conflictRetries)
   if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000) throw new ConfigurationError("Audit chainer batchSize must be an integer from 1 to 1000.")
   if (!Number.isSafeInteger(limit) || limit < 1) throw new ConfigurationError("Audit chainer limit must be a positive integer.")
   if (!(await keyring.key(keyring.activeKeyId))) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
@@ -691,10 +697,11 @@ export function decodeAuditCheckpoints(text: string): AuditCheckpoint[] {
  * edited, removed, reordered or cut off the end (the trailer carries the counts) is detected from the file alone, with the key.
  */
 export async function* exportAuditChain(reader: AuditChainReader, keyring: AuditKeyring, options: { readonly pageSize?: number; readonly now?: () => number } = {}): AsyncGenerator<string> {
+  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new ConfigurationError("Audit export pageSize must be a positive integer.")
   const keyId = keyring.activeKeyId
   const key = await keyring.key(keyId)
   if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
-  const pageSize = options.pageSize ?? 500
   let prev = AUDIT_CHAIN_GENESIS
   const counts = { records: 0, pending: 0, markers: 0, unsealed: 0 }
   const line = (body: Record<string, unknown>): string => {
@@ -794,7 +801,7 @@ export interface AuditActivationStore {
  * removal is exposed. Run it once every writer has the sealer: a record an unsealed writer inserts afterwards is a finding.
  */
 export async function activateAuditChain(store: AuditActivationStore, keyring: AuditKeyring, options: { readonly pageSize?: number; readonly now?: () => number } = {}): Promise<{ readonly adopted: number; readonly at: number }> {
-  const pageSize = options.pageSize ?? 100
+  const pageSize = options.pageSize ?? DEFAULT_REWRITE_PAGE_SIZE
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new ConfigurationError("Audit activation pageSize must be a positive integer.")
   if (await store.activation()) throw new ConfigurationError("Audit protection is already activated. Fix: use the verify command; activation is written once.")
   const keyId = keyring.activeKeyId

@@ -1,6 +1,6 @@
 // --8<-- session
-import type { FrameworkRequestNormalization } from "@xonava/adapters/server"
-import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
+import type { ApplicationRuntime } from "@xonava/adapters/http"
+import type { CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 import { ForbiddenError, type Principal } from "@xonava/core/domain"
 import { createVerifiedScopeResolution, type ScopeResolver } from "@xonava/core/security"
 import { MODULE_KEY } from "./task.js"
@@ -29,46 +29,10 @@ const resolverBinding: CompiledScopeResolverBinding = {
   allowedTargetKinds: ["tenant"],
 }
 
-const ROUTES = {
-  list: { method: "GET", path: "/tasks", mutation: false },
-  detail: { method: "GET", path: "/tasks/:id", mutation: false },
-  create: { method: "POST", path: "/tasks", mutation: true },
-  update: { method: "PATCH", path: "/tasks/:id", mutation: true },
-  delete: { method: "DELETE", path: "/tasks/:id", mutation: true },
-  complete: { method: "POST", path: "/tasks/:id/complete", mutation: true },
-} as const
-
-function routeBinding(action: keyof typeof ROUTES): CompiledRouteBinding {
-  const route = ROUTES[action]
-  return {
-    routeKey: `tasks.${action}`,
-    definitionVersion: 1,
-    transport: "http",
-    method: route.method,
-    pathTemplate: route.path,
-    exposure: "authenticated",
-    operationKey: `${MODULE_KEY}.${action}`,
-    scopeResolution: { kind: "resolver", resolverKey: "session-tenant", allowedTargetKinds: ["tenant"] },
-    anonymousPrincipal: { allowed: false },
-    inputPolicy: {},
-    outputPolicy: {},
-    mutation: { allowed: route.mutation },
-    authorizationPlanKey: MODULE_KEY,
-  }
-}
-
 export function createRequestNormalization(
   verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined>,
-): FrameworkRequestNormalization {
+): ApplicationRuntime["requestNormalization"] {
   return {
-    routeBindings: {
-      list: routeBinding("list"),
-      detail: routeBinding("detail"),
-      create: routeBinding("create"),
-      update: routeBinding("update"),
-      delete: routeBinding("delete"),
-      complete: routeBinding("complete"),
-    },
     resolverBindings: new Map([[resolverBinding.key, resolverBinding]]),
     // The only place that decides who the caller is. Return undefined and the route answers 401.
     async resolveTrustedSession({ request }) {

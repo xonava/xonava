@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import type { Pool, PoolClient } from "pg"
 import { uuidv7 } from "uuidv7"
@@ -127,4 +128,6 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
       throw error
     } finally { client.release() }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }

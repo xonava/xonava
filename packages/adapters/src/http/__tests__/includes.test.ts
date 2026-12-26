@@ -154,11 +154,10 @@ describe("every included entity is authorized by its own read policy", () => {
     expect(body.rows[0].posts.map((post: Row) => post.id)).toEqual(["p1"])
   })
 
-  it("omits every row when the included entity's read scope is empty", async () => {
+  it("refuses the request when no policy lets the caller read the included entity", async () => {
     const h = harness({ policies: { organization: { noRead: true } } })
-    const { status, body } = await detail(h, "u1", "?include=org")
-    expect(status).toBe(200)
-    expect(body.org).toBeNull()
+    expect((await detail(h, "u1", "?include=org")).status).toBe(403)
+    expect((await detail(h, "u1", "")).status).toBe(200)
   })
 
   it("exposes only the fields the included entity's policy lets the caller read", async () => {

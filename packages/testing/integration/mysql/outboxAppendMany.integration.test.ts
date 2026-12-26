@@ -20,7 +20,7 @@ describe("MySQL outbox appendMany", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
     pool = mysqlPoolFor(DATABASE)
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["events"])
   })
   afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
   defineOutboxAppendManyScenarios({

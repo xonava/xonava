@@ -1,6 +1,7 @@
 import { PG_FRAMEWORK_MIGRATIONS } from "../drizzle-pg/schema/frameworkSchema"
 import { assertPgFrameworkSchemaColumns, readPgFrameworkMigrations } from "../drizzle-pg/frameworkSchemaVersion"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier } from "../drizzle-shared/frameworkSchema"
+import type { FrameworkDomain } from "../drizzle-shared/frameworkDomains"
 import type { AdminSchemaPorts } from "@xonava/core/admin"
 import { createSchemaMigrator, SCHEMA_LOCKED, type SchemaDriver, type SchemaSession } from "./migrator"
 import { readShippedMigration } from "./sources"
@@ -18,12 +19,12 @@ export interface PgSchemaMigratorOptions {
   readonly pool: PgMigrationPool
   /** The schema the framework tables live in (default `public`, the stores' default). The reference files name `framework_test`; it is replaced by this name. */
   readonly schema?: string
+  /** The domains whose tables this database gets (default: every domain). The domains they need are added. */
+  readonly domains?: readonly FrameworkDomain[]
 }
 
 /** The schema every reference PostgreSQL file is written against. */
 const REFERENCE_SCHEMA = "framework_test"
-/** The first reference migration creates `records`: its presence tells a database that holds framework tables of some version. */
-const PROBE_TABLE = "records"
 
 /** The advisory lock key text of a schema: one applier per schema at a time, whichever process it runs in. */
 export const pgSchemaLockKey = (schema: string): string => `xonava:framework-schema:${schema}`
@@ -35,14 +36,14 @@ export function retargetPgMigration(sql: string, schema: string): string {
 
 /**
  * The PostgreSQL schema migrator: reads `xonava_schema_version` (the same reading as `assertPgFrameworkSchemaVersion`) and applies the
- * shipped reference files in order, each as one multi-statement query (every file is idempotent on PostgreSQL), holding a session
+ * files of the selected domains in order, each as one multi-statement query (which PostgreSQL runs as one transaction), holding a session
  * advisory lock so that a second applier is refused rather than raced.
  */
 export function createPgSchemaMigrator(options: PgSchemaMigratorOptions): AdminSchemaPorts {
   const schema = frameworkIdentifier("PostgreSQL", options.schema ?? "public", "schema name")
   const shipped = PG_FRAMEWORK_MIGRATIONS
   const driver: SchemaDriver = {
-    dialect: "postgres", shipped, versionMigration: "0006_schema_version", rerunnable: true,
+    dialect: "postgres", shipped, ...(options.domains === undefined ? {} : { domains: options.domains }),
     async session(exclusive, work) {
       const connection = await options.pool.connect()
       let broken: Error | undefined
@@ -54,13 +55,15 @@ export function createPgSchemaMigrator(options: PgSchemaMigratorOptions): AdminS
           locked = true
         }
         const session: SchemaSession = {
-          async read() {
+          async read(tables) {
             const recorded = await readPgFrameworkMigrations(connection, { schema })
-            const probe = await connection.query("SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL AS present", [schema, PROBE_TABLE])
-            return { recorded, hasFrameworkTables: (probe.rows[0] as { present?: unknown } | undefined)?.present === true }
+            const found = tables.length === 0 ? [] : (await connection.query("SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = ANY ($2::text[]) AND c.relkind NOT IN ('i', 'I')", [schema, tables])).rows
+            return { recorded, tables: found.map((row) => String((row as { name: unknown }).name)) }
           },
-          columns: () => assertPgFrameworkSchemaColumns(connection, { schema, table: FRAMEWORK_SCHEMA_VERSION_TABLE }),
+          columns: (domains) => assertPgFrameworkSchemaColumns(connection, { schema, domains, table: FRAMEWORK_SCHEMA_VERSION_TABLE }),
+          indexes: async () => (await connection.query("SELECT indexname AS name FROM pg_indexes WHERE schemaname = $1", [schema])).rows.map((row) => String((row as { name: unknown }).name)),
           async apply(id) { await connection.query(retargetPgMigration(readShippedMigration("postgres", id, shipped), schema)) },
+          async record(ids) { await connection.query(`INSERT INTO "${schema}"."${FRAMEWORK_SCHEMA_VERSION_TABLE}" (migration_id) SELECT unnest($1::text[]) ON CONFLICT (migration_id) DO NOTHING`, [ids]) },
           // The advisory lock belongs to this session and cannot be taken away while it is open.
           holdsLock: async () => true,
         }

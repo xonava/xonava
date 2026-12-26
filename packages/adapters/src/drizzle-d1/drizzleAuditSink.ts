@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type { AuditRecord, AuditSealer, AuditSink, AuditSinkFactory } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
@@ -43,6 +44,8 @@ export class DrizzleAuditSink implements AuditSink {
       id: record.id,
     })
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 export function createDrizzleAuditSinkFactory(

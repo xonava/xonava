@@ -40,23 +40,25 @@ function isPage(result: AdminResult): result is Extract<AdminResult, { readonly 
 
 function statusText(view: SchemaStatusView, dryRun: boolean): string {
   const width = Math.max(...view.migrations.map((m) => m.id.length))
-  const lines = [`dialect: ${view.dialect}`, `state: ${view.state}`, "migrations:", ...view.migrations.map((m) => `  ${m.id.padEnd(width)}  ${m.applied ? "applied" : "pending"}`)]
+  const lines = [`dialect: ${view.dialect}`, `state: ${view.state}`, `domains: ${view.domains.map((d) => `${d.name} (${d.applied ? "applied" : d.selected ? "missing" : "not selected"})`).join(", ")}`, "migrations:", ...view.migrations.map((m) => `  ${m.id.padEnd(width)}  ${m.applied ? "applied" : "pending"}`)]
   if (view.unknown.length > 0) lines.push(`unknown to this version: ${view.unknown.join(", ")}`)
   if (view.columns !== undefined) lines.push(view.columns.ok ? "columns: match the shipped schema" : `columns: differ from the shipped schema: ${view.columns.problem ?? "see the migrations"}`)
   if (dryRun) {
     lines.unshift("dry run: nothing is applied")
-    lines.push(!view.canApply ? `apply would be refused: ${view.reason ?? view.state}` : view.pending.length === 0 ? "apply would do nothing: every migration is applied" : `apply would run ${view.pending.length} migration(s) in this order: ${view.pending.join(", ")}`)
+    lines.push(!view.canApply ? `apply would be refused: ${view.reason ?? view.state}` : view.state === "adoptable" ? `apply would record the tables of 0.14${view.pending.length === 0 ? "" : ` and run ${view.pending.join(", ")}`}` : view.pending.length === 0 ? "apply would do nothing: every migration is applied" : `apply would run ${view.pending.length} migration(s) in this order: ${view.pending.join(", ")}`)
     if (view.canApply && view.reason !== undefined) lines.push(`note: ${view.reason}`)
   } else if (!view.canApply) lines.push(`apply is refused: ${view.reason ?? view.state}`)
-  else if (view.pending.length > 0) lines.push("run `xonava migrate apply --yes` to apply the pending migrations")
+  else if (view.pending.length > 0 || view.state === "adoptable") lines.push("run `xonava migrate apply --yes` to apply the pending migrations")
   return lines.join("\n")
 }
 
 function applyText(result: SchemaApplyResult): string {
-  if (result.applied) return result.migrations.length === 0 ? "nothing to apply: every framework migration is already applied" : `applied ${result.migrations.length} migration(s): ${result.migrations.join(", ")}`
-  const lines: string[] = []
+  const adopted = result.adopted === undefined ? [] : [`recorded the domains this database already held: ${result.adopted.join(", ")}`]
+  if (result.applied && result.migrations.length === 0 && adopted.length > 0) return adopted[0]!
+  if (result.applied) return result.migrations.length === 0 ? "nothing to apply: every framework migration is already applied" : [...adopted, `applied ${result.migrations.length} migration(s): ${result.migrations.join(", ")}`].join("\n")
+  const lines: string[] = [...adopted]
   if (result.failed !== undefined) lines.push(`migration ${result.failed.id} failed: ${result.failed.message}`, "the run stopped there; later migrations were not tried")
-  else lines.push(`not applied (${cell(result.reason)})${result.reason === "SCHEMA_LOCKED" ? ": another apply is running against this database" : result.reason === "SCHEMA_AHEAD" ? ": the database holds a newer framework schema than this version knows" : result.reason === "SCHEMA_UNVERSIONED" ? ": framework tables exist without a schema version record; run `xonava migrate status` for the fix" : result.reason === "SCHEMA_INCONSISTENT" ? ": the schema version records are out of order; run `xonava migrate status`" : ""}`)
+  else lines.push(`not applied (${cell(result.reason)})${result.reason === "SCHEMA_LOCKED" ? ": another apply is running against this database" : result.explanation === undefined ? "" : `: ${result.explanation}`}`)
   if (result.migrations.length > 0) lines.push(`applied before the stop: ${result.migrations.join(", ")}`)
   if (result.remaining.length > 0) lines.push(`not applied: ${result.remaining.join(", ")}`)
   return lines.join("\n")

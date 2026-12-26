@@ -1,15 +1,11 @@
 import { ConfigurationError, ValidationError, type PredicateNode } from "@xonava/core/domain"
-import { DEFAULT_LIST_MAX_OFFSET, DEFAULT_LIST_TOTAL_CAP, isListTotalMode, type EntityListTotalMode } from "@xonava/core/entity"
+import { DEFAULT_LIST_MAX_OFFSET, DEFAULT_LIST_TOTAL_CAP, isListTotalMode, type EntityListTotalMode, type ListPaginationSettings } from "@xonava/core/entity"
 
 /**
  * What a list route does about its total and its depth. The settings come from the entity's offset `pagination`, may be
  * overridden per route through `CRUD()`, and a request may lower the cost of its own page (`?total=none`), never raise it.
  */
-export interface ListTotalsSettings {
-  readonly total?: EntityListTotalMode
-  readonly totalCap?: number
-  readonly maxOffset?: number
-}
+export type ListTotalsSettings = Pick<ListPaginationSettings, "total" | "totalCap" | "maxOffset">
 
 export interface ResolvedListTotals {
   readonly mode: EntityListTotalMode
@@ -23,12 +19,11 @@ export const TOTAL_PARAMETER = "total"
 const COST: Readonly<Record<EntityListTotalMode, number>> = { exact: 2, bounded: 1, none: 0 }
 
 /**
- * The settings of a route. The depth limit is the tightest one declared (the `pagination` setting, the entity's
- * `queryLimits.maxOffset`, a public route's limit); when none is declared the default applies, so a deep page is never
- * unbounded by accident.
+ * The settings of a route. A public route also has a depth limit of its own, and the tighter one applies. When none is
+ * declared the default applies, so a deep page is never unbounded by accident.
  */
-export function resolveListTotals(declared: ListTotalsSettings | undefined, queryLimitMaxOffset: number | undefined): ResolvedListTotals {
-  const limits = [declared?.maxOffset, queryLimitMaxOffset].filter((limit): limit is number => limit !== undefined)
+export function resolveListTotals(declared: ListTotalsSettings | undefined, publicMaxOffset: number | undefined): ResolvedListTotals {
+  const limits = [declared?.maxOffset, publicMaxOffset].filter((limit): limit is number => limit !== undefined)
   return {
     mode: declared?.total ?? "bounded",
     cap: declared?.totalCap ?? DEFAULT_LIST_TOTAL_CAP,

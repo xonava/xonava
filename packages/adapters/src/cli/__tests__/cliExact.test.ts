@@ -28,6 +28,7 @@ describe("usage text", () => {
         --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)
         --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])
         --dry-run            migrate apply and every prune: report what would run (a prune: how many rows it would delete, 10,000 or more at most) and change nothing (no --yes needed)
+        --domains <names>    migrate: only these domains and the ones they need, such as jobs,audit (default: the migrator's domains, else all)
 
       Commands:
         jobs list                    List jobs, newest first
@@ -51,7 +52,7 @@ describe("usage text", () => {
         temporal prune               Delete temporal history that a snapshot older than the window makes unreachable [confirm unless --dry-run]
         sequence prune <name>        Delete the closed periods of a resetting sequence, keeping the last periods [confirm unless --dry-run]
         migrate status               List the framework's schema migrations and which are applied
-        migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]
+        migrate apply                Create the framework tables that are missing [confirm unless --dry-run]
         audit activate               Turn audit protection on once: seal the records already in the table and write the signed activation record (run when every writer has the sealer)
         audit link                   Link sealed audit records into their chains (read-write; safe to run from several processes)
         audit verify                 Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)

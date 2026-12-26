@@ -1,3 +1,5 @@
+
+const DEFAULT_CLAIM_LIMIT = 100
 export const DEFAULT_LEASE_DURATION_MS = 30_000
 export const MIN_LEASE_DURATION_MS = 1
 export const MAX_LEASE_DURATION_MS = 24 * 60 * 60 * 1_000
@@ -15,7 +17,7 @@ export function validateLeaseOwner(owner: string): void {
 }
 
 export function resolveLeaseLimit(limit: number | undefined): number {
-  const resolved = limit ?? 100
+  const resolved = limit ?? DEFAULT_CLAIM_LIMIT
   if (!Number.isSafeInteger(resolved) || resolved <= 0) {
     throw new Error("Idempotency finalizer limit must be a positive safe integer")
   }

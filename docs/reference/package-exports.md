@@ -8,16 +8,17 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 |---|---|
 | `@xonava/core` | Small entity compilation and operation execution surface |
 | `@xonava/core/admin` | Operator actions behind the `xonava` CLI: `defineOperationsConfig`, `createAdminRunner`, `parseAdminAction`, `AdminPortsBinding`, `staticAdminPorts`, `atomicBatchAdminPorts` (ports that plan atomic-batch commands, for D1), `MAX_BATCH_ATTEMPTS`, the `Admin*BatchPlans` planner types; the `workflows.migrate` action (`WorkflowsMigrateAction`, `AdminWorkflowPorts.registry`); the optional `JobAdminPort`, `WorkflowAdminPort` and `OutboxAdminPort` are exported from `execution`, `workflow` and `events` ([operator actions](../spec/admin.md)) |
+| `@xonava/core/abac` | Permissions on their own: `createAccessControl` (decisions, read scope, write check, visible fields, explanation for one subject) and the ABAC functions `@xonava/core/domain` also exports, as the same objects ([guide](../guides/permissions-on-their-own.md)) |
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
 | `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars, relations and include planning and execution (`prepareIncludes`, `resolveIncludePlan`, `structuralScopeFor`), the HTTP read-consistency route policy (`EntityReadConsistencyConfig`, `resolveReadConsistencyRoute`), opt-in public reads (`EntityPublicReadConfig`, `publicReadPolicyScope`, `assertEntityPublicRead`, `assertPublicReadIncludes`) |
 | `@xonava/core/bulk` | Bulk import and export: file parsers, definition and job definitions ([guide](../guides/bulk-import-export.md)) |
-| `@xonava/core/cache` | Cache service/adapter and generation semantics |
+| `@xonava/core/cache` | Cache service/adapter and generation semantics; `securityCachePartition`, `securityCacheScope`: which callers may share a cached answer |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation; `MetricsPort`, `METRIC_NAMES` |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
-| `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/quota` | Quotas per tenant or subject: `createQuota`, the store contract, retention, an in-memory store |
 | `@xonava/core/approval` | Approvals: `createApprovalService`, `approvalRetentionPrune` and the two stored entities ([approvals guide](../guides/approvals.md)) |
 | `@xonava/core/governance` | Data governance: legal holds, business retention, subject export and erasure, subject keys ([guide](../guides/data-governance.md)) |
 | `@xonava/core/encryption` | Field encryption: `createFieldEncryption`, `createSecretFieldKeys`, `reencryptFields`, `createEncryptedTemporalHistoryStore`, the declaration checks an adapter applies ([field encryption guide](../guides/field-encryption.md)) |
@@ -52,7 +53,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
 | `@xonava/adapters/bulk` | `createBulk`: bulk jobs over the generated CRUD handlers, HTTP handlers and OpenAPI paths |
-| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)); `readRouteQuery`, `readRouteBody`: read a hand-written handler's request by its route contract |
+| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs); `createApiKeySessionResolver`, `createMachineIdentityHandlers`, `API_KEY_SECURITY_SCHEME` ([machine identity guide](../guides/machine-identity.md)); `readRouteQuery`, `readRouteParams`, `readRouteBody`: read a hand-written handler's request by its route contract; `createApplication` ([choose your level](../guides/choose-your-level.md)); `defineRead` and `createReadHandler`, `defineMutation` and `createMutationHandler`, `bindRoute` and `bindEntity` ([custom endpoints](../guides/custom-endpoints.md)) |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |
 | `@xonava/adapters/hono` | Hono 4 and 5 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |

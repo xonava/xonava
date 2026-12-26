@@ -200,10 +200,10 @@ describe("defineEntity cache normalization", () => {
         `Entity "person" cache.${route} must be false or an object. Fix: use false to always read fresh data, { ttlMs } to set an expiry, or omit it.`,
       )
     }
-    expect(messageOf(() => define({ cache: { [route]: { ttl: 5 } } }))).toBe(`Entity "person" cache.${route} has unknown key(s): ttl. Fix: use only ttlMs.`)
+    expect(messageOf(() => define({ cache: { [route]: { ttl: 5 } } }))).toBe(`Entity "person" cache.${route} has the unknown setting "ttl", which would have no effect. Fix: remove it, or use one of ttlMs.`)
     for (const ttlMs of [0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "5", null]) {
       expect(messageOf(() => define({ cache: { [route]: { ttlMs } } }))).toBe(
-        `Entity "person" cache.${route}.ttlMs must be a positive safe integer of milliseconds. Fix: set a whole number of at least 1, or omit it.`,
+        `Entity "person" cache.${route}.ttlMs must be a whole number from 1 to 31536000000, got ${String(ttlMs)}. Fix: set Entity "person" cache.${route}.ttlMs inside that range, or remove it.`,
       )
     }
   })
@@ -211,11 +211,11 @@ describe("defineEntity cache normalization", () => {
   it("refuses a malformed size limit and an unknown cache key", () => {
     for (const maxEntryBytes of [0, -1, 1.5, Number.NaN, Infinity, "5", null]) {
       expect(messageOf(() => define({ cache: { maxEntryBytes } }))).toBe(
-        'Entity "person" cache.maxEntryBytes must be a positive safe integer of bytes. Fix: set a whole number of at least 1, or omit it.',
+        `Entity "person" cache.maxEntryBytes must be a whole number from 1 to 1073741824, got ${String(maxEntryBytes)}. Fix: set Entity "person" cache.maxEntryBytes inside that range, or remove it.`,
       )
     }
-    expect(messageOf(() => define({ cache: { ttlMs: 5 } }))).toBe(
-      'Entity "person" cache has unknown key(s): ttlMs. Fix: use only tag, keyPrefix, invalidation, list, detail, maxEntryBytes.',
+    expect(messageOf(() => define({ cache: { ttl: 5 } }))).toBe(
+      'Entity "person" cache has unknown key(s): ttl. Fix: use only tag, keyPrefix, invalidation, ttlMs, list, detail, maxEntryBytes.',
     )
   })
 

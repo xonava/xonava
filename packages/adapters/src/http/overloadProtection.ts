@@ -3,6 +3,8 @@ import { createBulkhead } from "@xonava/core/resilience"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "@xonava/core/telemetry"
 import { createFrameworkErrorHandler } from "./handleFrameworkCoreError"
 
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000
+
 /** Exact pathnames that are never refused unless `healthPaths` replaces them. */
 export const DEFAULT_HEALTH_PATHS: readonly string[] = Object.freeze(["/health", "/healthz", "/ready", "/readyz", "/live", "/livez"])
 
@@ -119,7 +121,7 @@ function releaseWithBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, 
  * process cannot take on; a refusal therefore says only that the server is busy.
  */
 export function createOverloadProtection(options: OverloadProtectionOptions): OverloadProtection {
-  const { maxInFlight, essentialReserve = 0, retryAfterSeconds = 1, streamIdleTimeoutMs = 60_000, streamTotalTimeoutMs, databaseWaiting, maxDatabaseWaiting } = options
+  const { maxInFlight, essentialReserve = 0, retryAfterSeconds = 1, streamIdleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS, streamTotalTimeoutMs, databaseWaiting, maxDatabaseWaiting } = options
   assertInteger("maxInFlight", maxInFlight, 1, 1_000_000)
   assertInteger("essentialReserve", essentialReserve, 0, maxInFlight - 1)
   assertInteger("retryAfterSeconds", retryAfterSeconds, 0, 86_400)

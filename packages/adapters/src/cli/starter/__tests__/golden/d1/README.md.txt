@@ -6,8 +6,8 @@ A multi-tenant task list on Hono on a Cloudflare Worker and D1, made by `xonava 
 | --- | --- |
 | `src/task.ts` | The table and the entity |
 | `src/authorization.ts` | The ABAC catalog, the ownership policy and the adapter dependencies |
-| `src/session.ts` | The trusted session (user and tenant) and the route bindings |
-| `src/completeTask.ts` | The `complete` operation and its HTTP handler |
+| `src/session.ts` | The trusted session: who the caller is, in which tenant |
+| `src/completeTask.ts` | The `complete` mutation: its route, its permission and its work |
 | `src/app.ts` | Persistence and routes as a Hono app |
 | `migrations/` | This application's SQL migrations, applied after the framework's own |
 | `test/tasks.test.ts` | Tests against a real database (or local D1), with `@xonava/testing` for the policy |

@@ -8,7 +8,7 @@ import type {
 } from "@xonava/core/events"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
 import type { RequestContext } from "@xonava/core/domain"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
@@ -16,7 +16,7 @@ import { allowUnrestricted } from "./allowUnrestricted"
 
 export const MODULE = "test.module"
 
-export type WriteHandlerArgs = Parameters<typeof createFrameworkWriteHandler<unknown, unknown>>[0]
+export type WriteHandlerArgs = Parameters<typeof createWriteRoute<unknown, unknown>>[0]
 
 export function testPersistence(capabilities: Record<string, unknown> = {}): PersistenceProvider {
   const provider: PersistenceProvider = {
@@ -112,7 +112,7 @@ export function makeWrite(
     resolveInput: resolveInput as never,
     ...over,
   } as never
-  const handler = createFrameworkWriteHandler(args)
+  const handler = createWriteRoute(args)
   const send = (init: { key?: string | null; body?: string; headers?: Record<string, string>; url?: string; params?: Record<string, unknown> } = {}) => {
     const headers: Record<string, string> = { ...init.headers }
     if (init.key !== null && (init.key !== undefined || policy.mode === "required")) headers["Idempotency-Key"] = init.key ?? "key-1"

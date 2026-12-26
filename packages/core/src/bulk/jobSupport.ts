@@ -1,5 +1,6 @@
-import { ConfigurationError, FrameworkCoreError } from "../domain"
-import type { JobExecutionContext, JobProgressPort, JobResult, JobStore, StoredJob } from "../execution"
+import { ConfigurationError, FrameworkCoreError } from "../domain/errors"
+import type { JobExecutionContext, JobResult, JobStore, StoredJob } from "../execution/types"
+import type { JobProgressPort } from "../execution/jobProgress"
 import type { DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 
 export interface BulkJobStores {

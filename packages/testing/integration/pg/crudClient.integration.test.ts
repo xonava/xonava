@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { boolean, integer, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import { createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore } from "@xonava/adapters/drizzle-pg"
 import { defineCrudClientSuite } from "../shared/crudClientSuite.js"
+import { defineCustomEndpointsSuite } from "../shared/customEndpoints.js"
 import { pgCertificationUrl } from "./database.js"
 
 const SCHEMA = "crud_client_it"
@@ -30,3 +31,4 @@ afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE
 // The real idempotency store: the replay checks run against receipts committed in the operation's transaction.
 const idempotencyStore = createDrizzlePgIdempotencyStore<unknown>(drizzle(pool) as never, idempotency as never)
 defineCrudClientSuite("PostgreSQL", { provider: () => provider, idempotencyPort: () => idempotencyStore })
+defineCustomEndpointsSuite("PostgreSQL", { provider: () => provider, idempotencyPort: () => idempotencyStore })

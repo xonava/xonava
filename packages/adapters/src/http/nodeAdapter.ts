@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
-import { ConfigurationError, ValidationError } from "@xonava/core/domain"
-import { DEFAULT_MAX_JSON_BODY_BYTES, RequestBodyTooLargeError } from "./requestBody"
+import { ConfigurationError, ValidationError, resolveNumberSetting } from "@xonava/core/domain"
+import { MAX_BODY_BYTES_RULE, RequestBodyTooLargeError } from "./requestBody"
 import { setAdapterHttpMetadata, type HttpAdapterOptions } from "./frameworkAdapter"
 
 export interface NodeHttpAdapterOptions extends HttpAdapterOptions {
@@ -14,8 +14,7 @@ export function validateNodeOptions(options: NodeHttpAdapterOptions): { origin: 
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new ConfigurationError("HTTP adapter origin must be an HTTP(S) origin without credentials, path, query, or fragment")
   }
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_JSON_BODY_BYTES
-  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) throw new ConfigurationError("maxBodyBytes must be a non-negative safe integer")
+  const maxBodyBytes = resolveNumberSetting("maxBodyBytes", MAX_BODY_BYTES_RULE, options.maxBodyBytes)
   return { origin: url.origin, maxBodyBytes }
 }
 

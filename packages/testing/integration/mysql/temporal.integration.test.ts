@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 import { DrizzleMySqlTemporalHistoryStore } from "@xonava/adapters/drizzle-mysql"
 import { reconstructAsOf } from "@xonava/core/temporal"
-import { openMySqlFixture } from "./database.js"
+import { openMySqlFixture, useOnlyMySqlDomains } from "./database.js"
+
+useOnlyMySqlDomains(["temporal"])
 
 describe("temporal MySQL integration", () => {
   it("allocates a gap-free stream under concurrent pooled transactions", async () => {

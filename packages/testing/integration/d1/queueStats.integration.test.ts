@@ -10,7 +10,7 @@ const { jobs, jobExecutions } = createD1FrameworkSchema()
 
 describe("D1 job queue statistics", () => {
   it("counts due retries, keeps tenant reach and stops at the limit", async () => {
-    const fixture = await openShippedD1Database()
+    const fixture = await openShippedD1Database(["jobs", "events"])
     try {
       const session = createDrizzleD1Adapter(drizzle(fixture.db as never) as never).repository
       await assertQueueStatsCountsDueRetries(createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: jobExecutions, columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(jobExecutions) as never } }), "stats-d1")

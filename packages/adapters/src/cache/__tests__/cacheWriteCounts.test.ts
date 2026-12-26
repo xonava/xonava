@@ -35,7 +35,7 @@ function setup(payload: "memory" | "kv", shared: boolean, critical: boolean) {
     advanceTagGeneration: async (tag) => { sql.statements++; generations.set(tag, (generations.get(tag) ?? 0) + 1); return String(generations.get(tag)) },
   }
   const adapter = shared ? new SharedGenerationCacheAdapter({ payload: base, generations: store }) : base
-  const service = new CacheService({ adapter, correctnessCritical: critical, defaultTtlMs: TTL_MS })
+  const service = new CacheService({ adapter, correctnessCritical: critical, ttlMs: TTL_MS })
   const snapshot = () => ({ ...kv.counts, sql: sql.statements, reads: memory.reads, writes: memory.writes })
   const measure = async (work: () => Promise<unknown>): Promise<string> => {
     const before = snapshot()

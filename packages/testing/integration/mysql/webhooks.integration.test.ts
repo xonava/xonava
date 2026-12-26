@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, json, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { DrizzleMySqlEntityRegistry, DrizzleMySqlJobStore, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlIdempotencyStore, createDrizzleMySqlPersistenceProvider, createDrizzleMySqlWebhookStore } from "@xonava/adapters/drizzle-mysql"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
+import { bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { crudIdempotencyDdl, crudIdempotencyTable } from "./crudIdempotencyTable.js"
 import { defineWebhookScenarios } from "../shared/webhooks.js"
@@ -26,8 +26,6 @@ describe("MySQL webhooks", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     pool = mysql.createPool({ uri: mysqlCertificationUrl(), database: DATABASE, connectionLimit: 10 })
     await bootstrapMySqlFixture(pool)
-    await applyMySqlJobScopeKeyMigration(pool)
-    await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
     await pool.query("CREATE TABLE admin_audit (id VARCHAR(100) PRIMARY KEY, created_at DATETIME(3) NOT NULL, tenant_id VARCHAR(100) NULL, action VARCHAR(100) NOT NULL, resource_type VARCHAR(100) NOT NULL, resource_id VARCHAR(100) NOT NULL, actor_id VARCHAR(100) NOT NULL, actor_type VARCHAR(50) NOT NULL, old_value JSON NULL, new_value JSON NULL, metadata JSON NULL) ENGINE=InnoDB")
     await pool.query(crudIdempotencyDdl("wh_idempotency"))
   })

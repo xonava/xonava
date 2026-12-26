@@ -1,7 +1,7 @@
 import type { IoContext } from "../operation/deadline"
-import type { ExecutionScopeId } from "../domain"
-import type { PersistenceProvider } from "../persistence"
-import type { EntityVersion } from "../serialization"
+import type { ExecutionScopeId } from "../domain/executionScope"
+import type { PersistenceProvider } from "../persistence/provider"
+import type { EntityVersion } from "../serialization/version"
 
 export interface TemporalResource { readonly scopeId: ExecutionScopeId; readonly entityType: string; readonly entityId: string }
 export type TemporalRevisionKind = "created" | "updated" | "deleted" | "restored"

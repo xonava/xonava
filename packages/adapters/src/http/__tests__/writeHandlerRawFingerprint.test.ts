@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { ValidationSchema } from "@xonava/core/kernel"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { SerializedResponse, SerializedResponseIdempotencyPort } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
@@ -36,7 +36,7 @@ function setup() {
     createIdempotencyPort: <TResult>() => port as unknown as IdempotencyPort<TResult>,
   }
   const execute = vi.fn(async () => ({ id: "created" }))
-  const handler = createFrameworkWriteHandler({
+  const handler = createWriteRoute({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(trustedSession(), "test.module"),
     scope: { scope: "platform" },

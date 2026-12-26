@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import { encodeExecutionScopeId } from "../../../domain/executionScope"
 import { createAuditSinkFactory, classifyAuditValue, defaultAuditSanitizer } from "../audit"
 import { createIdempotencyNamespace, isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isIdempotencyFinalizationPort, isTransactionalIdempotencyPort } from "../idempotency"
-import { assertOutboxScope, createOutboxRecordFromEnvelope, normalizeOutboxRecord } from "../outbox"
+import { assertOutboxScope, normalizeOutboxRecord } from "../outbox"
+import { createOutboxRecordFromEnvelope } from "../outboxEnvelope"
 
 const scope = { kind: "tenant", tenantId: "t1" } as const
 const scopeId = encodeExecutionScopeId(scope)

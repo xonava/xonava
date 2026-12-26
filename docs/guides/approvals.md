@@ -103,7 +103,7 @@ be applied, and one decision per person means nobody can replace theirs in it. W
 
 ## Store it
 
-Apply migration `0018_approvals` (PostgreSQL), `0020_approvals` (MySQL) or `0019_approvals` (D1) and register the two
+Apply the `approvals` domain (`xonava migrate apply` does it by default) and register the two
 tables in the registry your provider uses:
 
 ```ts

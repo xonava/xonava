@@ -114,26 +114,12 @@ export function jobStore(db: ReturnType<typeof drizzle>, executionHistory: "best
   return createDrizzleJobStore(session, { jobsTable: jobs, executionsTable, executionHistory, columnMap: { jobs: columnMap(jobs), executions: columnMap(executionsTable) } })
 }
 
-const MIGRATIONS_DIRECTORY = new URL("../../../../testing/fixtures/d1/migrations/", import.meta.url)
+/** One shipped baseline of a domain, one statement per line. */
+export const domainStatements = (domain: string): string[] =>
+  readFileSync(fileURLToPath(new URL(`../../../migrations/d1/${domain}/0001_baseline.sql`, import.meta.url)), "utf8").split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("--"))
 
-/**
- * Applies the certified framework D1 migrations (workflow, temporal, sequence, lease and progress tables) the same way the
- * D1 conformance fixture does: one statement per line, comments dropped. Migrations 0003 and 0005 target deployment-owned
- * tables that this fixture defines itself, so only the framework-owned ones are applied.
- */
+/** Applies the shipped tables these fixtures do not define themselves; the job executions, schedules and outbox tables are their own. */
 export function applyFrameworkMigrations(d1: FakeD1): void {
-  // 0011 also alters the deployment-owned `schedules` table; only its statements on the framework-owned signal and progress tables apply here.
-  const only: Record<string, (statement: string) => boolean> = { "0011_quarantine_and_retention.sql": (statement) => statement.includes("framework_workflow_signals") || statement.startsWith("CREATE TABLE IF NOT EXISTS job_progress ") }
-  // 0013 (child workflows) alters only the framework-owned workflows table; its schema version row has no table here.
-  only["0013_workflow_children.sql"] = (statement) => !statement.includes("xonava_schema_version")
-  only["0022_data_governance.sql"] = only["0013_workflow_children.sql"]!
-  // 0023 alters the framework-owned workflows table and the deployment-owned jobs table.
-  only["0023_trace_context.sql"] = (statement) => statement.includes("framework_workflows")
-  for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql", "0013_workflow_children.sql", "0022_data_governance.sql", "0023_trace_context.sql"]) {
-    const source = readFileSync(fileURLToPath(new URL(name, MIGRATIONS_DIRECTORY)), "utf8")
-    for (const line of source.split("\n")) {
-      const statement = line.trim()
-      if (statement !== "" && !statement.startsWith("--") && (only[name]?.(statement) ?? true)) d1.sqlite.exec(statement)
-    }
-  }
+  for (const domain of ["base", "legal-holds", "governance", "cache", "leases", "workflows", "temporal", "sequences"]) for (const statement of domainStatements(domain)) d1.sqlite.exec(statement)
+  for (const statement of domainStatements("jobs")) if (statement.includes("job_progress")) d1.sqlite.exec(statement)
 }

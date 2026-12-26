@@ -31,7 +31,7 @@ export class LiveScope extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env)
     this.instance = crypto.randomUUID()
-    this.live = createDurableLiveScope({ ctx, namespace: env.LIVE, topics: [orders], ...policy, timings: { recheckMs: env.RECHECK_MS }, limits: { inboundBytes: 512, idleMs: 60000 } })
+    this.live = createDurableLiveScope({ ctx, namespace: env.LIVE, topics: [orders], ...policy, timings: { recheckMs: env.RECHECK_MS }, limits: { maxInboundBytes: 512, idleMs: 60000 } })
   }
   fetch(request) { return this.live.fetch(request) }
   webSocketMessage(socket, message) { return this.live.webSocketMessage(socket, message) }

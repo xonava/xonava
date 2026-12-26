@@ -1,5 +1,5 @@
 /** The live bus over PostgreSQL `LISTEN/NOTIFY`, for an application that has a database and no broker. See docs/guides/live-updates.md. */
-import { ConfigurationError, FrameworkCoreError, TimeoutError, UnavailableError } from "@xonava/core/domain"
+import { ConfigurationError, FrameworkCoreError, settingsWithDefaults, TimeoutError, UnavailableError, type SettingRules } from "@xonava/core/domain"
 import { systemClock, type TimerClock } from "@xonava/core/kernel"
 import { decodeLiveBatch, deliverLiveBatch, encodeLiveBatch, liveGapBatch, type LiveBus, type LiveMessage } from "@xonava/core/live"
 import { assertIoActive, type IoContext } from "@xonava/core/operation"
@@ -26,6 +26,12 @@ export interface PostgresLiveBusOptions {
   readonly channel?: string
   /** How often the listening connection is tested, so that a silently lost one is noticed. Default 30000. */
   readonly heartbeatMs?: number
+  /** The time limit of connecting, of `LISTEN` and of one heartbeat. Default 10000. */
+  readonly connectTimeoutMs?: number
+  /** The wait before the first try to connect again. It doubles with each failure. Default 250. */
+  readonly baseDelayMs?: number
+  /** The longest wait before another try to connect. Default 30000. */
+  readonly maxDelayMs?: number
   readonly telemetry?: TelemetryPort
   readonly clock?: TimerClock
   readonly random?: () => number
@@ -33,21 +39,23 @@ export interface PostgresLiveBusOptions {
 
 /** PostgreSQL refuses a payload of 8000 bytes or more. */
 const MAX_PAYLOAD_BYTES = 7_999
-/** The time limit of connecting, `LISTEN` and one heartbeat. */
-const ANSWER_MS = 10_000
-const FIRST_RETRY_MS = 250
-const MAX_RETRY_MS = 30_000
+type BusTimings = Required<Pick<PostgresLiveBusOptions, "heartbeatMs" | "connectTimeoutMs" | "baseDelayMs" | "maxDelayMs">>
+export const POSTGRES_LIVE_BUS_RULES: SettingRules<BusTimings> = Object.freeze({
+  heartbeatMs: { default: 30_000, min: 1_000, max: 3_600_000 }, connectTimeoutMs: { default: 10_000, min: 100, max: 600_000 },
+  baseDelayMs: { default: 250, min: 10, max: 60_000 }, maxDelayMs: { default: 30_000, min: 100, max: 3_600_000 },
+})
 const CHANNEL = /^[a-z_][a-z0-9_]{0,62}$/
 
 type Listener = (scopeId: string, messages: readonly LiveMessage[]) => void
 
 export function createPostgresLiveBus(options: PostgresLiveBusOptions): LiveBus {
   const channel = options.channel ?? "xonava_live"
-  const heartbeatMs = options.heartbeatMs ?? 30_000
+  const { heartbeatMs, connectTimeoutMs, baseDelayMs, maxDelayMs } = options
+  const timings = settingsWithDefaults("PostgreSQL live bus", POSTGRES_LIVE_BUS_RULES, { heartbeatMs, connectTimeoutMs, baseDelayMs, maxDelayMs }) as BusTimings
+  if (timings.baseDelayMs > timings.maxDelayMs) throw new ConfigurationError(`PostgreSQL live bus refused: baseDelayMs is ${timings.baseDelayMs}, more than maxDelayMs ${timings.maxDelayMs}. Fix: raise maxDelayMs or lower baseDelayMs.`)
   if (typeof channel !== "string" || !CHANNEL.test(channel)) throw new ConfigurationError("PostgreSQL live bus refused: the channel must be 1 to 63 lower-case letters, digits and _, and not start with a digit. Fix: pass for example \"xonava_live\".")
-  if (!Number.isSafeInteger(heartbeatMs) || heartbeatMs < 1_000 || heartbeatMs > 3_600_000) throw new ConfigurationError("PostgreSQL live bus refused: heartbeatMs must be a whole number from 1000 to 3600000. Fix: pass a valid heartbeatMs, or remove it.")
   const clock = options.clock ?? systemClock
-  const subscription = new PostgresSubscription(options.connect, channel, heartbeatMs, clock, options.random ?? Math.random, options.telemetry)
+  const subscription = new PostgresSubscription(options.connect, channel, timings, clock, options.random ?? Math.random, options.telemetry)
   return Object.freeze({
     async publish(scopeId: string, messages: readonly LiveMessage[], io?: IoContext): Promise<void> {
       const payloads = encodeLiveBatch(scopeId, messages, MAX_PAYLOAD_BYTES)
@@ -72,7 +80,7 @@ class PostgresSubscription {
   constructor(
     private readonly connect: () => Promise<LivePgListenClient>,
     private readonly channel: string,
-    private readonly heartbeatMs: number,
+    private readonly timings: BusTimings,
     private readonly clock: TimerClock,
     private readonly random: () => number,
     private readonly telemetry: TelemetryPort | undefined,
@@ -140,7 +148,7 @@ class PostgresSubscription {
         () => { if (this.client === client) this.scheduleHeartbeat(client) },
         (error: unknown) => { if (this.client === client) this.onLost(client, error) },
       )
-    }, this.heartbeatMs)
+    }, this.timings.heartbeatMs)
   }
 
   private onLost(client: LivePgListenClient, error?: unknown): void {
@@ -149,7 +157,7 @@ class PostgresSubscription {
     this.lost = true
     this.event("live.bus.lost", "error", error)
     void this.discard(client)
-    this.scheduleRetry(FIRST_RETRY_MS)
+    this.scheduleRetry(this.timings.baseDelayMs)
   }
 
   private scheduleRetry(delay: number): void {
@@ -164,14 +172,14 @@ class PostgresSubscription {
       }, (error: unknown) => {
         if (epoch !== this.epoch) return
         this.event("live.bus.reconnect_failed", "warn", error)
-        this.scheduleRetry(Math.min(MAX_RETRY_MS, delay * 2))
+        this.scheduleRetry(Math.min(this.timings.maxDelayMs, delay * 2))
       })
     }, delay / 2 + this.random() * delay / 2)
   }
 
   private async answered<T>(work: Promise<T>): Promise<T> {
     let timer: unknown
-    const limit = new Promise<never>((_resolve, reject) => { timer = this.clock.setTimeout(() => reject(new TimeoutError("The live bus connection did not answer")), ANSWER_MS) })
+    const limit = new Promise<never>((_resolve, reject) => { timer = this.clock.setTimeout(() => reject(new TimeoutError("The live bus connection did not answer")), this.timings.connectTimeoutMs) })
     try { return await Promise.race([work, limit]) } finally { this.clock.clearTimeout(timer) }
   }
 

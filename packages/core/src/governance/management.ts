@@ -3,6 +3,7 @@
  * pipeline: tenant and actor come from the RequestContext, API-key scopes apply, and the written row commits together with its
  * audit record or not at all.
  */
+import { resolveNumberSetting } from "../domain/settings"
 import { ConfigurationError, ForbiddenError, NotFoundError, RetryablePersistenceError, ValidationError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { RequestContext } from "../domain/requestContext"
@@ -48,6 +49,7 @@ export interface SubjectRequestInput {
 }
 
 const DEFAULT_EXPORT_TTL_MS = 7 * 86_400_000
+const MAX_EXPORT_TTL_MS = 30 * 86_400_000
 const ATTEMPTS = 3
 
 function required(value: unknown, what: string): string {
@@ -124,6 +126,7 @@ export function createGovernanceManagement(options: GovernanceManagementOptions)
     })
   }
 
+  const exportTtlMs = resolveNumberSetting("Governance exportTtlMs", { default: DEFAULT_EXPORT_TTL_MS, min: 1, max: MAX_EXPORT_TTL_MS }, options.exportTtlMs)
   const holdAudit = (hold: LegalHold) => ({ kind: hold.target.kind, reason: hold.releaseReason ?? hold.reason })
 
   return Object.freeze({
@@ -153,7 +156,7 @@ export function createGovernanceManagement(options: GovernanceManagementOptions)
     async requestExport(request: RequestContext, input: SubjectRequestInput & { readonly full?: boolean }): Promise<GovernanceRequest> {
       const full = input.full === true
       const progress: ExportProgress = { step: 0, full, parts: [] }
-      return open("export", full ? "governance.export.full" : "governance.export", request, input, progress, options.exportTtlMs ?? DEFAULT_EXPORT_TTL_MS)
+      return open("export", full ? "governance.export.full" : "governance.export", request, input, progress, exportTtlMs)
     },
     async requestErasure(request: RequestContext, input: SubjectRequestInput): Promise<GovernanceRequest> {
       return open("erasure", "governance.erase", request, input, emptyErasureProgress())

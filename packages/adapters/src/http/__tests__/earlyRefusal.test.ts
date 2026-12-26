@@ -5,7 +5,7 @@ import { createFetchHandler } from "../../fetch"
 import { createHonoHandler } from "../../hono"
 import { Hono } from "hono"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { allowUnrestricted } from "./allowUnrestricted"
 import { MODULE, testPersistence, type WriteHandlerArgs } from "./writeHandlerHarness"
@@ -31,7 +31,7 @@ function build(options: {
   action?: string
   scope?: WriteHandlerArgs["scope"]
   rateLimit?: WriteHandlerArgs["rateLimit"]
-  bodyMaxBytes?: number
+  maxBodyBytes?: number
   limited?: boolean
 } = {}) {
   const execute = vi.fn(async () => ({ ok: true }))
@@ -44,18 +44,18 @@ function build(options: {
     ...options.deps,
   }
   const inputs: unknown[] = []
-  const handler = createFrameworkWriteHandler({
-    adapterDeps: deps,
+  const handler = createWriteRoute({
+    adapterDeps: { ...deps, getRateLimitStore: async () => ({ incrementAtomically: async () => ({ count: options.limited ? 100 : 1, resetAt: Date.now() + 1000 }) }) as never },
     requestNormalization: options.normalization ?? session(),
     scope: options.scope ?? { scope: "platform" },
     moduleKey: MODULE,
     action: options.action ?? "create",
     ...(options.action === "approve" ? { routeKey: "create" } : {}),
-    validation: { body: z.object({ value: z.string() }), ...(options.bodyMaxBytes === undefined ? {} : { bodyMaxBytes: options.bodyMaxBytes }) },
+    validation: { body: z.object({ value: z.string() }), ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }) },
     skipCapabilityCheck: true,
     createPersistence: () => testPersistence(),
     runtimeCapabilities: { deferredExecution: true, cache: true },
-    ...(options.rateLimit ? { rateLimit: options.rateLimit, getRateLimitStore: async () => ({ incrementAtomically: async () => ({ count: options.limited ? 100 : 1, resetAt: Date.now() + 1000 }) }) as never } : {}),
+    ...(options.rateLimit ? { rateLimit: options.rateLimit } : {}),
     definition: { key: `${MODULE}.create`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted, atomicity: { kind: "standard", mode: "required" }, execute } as never,
     resolveInput: async ({ validated }) => { inputs.push(validated.validatedBody); return {} },
   })
@@ -105,7 +105,7 @@ describe("refusals that need no body", () => {
 
   it("refuses a declared length above the limit from the header, before any step sees the request", async () => {
     const resolveTrustedSession = vi.fn(async () => undefined)
-    const { handler, assertValidCsrf } = build({ normalization: { ...session(), resolveTrustedSession }, bodyMaxBytes: 4 })
+    const { handler, assertValidCsrf } = build({ normalization: { ...session(), resolveTrustedSession }, maxBodyBytes: 4 })
     const { request, pulled } = untouchable({ "content-length": "999" })
     expect((await handler(request)).status).toBe(413)
     expect(pulled).not.toHaveBeenCalled()
@@ -144,7 +144,7 @@ describe("steps that read the body", () => {
 
   it("bounds the body before a declared resolver sees it", async () => {
     const read = vi.fn(async () => ({ token: "t-1" }))
-    const { handler } = build({ normalization: bodySession(read, true), bodyMaxBytes: 4 })
+    const { handler } = build({ normalization: bodySession(read, true), maxBodyBytes: 4 })
     expect((await handler(json({ value: "ok" }))).status).toBe(413)
     expect(read).not.toHaveBeenCalled()
   })
@@ -260,7 +260,7 @@ describe.each([
   it.each(reads)("stops %s at the route's limit when no length is declared", async (_read, read) => {
     const failure = vi.fn()
     const assertValidCsrf = async (request: Request) => { try { await read(request) } catch (error) { failure(error); throw error } }
-    const { handler, execute } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 20 })
+    const { handler, execute } = build({ deps: { assertValidCsrf }, maxBodyBytes: 20 })
     const { request, pulled } = streamedBody(1000)
     const response = await run(handler, request)
     expect(response.status).toBe(413)
@@ -271,7 +271,7 @@ describe.each([
 
   it("is not called for a declared length above the limit", async () => {
     const assertValidCsrf = vi.fn(async (request: Request) => { await request.clone().text() })
-    const { handler } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 20 })
+    const { handler } = build({ deps: { assertValidCsrf }, maxBodyBytes: 20 })
     const { request, pulled } = streamedBody(1000, { "content-length": "8000" })
     expect((await run(handler, request)).status).toBe(413)
     expect(assertValidCsrf).not.toHaveBeenCalled()
@@ -279,7 +279,7 @@ describe.each([
   })
 
   it("still refuses when the check swallows the failure", async () => {
-    const { handler, execute } = build({ deps: { assertValidCsrf: async (request: Request) => { await request.clone().text().catch(() => "") } }, bodyMaxBytes: 20 })
+    const { handler, execute } = build({ deps: { assertValidCsrf: async (request: Request) => { await request.clone().text().catch(() => "") } }, maxBodyBytes: 20 })
     expect((await run(handler, streamedBody(1000).request)).status).toBe(413)
     expect(execute).not.toHaveBeenCalled()
   })
@@ -287,11 +287,18 @@ describe.each([
   it("leaves a body within the limit intact, on the same request object", async () => {
     const seen: Request[] = []
     const assertValidCsrf = async (request: Request) => { seen.push(request); await request.clone().text() }
-    const { handler, inputs } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 64 })
+    const { handler, inputs } = build({ deps: { assertValidCsrf }, maxBodyBytes: 64 })
     const original = new Request("https://example.test/items", { method: "POST", headers: { "content-type": "application/json" }, body: new Response(JSON.stringify({ value: "ok" })).body, duplex: "half" } as RequestInit)
     expect((await run(handler, original)).status).toBe(200)
     expect(seen).toEqual([original])
     expect(seen[0]).toBe(original)
     expect(inputs).toEqual([{ value: "ok" }])
+  })
+})
+
+describe("the body limit of one route", () => {
+  it("is refused at startup when it would not limit anything", () => {
+    for (const maxBodyBytes of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1.5, 2 ** 26 + 1]) expect(() => build({ maxBodyBytes })).toThrow(/validation\.maxBodyBytes must be a whole number from 1 to 67108864 \(default 1048576\).*Fix:/)
+    for (const maxBodyBytes of [1, 2 ** 26]) expect(() => build({ maxBodyBytes })).not.toThrow()
   })
 })

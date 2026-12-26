@@ -6,7 +6,7 @@ import type { TransactionRetryConfig } from "./transactionRetry"
 import type { AuditFieldClassifications, AuditValueLimits } from "../events/durability/audit"
 import type { AuditReasonConfig } from "../events/durability/auditReason"
 import type { OperationDataAccessDeclaration } from "./operationResources"
-import type { AuthorizedExecutionPlan } from "../security"
+import type { AuthorizedExecutionPlan } from "../security/authorizedExecutionPlan"
 import type { OperationApprovalConfig } from "./approvalDefinition"
 
 export type MaybePromise<T> = T | Promise<T>

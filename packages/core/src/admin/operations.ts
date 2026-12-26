@@ -1,4 +1,6 @@
-import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError, executionScopesEqual, type ExecutionScope, type RequestContext } from "../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../domain/errors"
+import { executionScopesEqual, type ExecutionScope } from "../domain/executionScope"
+import type { RequestContext } from "../domain/requestContext"
 import { freezeRequestContext } from "../domain/requestContext"
 import { validateAdminPage } from "../domain/adminPaging"
 import { sequenceRetentionCutoff } from "../sequence/retention"
@@ -13,9 +15,10 @@ import { createExecutionDeadline, type ExecutionDeadline, type IoContext } from 
 import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
 import type { AtomicBatchPreparationContext, OperationDefinition } from "../operation/operationDefinition"
-import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
+import type { AtomicBatchCommand } from "../persistence/atomicBatchCommands"
+import type { PersistenceProvider } from "../persistence/provider"
 import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, SCHEMA_ADMIN_IO, checkJobPorts, checkOutboxPorts, checkSchemaPorts, checkSequencePorts, checkTemporalPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminSchemaPorts, type AdminSequencePorts, type AdminTemporalPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
-import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
+import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, SchemaRequest, WorkflowView } from "./types"
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, isDryRun, parseAdminAction } from "./validate"
 import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
 import { jobView, outboxView, workflowView } from "./views"
@@ -169,11 +172,13 @@ function outboxPorts(config: OperationsConfig, run: Run): AdminOutboxPorts { ret
 
 function schemaPorts(config: OperationsConfig): AdminSchemaPorts { return checkSchemaPorts(config.schema ?? noPorts("schema")) }
 
+const schemaRequest = (action: SchemaRequest): SchemaRequest => (action.domains === undefined ? {} : { domains: action.domains })
+
 const handlers: Handlers = {
   // The migrator runs on a connection of its own, so a schema change never joins the operation's transaction. The audit record of
   // `schema.apply` is written after the change, in the operation's transaction (see docs/reference/cli.md, "Audit").
-  async "schema.status"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).status() },
-  async "schema.apply"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).apply() },
+  async "schema.status"(action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).status(schemaRequest(action)) },
+  async "schema.apply"(action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).apply(schemaRequest(action)) },
   async "jobs.list"(action, config, run) {
     const ports = jobPorts(config, run)
     const page = validateAdminPage(action)

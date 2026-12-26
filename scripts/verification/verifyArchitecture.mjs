@@ -1,7 +1,8 @@
-import { build } from "esbuild"
 import ts from "typescript"
 import { access, readdir, readFile } from "node:fs/promises"
 import { dirname, extname, join, relative, resolve } from "node:path"
+import { BUDGET_FILE, budgetFailures, indexImportFailures, loadedCounts, moduleGraph, publicEntries } from "./loadedFiles.mjs"
+import { STANDALONE_BUNDLES, bundledFiles, foreignDomainFailures } from "./standaloneBundles.mjs"
 
 const root = process.cwd()
 const coreRoot = resolve("packages/core/src")
@@ -66,46 +67,9 @@ for (const forbidden of ["cache", "persistence", "query", "events", "workflow", 
 }
 
 const sourceFiles = await files(coreRoot, (path) => path.endsWith(".ts") && !path.includes(`${join("__tests__", "")}`) && !path.endsWith(".test.ts"))
-const sourceSet = new Set(sourceFiles.map((path) => resolve(path)))
-const graph = new Map()
-const completeGraph = new Map()
-for (const path of sourceFiles) {
-  const source = await readFile(path, "utf8")
-  const dependencies = []
-  const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const runtimeSpecifiers = []
-  const allSpecifiers = []
-  for (const statement of parsed.statements) {
-    if (ts.isImportDeclaration(statement) && typeof statement.moduleSpecifier.text === "string") {
-      allSpecifiers.push(statement.moduleSpecifier.text)
-      const clause = statement.importClause
-      const named = clause?.namedBindings
-      const typeOnly = clause?.isTypeOnly || (named && ts.isNamedImports(named) && named.elements.every((item) => item.isTypeOnly))
-      if (!typeOnly) runtimeSpecifiers.push(statement.moduleSpecifier.text)
-    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && typeof statement.moduleSpecifier.text === "string" && !statement.isTypeOnly) {
-      runtimeSpecifiers.push(statement.moduleSpecifier.text)
-      allSpecifiers.push(statement.moduleSpecifier.text)
-    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && typeof statement.moduleSpecifier.text === "string") {
-      allSpecifiers.push(statement.moduleSpecifier.text)
-    }
-  }
-  for (const specifier of runtimeSpecifiers.filter((value) => /^\.{1,2}\//.test(value))) {
-    const base = resolve(dirname(path), specifier)
-    const candidates = [base, `${base}.ts`, join(base, "index.ts")]
-    const target = candidates.find((candidate) => sourceSet.has(candidate))
-    if (target) dependencies.push(target)
-  }
-  graph.set(resolve(path), dependencies)
-  const completeDependencies = []
-  for (const specifier of allSpecifiers.filter((value) => /^\.{1,2}\//.test(value))) {
-    const normalized = specifier.replace(/\.js$/, "")
-    const base = resolve(dirname(path), normalized)
-    const candidates = [base, `${base}.ts`, join(base, "index.ts")]
-    const target = candidates.find((candidate) => sourceSet.has(candidate))
-    if (target) completeDependencies.push(target)
-  }
-  completeGraph.set(resolve(path), completeDependencies)
-}
+const sources = new Map(await Promise.all(sourceFiles.map(async (path) => [resolve(path), await readFile(path, "utf8")])))
+const sourceSet = new Set(sources.keys())
+const { runtime: graph, complete: completeGraph } = moduleGraph(sources)
 const visiting = new Set(), visited = new Set(), stack = []
 function walk(node) {
   if (visiting.has(node)) {
@@ -119,8 +83,10 @@ function walk(node) {
   stack.pop(); visiting.delete(node); visited.add(node)
 }
 for (const node of graph.keys()) walk(node)
+failures.push(...indexImportFailures(completeGraph, coreRoot))
+failures.push(...budgetFailures(loadedCounts(graph, publicEntries(coreManifest, coreRoot)), JSON.parse(await readFile(BUDGET_FILE, "utf8"))))
 
-const publicRoots = Object.values(coreManifest.exports).map(entry => resolve("packages/core/src", entry.default.replace(/^\.\/dist\//, "").replace(/\.js$/, ".ts")))
+const publicRoots = publicEntries(coreManifest, coreRoot).map(([, entry]) => entry)
 const reachable = new Set()
 function markReachable(node) {
   if (reachable.has(node)) return
@@ -185,20 +151,9 @@ async function auditPackageOrphans(packageDirectory, manifest) {
 await auditPackageOrphans("packages/adapters", adapterManifest)
 await auditPackageOrphans("packages/testing", testingManifest)
 
-const fixtures = ["cache", "rate-limit", "telemetry", "quota", "object-store", "persistence", "cache-telemetry", "rate-limit-telemetry", "query-persistence"]
-const unrelated = {
-  cache: ["workflow", "execution/dispatcher", "query/", "objectStore", "rateLimit", "persistence/"],
-  "rate-limit": ["workflow", "execution/dispatcher", "query/", "objectStore", "cache.ts", "persistence/"],
-  telemetry: ["workflow", "execution/dispatcher", "query/", "objectStore", "cache.ts", "rateLimit", "persistence/"],
-  quota: ["workflow", "execution/dispatcher", "query/", "objectStore", "cache.ts", "rateLimit", "persistence/"],
-  "object-store": ["workflow", "execution/dispatcher", "query/", "cache.ts", "rateLimit", "persistence/"],
-  persistence: ["workflow", "execution/dispatcher", "objectStore", "cache.ts", "rateLimit"],
-}
-for (const fixture of fixtures) {
-  const fixturePath = resolve(`packages/testing/fixtures/consumption/${fixture}.ts`)
-  const result = await build({ absWorkingDir: root, alias: { core: coreRoot }, stdin: { contents: await readFile(fixturePath, "utf8"), resolveDir: root, sourcefile: `consumption/${fixture}.ts`, loader: "ts" }, bundle: true, format: "esm", platform: "neutral", treeShaking: true, write: false, metafile: true, logLevel: "silent" })
-  const inputs = Object.keys(result.metafile.inputs).join("\n").replaceAll("\\", "/")
-  for (const marker of unrelated[fixture] ?? []) if (inputs.includes(marker)) failures.push(`${fixture} bundle includes unrelated ${marker}`)
+for (const [fixture, allowed] of Object.entries(STANDALONE_BUNDLES)) {
+  const contents = await readFile(`packages/testing/fixtures/consumption/${fixture}.ts`, "utf8")
+  failures.push(...foreignDomainFailures(fixture, await bundledFiles(contents, coreRoot), allowed))
 }
 
 const registry = await readFile("packages/core/src/serialization/formatRegistry.ts", "utf8")
@@ -213,5 +168,5 @@ if (failures.length) {
   console.error(`architecture verification failed:\n${[...new Set(failures)].sort().map((item) => `- ${item}`).join("\n")}`)
   process.exitCode = 1
 } else {
-  console.log(`architecture verified: ${sourceFiles.length} core modules, ${fixtures.length} standalone bundles, zero cycles or obsolete package identities`)
+  console.log(`architecture verified: ${sourceFiles.length} core modules, ${Object.keys(STANDALONE_BUNDLES).length} standalone bundles, zero cycles or obsolete package identities`)
 }

@@ -1,41 +1,19 @@
-import { ConfigurationError } from "../domain"
+import { assertSettings } from "../domain/settings"
+import { QUERY_LIMIT_RULES } from "./queryLimitRules"
+import { ConfigurationError } from "../domain/errors"
 import { durableFieldBindings } from "../persistence/durableFields"
 import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
 import type { CrudRouteKey, EntityDefinitionInput, EntityRouteConfig } from "./defineEntity"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
+import { assertEntityGateSetting, assertRouteFlagSetting, assertRouteQuotaSetting } from "./routeGates"
 import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { assertCapabilityConfigValid, resolveCapabilityKey } from "./capabilityCheck"
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
-import { DEFAULT_MAX_SEARCHABLE_COLUMNS, DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
 import { validateRelationDeclarations } from "./relations"
 import { assertEntityReadConsistency } from "./readConsistencyPolicy"
 import { assertEntityPublicRead } from "./publicRead"
 import { assertEntityPagination } from "./pagination"
 import { assertEntityListRead } from "./listRead"
-
-/** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
-const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
-  ...Object.keys(DEFAULT_QUERY_BUDGET),
-  "maxSearchableColumns",
-  "minSearchChars",
-  "maxOffset",
-  "maxCount",
-])
-
-export function assertEntityQueryLimits(entityName: string, limits: unknown): void {
-  if (limits === undefined) return
-  if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
-    throw new ConfigurationError(`Entity "${entityName}" has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }.`)
-  }
-  for (const [name, value] of Object.entries(limits)) {
-    if (!ENTITY_QUERY_LIMIT_KEYS.has(name)) {
-      throw new ConfigurationError(`Entity "${entityName}" declares unknown query limit "${name}". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).`)
-    }
-    if (!Number.isSafeInteger(value) || (value as number) <= 0) {
-      throw new ConfigurationError(`Entity "${entityName}" query limit "${name}" is not a positive safe integer. Fix: set it to a whole number of at least 1.`)
-    }
-  }
-}
 
 function routeRequires(route: CrudRouteKey, routes: EntityRouteConfig) {
   return routes[route] !== false
@@ -288,8 +266,11 @@ export function validateEntity<
     if (!["list", "detail", "create", "update", "delete"].includes(route)) {
       throw new ConfigurationError(`Entity "${entityName}" configures a rate limit for an unknown route. Fix: use list, detail, create, update or delete.`)
     }
-    validateRateLimit(config, entityName, route)
+    assertRateLimitSetting(`Entity "${entityName}"`, route, config)
+    assertRateLimitKeys(`Entity "${entityName}"`, route, config)
   }
+  if (input.flag !== undefined) assertEntityGateSetting(`Entity "${entityName}"`, "flag", "key", input.flag, assertRouteFlagSetting)
+  if (input.quota !== undefined) assertEntityGateSetting(`Entity "${entityName}"`, "quota", "name", input.quota, assertRouteQuotaSetting)
 
   if (input.entity.tenantField && input.entityScope.kind !== "tenant") {
     throw new ConfigurationError(
@@ -335,17 +316,12 @@ export function validateEntity<
       throw new ConfigurationError(`Entity "${entityName}" audit configuration has an unknown classification for "${field}". Fix: use include, mask, omit or reveal.`)
     }
   }
-  assertEntityQueryLimits(entityName, input.queryLimits)
+  assertSettings(`Entity "${entityName}" queryLimits`, QUERY_LIMIT_RULES, input.queryLimits)
   if (input.searchStrategy && !["contains", "prefix", "fullText"].includes(input.searchStrategy.kind)) {
     throw new ConfigurationError(`Entity "${entityName}" has an unknown search strategy. Fix: use kind "contains", "prefix" or "fullText".`)
   }
   if (input.searchStrategy?.kind === "fullText" && !input.searchStrategy.portKey?.trim()) {
     throw new ConfigurationError(`Entity "${entityName}" uses fullText search without a SearchPort key, so no provider can be bound. Fix: set searchStrategy.portKey to the key of a registered SearchPort.`)
-  }
-
-  const searchColumnCap = input.queryLimits?.maxSearchableColumns ?? DEFAULT_MAX_SEARCHABLE_COLUMNS
-  if (input.searchStrategy?.kind !== "fullText" && (input.searchableColumns?.length ?? 0) > searchColumnCap) {
-    throw new ConfigurationError(`Entity "${entityName}" declares ${input.searchableColumns!.length} searchableColumns, more than the ${searchColumnCap} one search may fan out over, so every search would be refused. Fix: declare at most ${searchColumnCap} searchableColumns, raise queryLimits.maxSearchableColumns, or use a fullText searchStrategy.`)
   }
 
   if (input.cache !== false && input.cache !== undefined && (!input.cache.tag || !input.cache.keyPrefix)) {
@@ -446,27 +422,36 @@ function validateCrudLifecycle(
   }
 }
 
-function validateRateLimit(config: RateLimitConfig, entityName: string, route: string): void {
+const RATE_LIMIT_KEYS: readonly string[] = ["max", "timeWindow", "algorithm", "cost", "consistency", "failureMode"]
+
+/** Refuses a misspelt key of a CRUD route's rate limit, which would silently not apply. */
+export function assertRateLimitKeys(subject: string, route: string, config: object): void {
+  const unknown = Object.keys(config).find((key) => !RATE_LIMIT_KEYS.includes(key))
+  if (unknown !== undefined) throw new ConfigurationError(`${subject} rate limit for ${route} has the unknown setting "${unknown}", which would have no effect. Fix: remove it, or use one of ${RATE_LIMIT_KEYS.join(", ")}.`)
+}
+
+/** Checks one route's rate limit. `subject` names who declares it, as in `Entity "order"`. */
+export function assertRateLimitSetting(subject: string, route: string, config: RateLimitConfig): void {
   if (!config || !Number.isInteger(config.max) || config.max <= 0) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid max. Fix: set max to a positive integer.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid max. Fix: set max to a positive integer.`)
   }
   const consistency = (config as RateLimitPolicy).consistency
   if (consistency !== "atomic" && consistency !== "best-effort") {
-    throw new ConfigurationError(`Entity "${entityName}" must declare rate-limit consistency for ${route}.`)
+    throw new ConfigurationError(`${subject} must declare rate-limit consistency for ${route}.`)
   }
   if (config.algorithm !== undefined && !(["fixed-window", "sliding-window", "token-bucket"] as const).includes(config.algorithm)) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.`)
   }
   if (config.cost !== undefined && (!Number.isSafeInteger(config.cost) || config.cost <= 0)) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid cost. Fix: set cost to a positive safe integer.`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid cost. Fix: set cost to a positive safe integer.`)
   }
   if (typeof config.timeWindow === "number") {
     if (!Number.isFinite(config.timeWindow) || config.timeWindow <= 0) {
-      throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
+      throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
     }
     return
   }
   if (typeof config.timeWindow !== "string" || !/^[1-9]\d*\s*(second|seconds|minute|minutes|hour|hours)$/.test(config.timeWindow.trim().toLowerCase())) {
-    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
+    throw new ConfigurationError(`${subject} rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
   }
 }

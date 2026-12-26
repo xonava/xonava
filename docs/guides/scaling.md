@@ -1,6 +1,6 @@
 # Scaling to several processes
 
-How to run a Xonava application as more than one process: web servers behind a load balancer, workers, or both. The framework keeps what must be shared in the database (and, for the cache, in the store you give it), so processes do not talk to each other. This guide lists what they must agree on, what stays per process, and how to replace them without losing work. It gives no throughput figures; measure your own application, and see [performance settings](../reference/performance-settings.md) for each knob.
+How to run a Xonava application as more than one process: web servers behind a load balancer, workers, or both. The framework keeps what must be shared in the database (and, for the cache, in the store you give it), so processes do not talk to each other. This guide lists what they must agree on, what stays per process, and how to replace them without losing work. It gives no throughput figures; measure your own application, and see [settings](../reference/settings.md) for each knob.
 
 ## What every process needs
 

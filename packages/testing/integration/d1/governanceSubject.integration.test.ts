@@ -3,7 +3,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import {
-  createDrizzleD1AuditChain, createDrizzleD1GovernanceRequestStore, createDrizzleD1GovernanceScrubber, registerD1GovernanceEntities, createDrizzleD1LegalHoldStore, createDrizzleD1SubjectKeyStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry,
+  createDrizzleD1AuditChain, createDrizzleD1GovernanceRequestStore, createDrizzleD1GovernanceScrubber, d1GovernanceScrubTables, registerD1GovernanceEntities, createDrizzleD1LegalHoldStore, createDrizzleD1SubjectKeyStore, createDrizzlePersistenceProvider, DrizzleEntityRegistry,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { temporaryD1Fixture } from "./database.js"
@@ -36,7 +36,7 @@ describe("D1 subject export, erasure and retention", () => {
       holds: createDrizzleD1LegalHoldStore(db, tables.governanceHolds),
       requests: createDrizzleD1GovernanceRequestStore(db, tables.governanceRequests),
       keys: createDrizzleD1SubjectKeyStore(db, tables.governanceSubjectKeys),
-      scrubber: (auditKeyring) => createDrizzleD1GovernanceScrubber(db, { audit: tables.auditRecords, outbox: tables.outboxEvents, idempotency: tables.idempotencyReceipts, jobs: tables.jobs, temporalHeads: tables.temporalHeads, temporalRevisions: tables.temporalRevisions, temporalSnapshots: tables.temporalSnapshots }, { auditKeyring }),
+      scrubber: (auditKeyring) => createDrizzleD1GovernanceScrubber(db, d1GovernanceScrubTables(tables), { auditKeyring }),
       chain: (keyring) => createDrizzleD1AuditChain({ db: db as never, table: tables.auditRecords, markers: tables.auditChainMarkers, keyring } as never),
       insert: async (table, row) => { await db.insert(inserts[table]).values(row as never) },
       dump: async () => JSON.stringify(await Promise.all((await names()).map(async (name) => (await raw.prepare(`SELECT * FROM "${name}"`).all()).results))),

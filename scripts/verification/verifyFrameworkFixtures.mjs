@@ -1,18 +1,21 @@
 import { access, readdir, readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
 const required = [
-  "packages/testing/fixtures/postgres/migrations/0001_framework.sql",
-  "packages/testing/fixtures/postgres/migrations/0002_workflow_signal_buffering.sql",
   "packages/testing/fixtures/postgres/bootstrap.ts",
+  "packages/testing/fixtures/postgres/suite-tables.sql",
+  "packages/testing/fixtures/postgres/old-chain/catalog.json",
+  "packages/testing/fixtures/postgres/old-chain/schema.sql",
   "packages/testing/fixtures/postgres/reset.ts",
-  "packages/testing/fixtures/d1/migrations/0001_framework.sql",
-  "packages/testing/fixtures/d1/migrations/0002_workflow_signal_buffering.sql",
   "packages/testing/fixtures/d1/bootstrap.ts",
+  "packages/testing/fixtures/d1/suite-tables.sql",
+  "packages/testing/fixtures/d1/old-chain/catalog.json",
+  "packages/testing/fixtures/d1/old-chain/schema.sql",
   "packages/testing/fixtures/d1/reset.ts",
-  "packages/testing/fixtures/mysql/migrations/0001_framework.sql",
-  "packages/testing/fixtures/mysql/migrations/0002_workflow_signal_buffering.sql",
-  "packages/testing/fixtures/mysql/migrations/0003_schedule_next_run_nullable.sql",
-  "packages/testing/fixtures/mysql/migrations/0006_byte_exact_identifiers.sql",
   "packages/testing/fixtures/mysql/bootstrap.ts",
+  "packages/testing/fixtures/mysql/suite-tables.sql",
+  "packages/testing/fixtures/mysql/old-chain/catalog.json",
+  "packages/testing/fixtures/mysql/old-chain/schema.sql",
+  "packages/testing/integration/shared/tableUses.ts",
   "packages/testing/integration/pg/repository.integration.test.ts",
   "packages/testing/integration/pg/transaction.integration.test.ts",
   "packages/testing/integration/pg/durability.integration.test.ts",
@@ -40,36 +43,19 @@ for (const path of required) {
   const source = await readFile(new URL(`../../${path}`, import.meta.url), "utf8")
   if (/apps\//i.test(source)) throw new Error(`consumer import detected in ${path}`)
 }
-// Every migration file on disk must be listed, in order, by its database's fixture bootstrap (a forgotten entry leaves fixtures behind the deployed schema).
-const migrationLists = [
-  ["postgres", "packages/testing/fixtures/postgres/schema.ts", "POSTGRES_FIXTURE_MIGRATIONS"],
-  ["d1", "packages/testing/fixtures/d1/schema.ts", "D1_FIXTURE_MIGRATIONS"],
-  ["mysql", "packages/testing/fixtures/mysql/bootstrap.ts", "MYSQL_FIXTURE_MIGRATIONS"],
-]
-for (const [database, file, constant] of migrationLists) {
-  const source = await readFile(new URL(`../../${file}`, import.meta.url), "utf8")
-  const listed = new RegExp(`${constant}\\s*=\\s*\\[([^\\]]*)\\]`).exec(source)?.[1]?.match(/"[^"]+\.sql"/g)?.map((name) => name.slice(1, -1))
-  const onDisk = (await readdir(new URL(`../../packages/testing/fixtures/${database}/migrations/`, import.meta.url))).filter((name) => name.endsWith(".sql")).sort()
-  if (!listed || JSON.stringify(listed) !== JSON.stringify(onDisk)) throw new Error(`${constant} (${JSON.stringify(listed)}) does not match the ${database} migration files (${JSON.stringify(onDisk)})`)
-}
-// The migrations published in @xonava/adapters must be copies of the fixture migrations (same file set). Every file is byte-identical
-// except mysql/0001_framework.sql: the fixture re-applies it on every run and so resets seven tables with `DROP TABLE IF EXISTS`,
-// which a production migration must never do. Its published copy is the fixture text with exactly this rewrite and nothing else:
-// the header comment below is prepended, every `DROP TABLE IF EXISTS <t>;` line is removed, and the `CREATE TABLE <t>` that
-// followed becomes `CREATE TABLE IF NOT EXISTS <t>`.
-const MYSQL_0001_HEADER = "-- Reference migration: the @xonava/testing fixture migration without the fixture's table resets (no table drops; every CREATE TABLE is IF NOT EXISTS), so it is safe to re-run.\n"
-const publishedMysql0001 = (fixtureSource) => MYSQL_0001_HEADER + fixtureSource.replace(/^DROP TABLE IF EXISTS \w+;\r?\n/gm, "").replace(/^CREATE TABLE (?!IF NOT EXISTS )/gm, "CREATE TABLE IF NOT EXISTS ")
-for (const database of ["postgres", "mysql", "d1"]) {
-  const fixtureDirectory = new URL(`../../packages/testing/fixtures/${database}/migrations/`, import.meta.url)
-  const publishedDirectory = new URL(`../../packages/adapters/migrations/${database}/`, import.meta.url)
-  const fixtureFiles = (await readdir(fixtureDirectory)).sort()
-  const publishedFiles = (await readdir(publishedDirectory)).sort()
-  if (JSON.stringify(fixtureFiles) !== JSON.stringify(publishedFiles)) throw new Error(`packages/adapters/migrations/${database} files (${JSON.stringify(publishedFiles)}) differ from the fixture migrations (${JSON.stringify(fixtureFiles)}); copy them from packages/testing/fixtures/${database}/migrations`)
-  for (const name of fixtureFiles) {
-    const [fixture, published] = await Promise.all([readFile(new URL(name, fixtureDirectory), "utf8"), readFile(new URL(name, publishedDirectory), "utf8")])
-    if (/\b(?:DROP\s+TABLE|TRUNCATE)\b/i.test(published.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n"))) throw new Error(`packages/adapters/migrations/${database}/${name} contains DROP TABLE or TRUNCATE; a published migration must never destroy data`)
-    const expected = database === "mysql" && name === "0001_framework.sql" ? publishedMysql0001(fixture) : fixture
-    if (published !== expected) throw new Error(`packages/adapters/migrations/${database}/${name} differs from ${database === "mysql" && name === "0001_framework.sql" ? "the fixture with the documented no-DROP rewrite applied" : `packages/testing/fixtures/${database}/migrations/${name}`}; regenerate the published copy from the fixture`)
+// Every migration file on disk must be listed by its database's schema module, and the other way round. A published migration never
+// destroys data, and records its domain and itself.
+const migrationLists = [["postgres", "pg", "PG"], ["mysql", "mysql", "MYSQL"], ["d1", "d1", "D1"]]
+for (const [database, dialect, constant] of migrationLists) {
+  const source = await readFile(new URL(`../../packages/adapters/src/drizzle-${dialect}/schema/frameworkSchema.ts`, import.meta.url), "utf8")
+  const listed = new RegExp(`${constant}_FRAMEWORK_MIGRATIONS[^=]*=\\s*Object\\.freeze\\(\\[([^\\]]*)\\]`).exec(source)?.[1]?.match(/"[^"]+"/g)?.map((name) => name.slice(1, -1))
+  const directory = new URL(`../../packages/adapters/migrations/${database}/`, import.meta.url)
+  const onDisk = (await readdir(fileURLToPath(directory), { recursive: true })).filter((name) => name.endsWith(".sql")).map((name) => name.slice(0, -4).replaceAll("\\", "/"))
+  if (!listed || JSON.stringify([...listed].sort()) !== JSON.stringify([...onDisk].sort())) throw new Error(`${constant}_FRAMEWORK_MIGRATIONS (${JSON.stringify(listed)}) does not match the files in packages/adapters/migrations/${database} (${JSON.stringify(onDisk)})`)
+  for (const id of listed) {
+    const sql = (await readFile(new URL(`${id}.sql`, directory), "utf8")).split("\n").filter((line) => !line.trim().startsWith("--")).join("\n")
+    if (/\b(?:DROP\s+TABLE|TRUNCATE)\b/i.test(sql)) throw new Error(`packages/adapters/migrations/${database}/${id}.sql contains DROP TABLE or TRUNCATE; a published migration must never destroy data`)
+    for (const record of [id.split("/")[0], id]) if (!sql.includes(`'${record}'`)) throw new Error(`packages/adapters/migrations/${database}/${id}.sql does not record ${record} in the schema version table`)
   }
 }
 const rootPackage = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"))

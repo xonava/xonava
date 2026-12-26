@@ -34,8 +34,8 @@ interface Wanted { readonly what: string; readonly name: string; readonly statem
 /** One index to look for, and the table it is on: `schema` only when the statement or the configuration names one. */
 export interface IndexTarget { readonly name: string; readonly table: string; readonly schema?: string }
 
-export function frameworkIndexTargets(dialect: DatabaseInspector["dialect"], schema?: string): readonly IndexTarget[] {
-  return [...frameworkIndexTables(MIGRATION_DIALECT[dialect])].map(([name, table]) => ({ name, table, ...(schema === undefined ? {} : { schema }) }))
+export function frameworkIndexTargets(dialect: DatabaseInspector["dialect"], schema?: string, domains?: readonly string[]): readonly IndexTarget[] {
+  return [...frameworkIndexTables(MIGRATION_DIALECT[dialect], domains)].map(([name, table]) => ({ name, table, ...(schema === undefined ? {} : { schema }) }))
 }
 
 /**
@@ -56,9 +56,9 @@ export async function presentIndexes(inspector: DatabaseInspector, targets: read
   return found
 }
 
-export function checkFrameworkIndexes(inspector: DatabaseInspector, names: ReadonlySet<string>): DoctorCheck {
+export function checkFrameworkIndexes(inspector: DatabaseInspector, names: ReadonlySet<string>, domains?: readonly string[]): DoctorCheck {
   const title = "Framework indexes are present"
-  const expected = frameworkIndexNames(MIGRATION_DIALECT[inspector.dialect])
+  const expected = frameworkIndexNames(MIGRATION_DIALECT[inspector.dialect], domains)
   const missing = [...expected].filter(([name]) => !names.has(name))
   if (missing.length === 0) return pass("framework-indexes", title, `all ${expected.size} indexes the shipped migrations create exist`)
   const shown = missing.slice(0, 8).map(([name, migration]) => `${name} (${migration})`).join(", ")

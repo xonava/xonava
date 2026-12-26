@@ -1,6 +1,6 @@
 {
   "name": "@xonava/testing",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Conformance contracts and test kit for verifying server framework adapters against persistence, cache, concurrency, and access-policy guarantees.",
   "keywords": [
     "server",
@@ -124,14 +124,14 @@
     "test:conformance:d1": "vitest run --config vitest.conformance.config.ts conformance/guarantees/d1.conformance.test.ts",
     "test:conformance:libsql": "FRAMEWORK_SQLITE_ENGINE=libsql vitest run --config vitest.conformance.config.ts conformance/guarantees/d1.conformance.test.ts",
     "test:conformance:mysql": "vitest run --config vitest.conformance.config.ts conformance/guarantees/mysql.conformance.test.ts",
-    "test:race:pg": "vitest run --config vitest.integration.config.ts integration/pg/race.integration.test.ts integration/pg/temporal.integration.test.ts integration/pg/sequence.integration.test.ts integration/pg/jobReserveStart.integration.test.ts",
-    "test:race:d1": "vitest run --config vitest.integration.config.ts integration/d1/race.integration.test.ts integration/d1/new-capabilities-race.integration.test.ts integration/d1/jobReserveStart.integration.test.ts",
-    "test:race:libsql": "FRAMEWORK_SQLITE_ENGINE=libsql vitest run --config vitest.integration.config.ts integration/d1/race.integration.test.ts integration/d1/new-capabilities-race.integration.test.ts integration/d1/jobReserveStart.integration.test.ts integration/libsql/processes.integration.test.ts",
-    "test:race:mysql": "vitest run --config vitest.integration.config.ts integration/mysql/race.integration.test.ts integration/mysql/job.integration.test.ts integration/mysql/schedule.integration.test.ts integration/mysql/temporal.integration.test.ts integration/mysql/sequence.integration.test.ts integration/mysql/jobReserveStart.integration.test.ts",
-    "test:crash:pg": "vitest run --config vitest.integration.config.ts crash/pg.crash.test.ts crash/operationBoundary.pg.crash.test.ts crash/jobReserveStart.pg.crash.test.ts crash/gracefulShutdown.pg.crash.test.ts",
-    "test:crash:d1": "vitest run --config vitest.integration.config.ts crash/d1.crash.test.ts crash/operationBoundary.d1.crash.test.ts crash/jobReserveStart.d1.crash.test.ts",
-    "test:crash:libsql": "FRAMEWORK_SQLITE_ENGINE=libsql vitest run --config vitest.integration.config.ts crash/d1.crash.test.ts crash/operationBoundary.d1.crash.test.ts crash/jobReserveStart.d1.crash.test.ts",
-    "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts crash/gracefulShutdown.mysql.crash.test.ts",
+    "test:race:pg": "vitest run --config vitest.integration.config.ts integration/pg/race.integration.test.ts integration/pg/temporal.integration.test.ts integration/pg/sequence.integration.test.ts integration/pg/quotaStoreDifferential.integration.test.ts integration/pg/jobReserveStart.integration.test.ts",
+    "test:race:d1": "vitest run --config vitest.integration.config.ts integration/d1/race.integration.test.ts integration/d1/new-capabilities-race.integration.test.ts integration/d1/quotaStoreDifferential.integration.test.ts integration/d1/jobReserveStart.integration.test.ts",
+    "test:race:libsql": "FRAMEWORK_SQLITE_ENGINE=libsql vitest run --config vitest.integration.config.ts integration/d1/race.integration.test.ts integration/d1/new-capabilities-race.integration.test.ts integration/d1/quotaStoreDifferential.integration.test.ts integration/d1/jobReserveStart.integration.test.ts integration/libsql/processes.integration.test.ts",
+    "test:race:mysql": "vitest run --config vitest.integration.config.ts integration/mysql/race.integration.test.ts integration/mysql/job.integration.test.ts integration/mysql/schedule.integration.test.ts integration/mysql/temporal.integration.test.ts integration/mysql/sequence.integration.test.ts integration/mysql/quotaStoreDifferential.integration.test.ts integration/mysql/jobReserveStart.integration.test.ts",
+    "test:crash:pg": "vitest run --config vitest.integration.config.ts crash/pg.crash.test.ts crash/operationBoundary.pg.crash.test.ts crash/jobReserveStart.pg.crash.test.ts crash/quota.pg.crash.test.ts crash/gracefulShutdown.pg.crash.test.ts",
+    "test:crash:d1": "vitest run --config vitest.integration.config.ts crash/d1.crash.test.ts crash/operationBoundary.d1.crash.test.ts crash/jobReserveStart.d1.crash.test.ts crash/quota.d1.crash.test.ts",
+    "test:crash:libsql": "FRAMEWORK_SQLITE_ENGINE=libsql vitest run --config vitest.integration.config.ts crash/d1.crash.test.ts crash/operationBoundary.d1.crash.test.ts crash/jobReserveStart.d1.crash.test.ts crash/quota.d1.crash.test.ts",
+    "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts crash/quota.mysql.crash.test.ts crash/gracefulShutdown.mysql.crash.test.ts",
     "soak": "vitest run --config vitest.soak.config.ts",
     "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
     "prepack": "npm run build && node ../../scripts/release/packDocs.mjs",
@@ -146,15 +146,15 @@
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "^5.0.5",
-    "@xonava/adapters": "0.14.0",
+    "@xonava/adapters": "0.15.0",
     "drizzle-orm": "0.45.4",
     "esbuild": "0.28.2",
-    "miniflare": "5.20261216.0",
+    "miniflare": "5.20261217.1",
     "mysql2": "^3.27.0",
     "pg": "8.23.1",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@xonava/core": "0.14.0"
+    "@xonava/core": "0.15.0"
   }
 }

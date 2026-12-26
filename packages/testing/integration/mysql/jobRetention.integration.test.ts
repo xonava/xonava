@@ -1,13 +1,9 @@
-import { readFile } from "node:fs/promises"
-import { governanceTablesStatements } from "../shared/governanceTables.js"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlJobProgressStore, DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { defineJobRetentionScenarios } from "../shared/jobRetention.js"
 
 const DATABASE = uniqueMySqlDatabase("job_retention")
@@ -25,14 +21,7 @@ describe("MySQL job retention", () => {
     await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
-    const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
-    for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
-      if (/^CREATE TABLE (?:IF NOT EXISTS )?(jobs|job_executions|job_progress)\b/.test(statement)) await pool.query(statement)
-    }
-    await applyMySqlJobScopeKeyMigration(pool)
-    await applyMySqlJobClaimOrderMigration(pool)
-    await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
-    for (const statement of await governanceTablesStatements("mysql")) await pool.query(statement)
+    await applyShippedMySqlMigrations(pool, ["jobs"])
   })
   afterAll(async () => {
     await pool.end()

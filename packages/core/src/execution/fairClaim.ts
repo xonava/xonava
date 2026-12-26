@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import type { ClaimDueJobsArgs, JobRequester, StoredJob } from "./types"
 
 /**

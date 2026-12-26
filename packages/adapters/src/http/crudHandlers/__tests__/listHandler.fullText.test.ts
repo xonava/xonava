@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError, Predicate, markTrustedPredicate } from "@xonava/core/domain"
 import type { SearchPort, SearchRequest } from "@xonava/core/query"
 import { createListHandler } from "../list"
-import { MODULE_KEY, baseOptions, fakeRepo, persistenceOf, sharedOf, unscopedEntity } from "./crudUnitHarness"
+import { admitReadStub, MODULE_KEY, baseOptions, fakeRepo, persistenceOf, sharedOf, unscopedEntity } from "./crudUnitHarness"
 import { allowAllAbacBundle, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
 
 const spy = vi.hoisted(() => ({ denials: undefined as undefined | { filter: string[]; search: string[]; sort: string[] } }))
@@ -35,9 +35,8 @@ function setup(bound: SearchPort | undefined, extra: Record<string, unknown> = {
   })
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => bundle)),
     buildReadScope: vi.fn(() => ({ filter: readFilter })),
-    enforceReadRateLimit: vi.fn(async () => undefined),
     buildReadTags: vi.fn(() => ["t"]),
     resolveDefaultSort: () => undefined,
   })

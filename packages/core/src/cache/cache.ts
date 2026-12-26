@@ -2,10 +2,13 @@ import { METRIC_LABELS, METRIC_NAMES, recordMetric, type MetricsPort } from "../
 import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
-import { ConfigurationError, ValidationError } from "../domain"
+import { ConfigurationError, ValidationError } from "../domain/errors"
+import { assertOptionNames } from "../domain/settings"
 import { waitForBestEffort } from "../resilience/bestEffort"
 import { exceedsEntryBytes } from "./entrySize"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
+
+const DEFAULT_CACHE_TTL_MS = 120_000
 
 export const MAX_CACHE_KEY_DEPTH = 100
 export const MAX_CACHE_KEY_KEYS = 10_000
@@ -297,8 +300,8 @@ export interface CacheCapabilities {
 
 export interface CacheConfig {
   adapter?: CacheAdapter
-  defaultTtlMs?: number
-  debug?: boolean
+  /** How long a value stays when the call that writes it does not say. */
+  ttlMs?: number
   telemetry?: TelemetryPort | CacheTelemetry
   /** Maximum unresolved, distinct resolver calls retained by this service. New misses fail before invoking the resolver. */
   maxInFlight?: number
@@ -353,9 +356,11 @@ interface InFlightLookup {
   readonly inFlightKey: string
 }
 
+const CACHE_OPTIONS = { adapter: true, ttlMs: true, telemetry: true, maxInFlight: true, correctnessCritical: true, recheckOnHit: true, metrics: true } as const
+
 export class CacheService {
   private adapter: CacheAdapter
-  private defaultTtlMs: number
+  private ttlMs: number
   /**
    * Instance-local deduplication map for in-flight cache resolutions.
    *
@@ -384,9 +389,10 @@ export class CacheService {
   private readonly metrics: MetricsPort | undefined
 
   constructor(config: CacheConfig & { adapter: CacheAdapter }) {
+    assertOptionNames<CacheConfig>("CacheService", CACHE_OPTIONS, config)
     this.adapter = config.adapter
-    this.defaultTtlMs = config.defaultTtlMs ?? 120_000
-    assertPositiveSafeInteger(this.defaultTtlMs, "Cache defaultTtlMs", ConfigurationError)
+    this.ttlMs = config.ttlMs ?? DEFAULT_CACHE_TTL_MS
+    assertPositiveSafeInteger(this.ttlMs, "Cache ttlMs", ConfigurationError)
     this.maxInFlight = config.maxInFlight ?? DEFAULT_MAX_CACHE_IN_FLIGHT
     assertPositiveSafeInteger(this.maxInFlight, "Cache maxInFlight", ConfigurationError)
     this.telemetry = config.telemetry
@@ -423,7 +429,7 @@ export class CacheService {
     assertCacheKey(key)
     assertTags(tags)
     const clearEpoch = this.localClearEpoch
-    const effectiveTtlMs = ttlMs ?? this.defaultTtlMs
+    const effectiveTtlMs = ttlMs ?? this.ttlMs
     assertPositiveSafeInteger(effectiveTtlMs, "Cache TTL", ValidationError)
     const { maxEntryBytes, telemetry = this.telemetry } = options
     if (maxEntryBytes !== undefined) assertPositiveSafeInteger(maxEntryBytes, "Cache maxEntryBytes", ValidationError)
@@ -483,7 +489,7 @@ export class CacheService {
         let nonce = nonceNow.value
         if (nonce === undefined) {
           nonce = crypto.randomUUID()
-          const lifetime = Math.max(effectiveTtlMs, this.defaultTtlMs) * KEY_NONCE_LIFETIMES
+          const lifetime = Math.max(effectiveTtlMs, this.ttlMs) * KEY_NONCE_LIFETIMES
           if (!await this.store(this.keyNonceKey(key), nonce, Math.min(lifetime, Number.MAX_SAFE_INTEGER), telemetry)) return value
           if (stale()) return value
         }
@@ -577,7 +583,7 @@ export class CacheService {
 
   async set<T>(key: string, value: T, ttlMs?: number): Promise<void> {
     assertCacheKey(key)
-    const effectiveTtlMs = ttlMs ?? this.defaultTtlMs
+    const effectiveTtlMs = ttlMs ?? this.ttlMs
     assertPositiveSafeInteger(effectiveTtlMs, "Cache TTL", ValidationError)
     this.detachInFlight(key)
     // A direct write supersedes any tagged entry cached for this key.

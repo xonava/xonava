@@ -22,6 +22,8 @@ import {
   type CompiledEntityDefinition,
   type IncludePlan,
   type IncludeReadRequest,
+  compileIncludeBudget,
+  type IncludeBudget,
   type IncludeNode,
   type IncludeRoute,
   type PreparedIncludes,
@@ -44,6 +46,7 @@ type AnyOptions = CrudOptions<any, any, any, any, any>
 /** The entities an entity's include allowlists read, each with the handler options a direct read of it would use. */
 export interface CrudIncludeConfig {
   readonly root: AnyCompiled
+  readonly budget: IncludeBudget
   readonly targets: ReadonlyMap<RelationTargetDefinition, AnyOptions>
 }
 
@@ -63,12 +66,14 @@ export function buildCrudIncludeConfig(
   optionsFor: (target: AnyCompiled) => AnyOptions,
   /** The routes of `compiled` that are bound public: each of their include allowlists may reach only entities that declare a public read. */
   publicRoutes: readonly IncludeRoute[] = [],
+  /** What one request may include, with the runtime's defaults applied. */
+  budget: IncludeBudget = compileIncludeBudget(compiled.entity.name, compiled.includeLimits),
 ): CrudIncludeConfig | undefined {
-  for (const route of publicRoutes) assertPublicReadIncludes(compiled, route)
+  for (const route of publicRoutes) assertPublicReadIncludes(compiled, route, budget)
   const routes: IncludeRoute[] = ["list", "detail"]
   const targets = new Map<RelationTargetDefinition, AnyOptions>()
   for (const route of routes) {
-    for (const step of resolveIncludeAllowlist(compiled, route).steps.values()) {
+    for (const step of resolveIncludeAllowlist(compiled, route, budget).steps.values()) {
       const target = step.target as AnyCompiled
       const targetKey = step.targetKey
       if (encryptedFieldsOf(target.entity as unknown as EncryptionEntity).has(targetKey)) throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" joins on the encrypted field "${targetKey}" of "${target.entity.name}". Fix: join on a plain field.`)
@@ -90,7 +95,7 @@ export function buildCrudIncludeConfig(
       targets.set(target, optionsFor(target))
     }
   }
-  return targets.size === 0 ? undefined : Object.freeze({ root: compiled, targets })
+  return targets.size === 0 ? undefined : Object.freeze({ root: compiled, budget, targets })
 }
 
 /** The `include` query parameter of a request, parsed and validated against the route's allowlist. `undefined` when absent. */
@@ -98,7 +103,7 @@ export function resolveRequestedIncludes(config: CrudIncludeConfig | undefined, 
   if (values.length === 0) return undefined
   if (values.length > 1) throw new ValidationError("include must be given once")
   if (!config) throw new ValidationError("include is not available on this route")
-  return resolveIncludePlan(config.root, route, parseIncludeParameter(values[0]!))
+  return resolveIncludePlan(config.root, route, parseIncludeParameter(values[0]!), config.budget)
 }
 
 /**
@@ -123,7 +128,6 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
 
   constructor(
     private readonly config: CrudIncludeConfig,
-    private readonly request: Request,
     private readonly context: RequestContext,
     private readonly base: PersistenceProvider,
     /** The class the root read declared. Included rows are read under it, through the same persistence as the root. */
@@ -136,7 +140,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
   private async authorizeFor(options: AnyOptions, publicAccess: PublicReadAccess | undefined): Promise<TargetAccess> {
     const routes = crudRoutesOf(options)
     const shared = createShared(options, routes, capabilityModeOf(options))
-    const bundle = await shared.enforceReadAccess(this.request, this.context, publicAccess)
+    const bundle = await shared.enforceReadAccess(this.context, publicAccess)
     const readScope = shared.buildReadScope(bundle)
     const structural = structuralScopeFor(options.entity, this.context.scope, options.entityScope)
     return { options, bundle, readScopeFilter: readScope.filter, structural, ...(publicAccess ? { publicAccess } : {}) }
@@ -269,7 +273,7 @@ export async function prepareRequestedIncludes(args: {
   readonly publicRoute?: boolean
 }): Promise<{ readonly prepared: PreparedIncludes; readonly reader: CrudIncludeReader }> {
   if (args.consistency !== undefined) assertIncludesAcceptConsistency(args.config, args.plan.nodes, args.consistency, args.publicRoute === true)
-  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence, args.consistency, args.publicRoute === true)
+  const reader = new CrudIncludeReader(args.config, args.context, args.persistence, args.consistency, args.publicRoute === true)
   const prepared = await prepareIncludes({ plan: args.plan, reader })
   return { prepared, reader }
 }

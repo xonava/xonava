@@ -1,9 +1,10 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext,encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from "mysql2/promise"
-import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
+import { resolveNumberSetting } from "@xonava/core/domain"
 import {uuidv7} from "uuidv7"
 import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJobArgs,ReleaseJobArgs,StartJobArgs,JobStartResult,JobStoreCapabilities,FindPendingArgs,GetByCorrelationIdArgs,GetByIdempotencyKeyArgs,GetJobByIdArgs,GetLatestPriorScheduleExecutionArgs,JobStore,JobTransitionResult,RenewLeaseArgs,RetryJobArgs,StoredJob} from "@xonava/core/execution"
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
@@ -20,6 +21,7 @@ import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
 import {AUTHORITY_GAP_PROBE_LIMIT,readStoredAuthority} from "../drizzle-shared/executionAuthority"
 import {encodeEnqueueAuthority} from "@xonava/core/execution"
 import {decodePersistedJobFingerprint,decodePersistedJobScope,encodeJobScope,jobIdempotencyScope,readPersistedScopeKey,requesterIdempotencyScope} from "../drizzle-shared/jobScope"
+const DEFAULT_LIST_LIMIT=100
 
 type Row=RowDataPacket&Record<string,unknown>
 const json=<T>(value:unknown):T=>typeof value==="string"?JSON.parse(value) as T:value as T
@@ -73,7 +75,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
     const mode=options.executionHistory??"required"
     if(mode!=="required"&&mode!=="best_effort")throw new ConfigurationError("executionHistory must be 'best_effort' or 'required'")
     this.executionHistory=mode
-    this.deadLetterSweepLimit=resolveIntegerSetting({name:"deadLetterSweepLimit",value:options.deadLetterSweepLimit,defaultValue:DEFAULT_DEAD_LETTER_SWEEP_LIMIT,min:1,max:1000})
+    this.deadLetterSweepLimit=resolveNumberSetting("deadLetterSweepLimit", { default: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 }, options.deadLetterSweepLimit)
   }
   private async insertHistory(connection:Pick<Pool,"query">,row:HistoryRow):Promise<void>{await connection.query(`INSERT INTO ${this.t.jobExecutions}(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))`,[row.id,row.jobId,row.attempt,row.workerId,row.status,row.error])}
   /** Best-effort history write after a committed transition: failures are reported, never thrown. */
@@ -361,5 +363,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   async list(args:ListJobsArgs):Promise<JobPage>{const page=validateJobList(args);const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(page.status!==undefined){filter+=" AND status=?";params.push(page.status)}if(page.jobType!==undefined){filter+=" AND job_type=?";params.push(page.jobType)}if(page.cursor!==undefined){filter+=" AND id<?";params.push(page.cursor)}params.push(page.limit+1);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE ${auth.sql}${filter} ORDER BY id DESC LIMIT ?`,params);const {items,nextCursor}=pageFromRows(rows.map(decode),page.limit,(job)=>job.id);return {jobs:items,nextCursor}}
   /** One compare-and-set on status and scope: a job a worker holds (running) or any non-failed job is never touched. See JobAdminPort. */
   async requeue(args:RequeueJobArgs):Promise<JobTransitionResult>{const auth=requester(args.requester);const statuses=REQUEUEABLE_JOB_STATUSES.map((status)=>`'${status}'`).join(",");const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='pending',attempt=0,next_attempt_at=UTC_TIMESTAMP(3),started_at=NULL,completed_at=NULL,result_payload=NULL,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND ${auth.sql} AND status IN (${statuses})`,[args.jobId,...auth.params]);return changed.affectedRows>0?{applied:true}:{applied:false,reason:"INVALID_STATE"}}
-  async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(args.limit??100);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
+  async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(resolveNumberSetting("findPending limit", { default: DEFAULT_LIST_LIMIT, min: 1, max: 10_000 }, args.limit));const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }

@@ -5,6 +5,8 @@ import { encryptedFieldsOf, hasEncryptedFields, storageViewOf } from "./declarat
 import { BLIND_INDEX_PREFIX, FIELD_ENVELOPE_PREFIX, type FieldEncryptionSession } from "./fieldEncryption"
 import { openRow, sealValues } from "./repository"
 
+const DEFAULT_PAGE_SIZE = 100
+
 export interface ReencryptRequest<T = object> {
   /** The adapter's provider, built with `fieldEncryption`. */
   readonly persistence: PersistenceProvider
@@ -54,7 +56,7 @@ export async function reencryptFields<T>(request: ReencryptRequest<T>): Promise<
   if (encryption === undefined || !hasEncryptedFields(entity)) throw new ConfigurationError(`Re-encryption of "${entity.name}" needs encrypted fields and a provider built with fieldEncryption. Fix: declare encrypted on a field and pass fieldEncryption to the provider.`)
   if (entity.tenantField !== undefined && tenantId === undefined) throw new ConfigurationError(`Re-encryption of "${entity.name}" rewrites one tenant at a time. Fix: pass the tenantId of one tenant.`)
   if (entity.tenantField === undefined && tenantId !== undefined) throw new ConfigurationError(`Re-encryption of "${entity.name}" covers an entity without a tenant field. Fix: remove tenantId.`)
-  const pageSize = Math.min(persistence.capabilities.maxPageSize ?? 100, 1000)
+  const pageSize = Math.min(persistence.capabilities.maxPageSize ?? DEFAULT_PAGE_SIZE, 1000)
   const limit = request.limit ?? Math.min(100, pageSize)
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > pageSize) throw new ConfigurationError(`The re-encryption limit must be an integer from 1 to ${pageSize}.`)
 

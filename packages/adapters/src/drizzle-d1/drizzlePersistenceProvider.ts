@@ -1,3 +1,5 @@
+import { DEFAULT_MAX_PAGE_SIZE } from "../drizzle-shared/pagination"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
@@ -45,6 +47,10 @@ import { toD1SemanticItems, toD1SemanticResults } from "./d1SemanticBatch"
 export const PLATFORM_IDEMPOTENCY_SCOPE = "__platform__"
 
 import { D1_IDEMPOTENCY_ASSERTION_CAPABILITY, type D1IdempotencyAssertionCapability } from "./d1IdempotencyAssertionCapability"
+
+const DEFAULT_MAX_BIND_PARAMS = 100
+const DEFAULT_MAX_STATEMENT_BYTES = 100_000
+const DEFAULT_MAX_BATCH_ITEMS = 100
 export { D1_IDEMPOTENCY_ASSERTION_CAPABILITY, type D1IdempotencyAssertionCapability }
 
 const sqliteMaster = sqliteTable("sqlite_master", {
@@ -209,7 +215,15 @@ export interface DrizzlePersistenceProviderArgs {
   outboxSealer?: OutboxSealer
   /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
   fieldEncryption?: FieldEncryption
-  limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
+  limits?: {
+    maxPageSize?: number
+    /** Bound values in one statement. D1 itself allows 100. */
+    maxBindParams?: number
+    /** The longest SQL statement. D1 itself allows 100 000 bytes. */
+    maxStatementBytes?: number
+    /** Statements in one atomic batch. */
+    maxBatchItems?: number
+  }
   constraintMap?: Record<string, string>
 }
 
@@ -465,10 +479,10 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     exactDecimal: false,
     persistentConnection: false,
     conditionalAbacUpdate: false,
-    maxPageSize: maxPageSize ?? 100,
-    maxBindParams: maxBindParams ?? 100,
-    maxStatementBytes: maxStatementBytes ?? 100_000,
-    maxBatchItems: maxBatchItems ?? 100,
+    maxPageSize: maxPageSize ?? DEFAULT_MAX_PAGE_SIZE,
+    maxBindParams: maxBindParams ?? DEFAULT_MAX_BIND_PARAMS,
+    maxStatementBytes: maxStatementBytes ?? DEFAULT_MAX_STATEMENT_BYTES,
+    maxBatchItems: maxBatchItems ?? DEFAULT_MAX_BATCH_ITEMS,
     execution: Object.freeze({
       "transaction.interactive": { status: "unsupported" },
       "transaction.savepoint": { status: "unsupported" },
@@ -775,9 +789,9 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
         ? [firstStatement, ...remainingStatements] as const
         : [firstStatement] as const
        assertD1BatchLimits(batchStatements.map(estimateD1Statement), {
-        maxBindParams: capabilities.maxBindParams ?? 100,
-        maxStatementBytes: capabilities.maxStatementBytes ?? 100_000,
-        maxBatchItems: capabilities.maxBatchItems ?? 100,
+        maxBindParams: capabilities.maxBindParams ?? DEFAULT_MAX_BIND_PARAMS,
+        maxStatementBytes: capabilities.maxStatementBytes ?? DEFAULT_MAX_STATEMENT_BYTES,
+        maxBatchItems: capabilities.maxBatchItems ?? DEFAULT_MAX_BATCH_ITEMS,
       })
       let results: readonly unknown[]
       try {
@@ -846,7 +860,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   }
 
   d1Sessions.register(provider, repositoryDb)
-  return provider
+  return explainMissingDomain(provider, "d1")
 }
 
 const AUDIT_CHAIN_CONFLICT = "audit-chain-conflict"

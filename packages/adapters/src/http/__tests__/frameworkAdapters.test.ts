@@ -13,7 +13,7 @@ import { createExpressHandler, createExpressCrudRouter } from "../../express"
 import { parseJsonBodySafely, parseUniqueQueryParameters } from "../requestBody"
 import { resolveAdapterHttpMetadata, type HttpHandler, type HttpCrudHandlers } from "../frameworkAdapter"
 import { httpCrudFixture } from "./httpCrudFixture"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
 import type { IdempotencyPort } from "@xonava/core/events"
 
@@ -110,7 +110,7 @@ describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter'
   it('replays an actual idempotent framework write without executing it', async () => {
     const execute = vi.fn()
     const acquire = vi.fn(async () => ({ outcome: 'replay' as const, result: { version: 'v1', body: '{"id":"existing"}', status: 201, headers: [['content-type', 'application/json']] } }))
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: {
         assertValidCsrf: () => undefined,
         resolveModuleAuthorizationFacts: allowAllModuleFacts,

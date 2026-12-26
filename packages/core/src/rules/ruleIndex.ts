@@ -1,4 +1,4 @@
-import type { PredicateNode } from "../domain"
+import type { PredicateNode } from "../domain/predicate"
 import type { RuleDefinition } from "./types"
 
 interface RuleFacts {

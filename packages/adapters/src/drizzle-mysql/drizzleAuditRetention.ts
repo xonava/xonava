@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { getTableConfig } from "drizzle-orm/mysql-core"
 import { auditNotHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableColumns, sql, type AnyColumn, type SQL } from "drizzle-orm"
@@ -57,6 +58,8 @@ export class DrizzleMySqlAuditRetention implements AuditRetentionPort {
       }
     }
   }
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 
 export function createDrizzleMySqlAuditRetention(db: MySqlDatabaseLike, table: AnyMySqlTable, chain?: MySqlAuditRetentionChain): AuditRetentionPort {

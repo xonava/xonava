@@ -1,0 +1,11 @@
+-- Domain approvals. Proposals and the decisions on them.
+INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('approvals', CAST(unixepoch('subsec')*1000 AS INTEGER));
+CREATE TABLE IF NOT EXISTS approval_proposals (id TEXT NOT NULL PRIMARY KEY, tenant_id TEXT NOT NULL, operation_key TEXT NOT NULL, definition_version INTEGER NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, input_digest TEXT NOT NULL, proposer_id TEXT NOT NULL, proposer_authority TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, resource_version TEXT NOT NULL, required_approvals INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, closed_at_ms INTEGER, CONSTRAINT approval_proposals_status_chk CHECK (status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))), CONSTRAINT approval_proposals_required_chk CHECK (required_approvals BETWEEN 1 AND 10));
+CREATE INDEX IF NOT EXISTS approval_proposals_tenant_idx ON approval_proposals (tenant_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS approval_proposals_status_idx ON approval_proposals (tenant_id, status, created_at_ms);
+CREATE INDEX IF NOT EXISTS approval_proposals_resource_idx ON approval_proposals (tenant_id, resource_type, resource_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS approval_proposals_closed_idx ON approval_proposals (status, closed_at_ms);
+CREATE INDEX IF NOT EXISTS approval_proposals_expiry_idx ON approval_proposals (status, expires_at_ms);
+CREATE TABLE IF NOT EXISTS approval_decisions (id TEXT NOT NULL PRIMARY KEY, tenant_id TEXT NOT NULL, approval_id TEXT NOT NULL, approver_id TEXT NOT NULL, approver TEXT NOT NULL, decision TEXT NOT NULL, input_digest TEXT NOT NULL, reason TEXT, decided_at_ms INTEGER NOT NULL, CONSTRAINT approval_decisions_decision_chk CHECK (decision IN ('approve','reject')), CONSTRAINT approval_decisions_approval_fk FOREIGN KEY (approval_id) REFERENCES approval_proposals (id) ON DELETE CASCADE);
+CREATE UNIQUE INDEX IF NOT EXISTS approval_decisions_approver_uq ON approval_decisions (approval_id, approver_id);
+INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('approvals/0001_baseline', CAST(unixepoch('subsec')*1000 AS INTEGER));

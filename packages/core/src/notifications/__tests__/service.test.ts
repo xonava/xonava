@@ -5,6 +5,7 @@ import { encodeExecutionScopeId } from "../../domain"
 import { API_KEY_AUTHENTICATION_METHOD } from "../../domain/principalRestriction"
 import { ConfigurationError, CapabilityError, NotFoundError, UnauthorizedError, ValidationError } from "../../domain/errors"
 import type { RequestContext } from "../../domain/requestContext"
+import { createCallerContext } from "../../domain/callerContext"
 import type { ClassifiedNewOutboxRecord } from "../../events/durability/outbox"
 import { createEventEnvelope, type EventEnvelope } from "../../events/eventEnvelope"
 import type { LiveMessage } from "../../live"
@@ -19,7 +20,7 @@ import { defineNotification } from "../definition"
 import { createInMemoryNotificationStore } from "../inMemoryStore"
 import { NOTIFICATION_ENTITY } from "../records"
 import { liveTopicKey } from "../../live"
-import { createNotifications, NOTIFICATION_DELIVERY_EVENT_TYPE, notificationId, notificationLiveTopic, type CreateNotificationsOptions, type NotifyInput } from "../service"
+import { createNotifications, NOTIFICATION_DELIVERY_EVENT_TYPE, NOTIFY_OPERATION_KEY, notificationId, notificationLiveTopic, type CreateNotificationsOptions, type NotifyInput } from "../service"
 import type { NotificationChannelMessage, NotificationRecord, NotificationStore } from "../types"
 
 const payload = z.object({ orderId: z.string() })
@@ -452,6 +453,51 @@ describe("the inbox", () => {
       expect(await done).toEqual({ id })
     } finally { vi.useRealTimers() }
     expect(silent.telemetry).toMatchObject([{ attributes: { errorClass: "TimeoutError" } }])
+  })
+})
+
+describe("notify from a caller without an operation", () => {
+  const caller = (signal?: AbortSignal) => createCallerContext({ scope: { kind: "tenant", tenantId: "t1" }, principal: { id: "ada", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: new Date(T0).toISOString() } }, ...(signal === undefined ? {} : { signal }) })
+  const input: NotifyInput = { type: "listed", recipients: ["user-1", "user-2"], payload: { orderId: "o1" }, dedupeKey: "o1" }
+
+  it("writes at once for each recipient, once per key, in the tenant of the caller, and signals", async () => {
+    const h = harness()
+    await h.service.notify(caller(), input)
+    await h.service.notify(caller(), input)
+    expect(await rowsOf(h)).toMatchObject([{ type: "listed", payload: { orderId: "o1" }, createdAt: new Date(T0).toISOString() }])
+    expect(await rowsOf(h, {}, h.request("t1", "user-2"))).toHaveLength(1)
+    expect(await rowsOf(h, {}, h.request("t2"))).toEqual([])
+    expect(h.signals).toHaveLength(1)
+    expect(h.signals[0]).toMatchObject({ scopeId: T1, messages: [{ kind: "notification" }, { kind: "notification" }] })
+  })
+
+  it("keeps the notification and reports it when the live signal fails", async () => {
+    const h = harness({ live: { publish: async () => { throw new Error("bus down") } } })
+    await h.service.notify(caller(), input)
+    expect(await rowsOf(h)).toHaveLength(1)
+    expect(h.telemetry.map(({ name }) => name)).toEqual(["notification.live.failed"])
+  })
+
+  it("refuses a type that also uses another channel, before anything is written", async () => {
+    const h = harness()
+    await expect(h.service.notify(caller(), { ...input, type: "order.shipped" })).rejects.toThrow("Notification order.shipped uses channel email, which is sent through the outbox of an operation. Fix: call notify inside an operation, or define a type with only the inbox.")
+    await expect(h.service.notify(caller(), { ...input, type: "order.shipped", recipients: [] })).rejects.toThrow(ConfigurationError)
+    expect(await rowsOf(h)).toEqual([])
+  })
+
+  it("needs the key's scope for it, and stops for an aborted caller", async () => {
+    const h = harness()
+    const restricted = (operations: string[]) => {
+      const context = h.request()
+      const actor = { id: "svc-1", kind: "service", authentication: { kind: "authenticated", method: API_KEY_AUTHENTICATION_METHOD, authenticatedAt: "2029-12-31T00:00:00.000Z", sessionId: "k1", restriction: { keyId: "k1", operations, actions: [] } } }
+      return { ...context, identity: { actor, subject: actor } } as unknown as RequestContext
+    }
+    await expect(h.service.notify(restricted(["other"]), input)).rejects.toThrow(CapabilityError)
+    expect(await rowsOf(h)).toEqual([])
+    await h.service.notify(restricted([NOTIFY_OPERATION_KEY]), input)
+    expect(await rowsOf(h)).toHaveLength(1)
+    await expect(h.service.notify(caller(AbortSignal.abort()), { ...input, dedupeKey: "o2" })).rejects.toThrow()
+    expect(await rowsOf(h)).toHaveLength(1)
   })
 })
 

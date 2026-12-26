@@ -52,7 +52,7 @@ const DATABASE_ADAPTERS = ["pg", "mysql", "d1"]
  * its declarations are not required until both files exist.
  */
 const SHARED_DIRECTORY = "packages/testing/integration/shared"
-export const STORE_DIFFERENTIAL_AREAS = ["job", "schedule", "workflow", "idempotency", "delivery", "lease", "sequence", "temporal", "jobProgress", "tagGeneration"]
+export const STORE_DIFFERENTIAL_AREAS = ["job", "schedule", "workflow", "idempotency", "delivery", "lease", "sequence", "temporal", "jobProgress", "tagGeneration", "quota"]
 const STORE_SIGNAL_BUFFERING = "workflowSignalBuffering"
 const STORE_DIFFERENTIAL_SHARED_PATTERN = new RegExp(`^(?:${STORE_DIFFERENTIAL_AREAS.join("|")})StoreDifferential[A-Za-z]*\\.ts$`)
 const STORE_DIFFERENTIAL_SHARED = name => STORE_DIFFERENTIAL_SHARED_PATTERN.test(name) || name === `${STORE_SIGNAL_BUFFERING}.ts`
@@ -67,13 +67,13 @@ export const DATABASE_SPECIFIC_PROPERTIES = {
     reason: "D1 has no interactive transactions; its runner defines no `transact` driver",
   },
 }
-/** Fixture migration directory per database adapter. */
-const FIXTURE_MIGRATIONS = { pg: "postgres", mysql: "mysql", d1: "d1" }
+/** Migration directory per database adapter. */
+const MIGRATIONS = { pg: "postgres", mysql: "mysql", d1: "d1" }
 /** Roots scanned for harness call sites that are not part of any differential suite. */
 const CALL_SITE_SCAN_ROOTS = ["packages/core/src", "packages/adapters/src", "packages/testing"]
 const EXCLUDED_DIRECTORIES = new Set(["node_modules", "dist", "coverage", "artifacts", ".git"])
 
-/** Core sources the differential suites exercise, as [directory, file filter] or exact files. */
+/** Core sources the differential suites exercise, as [directory, file filter, with its subdirectories] or exact files. */
 const COVERED_SOURCES = [
   ["packages/core/src/domain", name => /^(?:predicate|evaluatePredicate|compiledPredicate|compiledScopes|policyIndex|predicateSimplifier|trustedPredicate|fieldAccess|abac[A-Za-z]*)\.ts$/.test(name)],
   "packages/core/src/operation/authorizationPlanEnforcement.ts",
@@ -100,7 +100,7 @@ const COVERED_SOURCES = [
   "packages/adapters/src/drizzle-d1/sqlitePredicate.ts",
   "packages/adapters/src/drizzle-d1/drizzleRepository.ts",
   ...DATABASE_ADAPTERS.flatMap(adapter => ["Job", "Schedule", "Workflow"].map(store => `packages/adapters/src/drizzle-${adapter}/drizzle${store}Store.ts`)),
-  ...DATABASE_ADAPTERS.map(adapter => [`packages/testing/fixtures/${FIXTURE_MIGRATIONS[adapter]}/migrations`, name => name.endsWith(".sql")]),
+  ...DATABASE_ADAPTERS.map(adapter => [`packages/adapters/migrations/${MIGRATIONS[adapter]}`, name => name.endsWith(".sql"), true]),
   "docs/spec/persistence/predicates.md",
   "docs/spec/query.md",
   "docs/spec/execution.md",
@@ -135,9 +135,10 @@ function refuse(message) {
   throw new DifferentialRefusal(message)
 }
 
-async function listDirectory(repositoryRoot, directory, filter) {
+async function listDirectory(repositoryRoot, directory, filter, recursive = false) {
   const entries = await readdir(resolve(repositoryRoot, directory), { withFileTypes: true })
-  return entries.filter(entry => entry.isFile() && filter(entry.name)).map(entry => `${directory}/${entry.name}`).sort()
+  const nested = recursive ? await Promise.all(entries.filter(entry => entry.isDirectory()).map(entry => listDirectory(repositoryRoot, `${directory}/${entry.name}`, filter, true))) : []
+  return [...entries.filter(entry => entry.isFile() && filter(entry.name)).map(entry => `${directory}/${entry.name}`), ...nested.flat()].sort()
 }
 
 /** The differential suites: what runs, how, and which files declare its required properties. */
@@ -398,7 +399,7 @@ export async function differentialSourcePaths(repositoryRoot) {
   for (const suite of suites) for (const path of [...suite.propertySources, ...suite.testFiles]) paths.add(path)
   for (const entry of COVERED_SOURCES) {
     if (typeof entry === "string") paths.add(entry)
-    else for (const path of await listDirectory(repositoryRoot, entry[0], entry[1])) paths.add(path)
+    else for (const path of await listDirectory(repositoryRoot, ...entry)) paths.add(path)
   }
   return [...paths].sort()
 }

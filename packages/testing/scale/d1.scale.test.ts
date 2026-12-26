@@ -3,7 +3,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import { createDrizzleD1NotificationStore, createDrizzleD1WebhookStore,
+import { DrizzleD1QuotaStore, createDrizzleD1NotificationStore, createDrizzleD1WebhookStore,
   D1AtomicRecordBackend, DrizzleD1InboxStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1FullTextSearchPort, createDrizzleD1Adapter, createDrizzleD1AuditRetention,
   createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql, registerD1ApprovalEntities
 } from "@xonava/adapters/drizzle-d1"
@@ -79,7 +79,7 @@ beforeAll(async () => {
   await exec("CREATE UNIQUE INDEX scale_items_name_uq ON scale_items (name)")
   const itemsEntity = { definition: { name: "scaleItem" }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
   for (const statement of [...d1PrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...d1FullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await fixture.db.prepare(statement).run()
-  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", webhookDeliveries: "webhook_deliveries", notifications: "framework_notifications", approvals: "approval_proposals", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", webhookDeliveries: "webhook_deliveries", notifications: "framework_notifications", quotaWindows: "framework_quota_windows", quotaReceipts: "framework_quota_receipts", approvals: "approval_proposals", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
   await exec("CREATE TABLE scale_links (id TEXT NOT NULL, row_id TEXT NOT NULL, member_id TEXT NOT NULL, PRIMARY KEY (row_id, member_id))")
   await exec("CREATE INDEX scale_links_member_idx ON scale_links (member_id, row_id)")
   for (const statement of SEED_SCALE_LINKS) await exec(statement.replace("{links}", "scale_links").replace("{items}", "scale_items"))
@@ -120,6 +120,7 @@ beforeAll(async () => {
     seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect(), "jobs"); await fixture.db.exec("ANALYZE") })()),
     webhooks: createDrizzleD1WebhookStore(drizzle(db as never) as never, schema),
     notifications: createDrizzleD1NotificationStore(drizzle(db as never) as never, schema),
+    quota: new DrizzleD1QuotaStore(db as never),
     fullText: createD1FullTextSearchPort(drizzle(db as never) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
   }
 })

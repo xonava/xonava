@@ -52,8 +52,8 @@ describe("node adapter options", () => {
 
   it("accepts a zero body limit and refuses negative or non-integer ones", () => {
     expect(validateNodeOptions({ origin: "https://example.com", maxBodyBytes: 0 }).maxBodyBytes).toBe(0)
-    for (const maxBodyBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]) {
-      expect(() => validateNodeOptions({ origin: "https://example.com", maxBodyBytes })).toThrow(new ConfigurationError("maxBodyBytes must be a non-negative safe integer"))
+    for (const maxBodyBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 30 + 1]) {
+      expect(() => validateNodeOptions({ origin: "https://example.com", maxBodyBytes })).toThrow(/maxBodyBytes must be a whole number from 0 to 1073741824 \(default 1048576\).*Fix:/)
     }
   })
 })

@@ -3,7 +3,7 @@ import { buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
 import { ConfigurationError, NotFoundError, Predicate, type RequestContext } from "@xonava/core/domain"
 import { createDetailHandler } from "../detail"
 import { listCacheScope } from "../list"
-import {
+import { admitReadStub,
   MODULE_KEY,
   baseOptions,
   fakeRepo,
@@ -74,9 +74,8 @@ function setup(stubs: Stubs = {}) {
   const readScope = { filter: stubs.readFilter, ...(stubs.cacheScopeKey !== undefined ? { cacheScopeKey: stubs.cacheScopeKey } : {}) }
   const shared = sharedOf(options, {
     routes: { list: false, detail: true, create: false, update: false, delete: false, ...stubs.routes },
-    enforceReadAccess: vi.fn(async () => stubs.bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => stubs.bundle), () => { (enforceReadRateLimit as () => unknown)() }),
     buildReadScope: vi.fn(() => readScope),
-    enforceReadRateLimit,
     buildReadTags,
   })
   const handler = createDetailHandler(shared)
@@ -118,14 +117,6 @@ describe("detail request", () => {
     const { handler } = setup({ options: { validation: {} } })
     expect((await handler(new Request("https://example.test/widgets/x"), { id: "not-a-uuid" })).status).toBe(400)
     expect((await handler(new Request("https://example.test/widgets/x"), { id: "0b2bf8b0-6f7e-4a5d-9a43-1c1f6f1a4a10" })).status).toBe(200)
-  })
-
-  it("rate limits the detail route with its own setting", async () => {
-    const setting = { max: 5, timeWindow: "1 minute", consistency: "atomic" }
-    const { handler, enforceReadRateLimit } = setup({ options: { rateLimit: { detail: setting, list: { max: 1, timeWindow: "1 minute", consistency: "atomic" } } } })
-    const request = new Request("https://example.test/widgets/w1")
-    await handler(request, { id: "w1" })
-    expect(enforceReadRateLimit).toHaveBeenCalledWith("detail", setting, request, expect.objectContaining({ requestId: expect.any(String) }))
   })
 
   it("stamps the request and correlation ids on the response", async () => {

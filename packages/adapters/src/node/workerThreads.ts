@@ -4,8 +4,9 @@
  * isolation from blocking, crashes and memory exhaustion, not a security sandbox. Node.js only.
  */
 import { MessageChannel, Worker, type MessagePort, type ResourceLimits } from "node:worker_threads"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, settingsWithDefaults, type SettingRules } from "@xonava/core/domain"
 import { JobCapacityError, type JobExecution, type JobResult } from "@xonava/core/execution"
+import { respawnDelayMs } from "./respawnDelay"
 
 /** What a task in the thread module receives after its input: `export async function name(input, context)`. */
 export interface ThreadTaskContext {
@@ -37,6 +38,10 @@ export interface WorkerThreadPoolOptions {
   readonly resourceLimits?: ResourceLimits
   /** How long an aborted task has to stop before its thread is terminated. Default 500, at most 60000. */
   readonly stopGraceMs?: number
+  /** The wait before a thread that crashed twice in a row is replaced. It doubles with each further crash. Default 100. */
+  readonly baseDelayMs?: number
+  /** The longest wait before a crashed thread is replaced. Default 30000. */
+  readonly maxDelayMs?: number
   /** Names of the environment variables a thread may see. Default none. */
   readonly env?: readonly string[]
   /** The unsanitized failure, for the application's own log. It may contain data the task was working on. */
@@ -89,7 +94,10 @@ import(workerData.module).then((tasks) => {
 })
 `
 
-const MAX_BACKOFF_MS = 30_000
+type PoolTimings = Required<Pick<WorkerThreadPoolOptions, "stopGraceMs" | "baseDelayMs" | "maxDelayMs">>
+export const WORKER_THREAD_POOL_RULES: SettingRules<PoolTimings> = Object.freeze({
+  stopGraceMs: { default: 500, min: 0, max: 60_000 }, baseDelayMs: { default: 100, min: 10, max: 60_000 }, maxDelayMs: { default: 30_000, min: 100, max: 3_600_000 },
+})
 
 /** Refuses what would not arrive in the thread as it was written: functions, class instances, accessors, shared memory. */
 function assertPlainData(value: unknown, forbidden: ReadonlySet<unknown>, path = "input", seen = new Set<unknown>()): void {
@@ -159,7 +167,8 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
   if (!(options.module instanceof URL) || options.module.protocol !== "file:") throw new ConfigurationError("Worker thread pool module must be a file: URL. Fix: pass new URL(\"./tasks.js\", import.meta.url).")
   const size = integer("size", options.size, 1, 64)
   const maxQueue = integer("maxQueue", options.maxQueue ?? size, 0, 10_000)
-  const stopGraceMs = integer("stopGraceMs", options.stopGraceMs ?? 500, 0, 60_000)
+  const { stopGraceMs, baseDelayMs, maxDelayMs } = settingsWithDefaults("Worker thread pool", WORKER_THREAD_POOL_RULES, { stopGraceMs: options.stopGraceMs, baseDelayMs: options.baseDelayMs, maxDelayMs: options.maxDelayMs }) as PoolTimings
+  if (baseDelayMs > maxDelayMs) throw new ConfigurationError(`Worker thread pool baseDelayMs is ${baseDelayMs}, more than maxDelayMs ${maxDelayMs}. Fix: raise maxDelayMs or lower baseDelayMs.`)
   const moduleUrl = options.module.href
   const envNames = [...(options.env ?? [])]
   if (envNames.some((name) => typeof name !== "string" || name.length === 0)) throw new ConfigurationError("Worker thread pool env must list variable names. Fix: pass names such as \"TZ\".")
@@ -311,10 +320,8 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
     return starting
   }
 
-  // A thread the pool ended is replaced at once; one that keeps crashing is replaced ever later.
   const replace = (deliberate: boolean): void => {
-    const delay = deliberate || crashes <= 1 ? 0 : Math.min(MAX_BACKOFF_MS, 100 * 2 ** (crashes - 2))
-    const timer = setTimeout(() => { respawns.delete(timer); void spawn() }, delay)
+    const timer = setTimeout(() => { respawns.delete(timer); void spawn() }, deliberate ? 0 : respawnDelayMs(crashes, baseDelayMs, maxDelayMs))
     respawns.add(timer)
   }
 

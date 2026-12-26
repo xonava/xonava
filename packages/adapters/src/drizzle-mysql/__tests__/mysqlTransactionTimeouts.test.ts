@@ -6,7 +6,8 @@ import { createExecutionDeadline } from "@xonava/core/operation"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { DrizzleMySqlEntityRegistry, createDrizzleMySqlPersistenceProvider, getDrizzleMySqlSession } from "../drizzlePersistenceProvider"
 import type { MySqlDatabaseLike } from "../drizzleRepository"
-import { validateMySqlConstraintMap, validateMySqlTransactionTimeout } from "../mysqlUtils"
+import { validateMySqlConstraintMap } from "../mysqlUtils"
+import { validateTransactionTimeout } from "../../drizzle-shared/transactionOutcome"
 
 const table = mysqlTable("timeout_rows", { id: varchar("id", { length: 100 }).primaryKey(), email: varchar("email", { length: 100 }).notNull(), version: int("version").notNull() })
 type Row = { id: string; email: string; version: number }
@@ -57,8 +58,8 @@ function fakeDatabase(options: { pool?: boolean; session?: { maxExecutionTime: n
 
 describe("MySQL transaction timeouts (unit)", () => {
   it("validates timeoutMs before opening a transaction", async () => {
-    expect(validateMySqlTransactionTimeout(undefined)).toBeUndefined()
-    expect(validateMySqlTransactionTimeout(2 ** 31 - 1)).toBe(2 ** 31 - 1)
+    expect(validateTransactionTimeout(undefined)).toBeUndefined()
+    expect(validateTransactionTimeout(2 ** 31 - 1)).toBe(2 ** 31 - 1)
     const fake = fakeDatabase()
     const provider = createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() })
     for (const timeoutMs of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, "100" as never]) {

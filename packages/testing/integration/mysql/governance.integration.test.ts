@@ -3,8 +3,8 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { getTableColumns } from "drizzle-orm"
 import { afterAll, beforeAll, describe } from "vitest"
 import {
-  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, registerMySqlApprovalEntities, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
-  DrizzleMySqlJobProgressStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
+  createDrizzleMySqlAuditRetention, createDrizzleMySqlIdempotencyStore, DrizzleMySqlJobStore, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, createDrizzleMySqlGovernanceScrubber, mysqlGovernanceScrubTables, registerMySqlApprovalEntities, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlSubjectKeyStore, createDrizzleMySqlOutboxTableRetention,
+  DrizzleMySqlJobProgressStore, DrizzleMySqlQuotaStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, MySqlAtomicRecordBackend,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
@@ -14,14 +14,23 @@ import { createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore, re
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
-import { DAY, registerGovernancePruneTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
+import { createDrizzleMySqlAuditChain, createMySqlLeaseStore, createMySqlTagGenerationStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
+import { registerTableUseTests, type TableUseStores } from "../shared/tableUses.js"
+import { inlineKeyring, inlineRecord, inlineSealer } from "../shared/auditInline.js"
+import { auditCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
+import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const DATABASE = uniqueMySqlDatabase("governance")
 const tables = createMySqlFrameworkSchema()
 
+const LEASE_SCOPE = encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" })
+
 describe("MySQL legal holds", () => {
   let pool: Pool
   let harness: GovernancePruneHarness
+  let stores: TableUseStores
+  let records = 0
   beforeAll(async () => {
     const admin = mysqlPoolFor(new URL(mysqlCertificationUrl()).pathname.slice(1))
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
@@ -42,11 +51,24 @@ describe("MySQL legal holds", () => {
     for (const [entity, table] of [[WEBHOOK_DELIVERY_ENTITY, tables.webhookDeliveries], [WEBHOOK_ENDPOINT_ENTITY, tables.webhookEndpoints]] as const) (registry as { register(...args: unknown[]): unknown }).register(entity, table, getTableColumns(table))
     const persistence = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never })
     const holdStore = createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds)
+    const inline = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never, auditTable: tables.audit, auditSealer: inlineSealer, auditInline: { keyring: inlineKeyring, markers: tables.auditChainMarkers, heads: tables.auditChainHeads } } as never)
+    stores = {
+      requests: createDrizzleMySqlGovernanceRequestStore(db as never, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(db as never, tables.governanceSubjectKeys),
+      notifications: createDrizzleMySqlNotificationStore(db as never, tables), temporal: new DrizzleMySqlTemporalHistoryStore(pool),
+      own: {
+        audit_chain_heads: () => (inline as unknown as SemanticAtomicBatchProvider).executeSemanticAtomicBatch([auditCommand(inlineRecord(`use-${++records}`, "t1"))]),
+        audit_chain_markers: () => createDrizzleMySqlAuditChain({ db, table: tables.audit, markers: tables.auditChainMarkers, heads: tables.auditChainHeads, keyring: inlineKeyring }).verify(),
+        cache_generations: () => createMySqlTagGenerationStore(pool).getTagGeneration("t"),
+        leases: () => createMySqlLeaseStore(pool).acquire({ scopeId: LEASE_SCOPE, namespace: "jobs", resourceId: `r${++records}` }, "w1", 1_000),
+        schedules: () => new DrizzleMySqlScheduleStore(pool).claimDueSchedules({ workerId: "w1", limit: 1, leaseDurationMs: 1_000 }),
+      },
+    }
     harness = {
-      scrubber: createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }),
-      sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, { approvals: tables.approvals, approvalDecisions: tables.approvalDecisions, webhookDeliveries: tables.webhookDeliveries, serviceAccounts: tables.serviceAccounts, apiKeys: tables.apiKeys }, { fieldEncryption }),
+      scrubber: createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables)),
+      sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables), { fieldEncryption }),
       dialect: "mysql", db, tables: tables as unknown as Tables, holds: createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds),
-      reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "atomic_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
+      exec: (statement) => pool.query(statement.replaceAll("{schema}", "")),
+      reset: async () => { for (const name of ["approval_decisions", "approval_proposals", "jobs", "job_executions", "job_progress", "idempotency", "audit", "outbox", "workflow_signals", "workflows", "temporal_revisions", "temporal_snapshots", "sequences", "quota_windows", "quota_receipts", "atomic_records", "governance_holds", "framework_notifications", "webhook_deliveries", "webhook_endpoints", "service_accounts", "api_keys", "machine_identity_claims"]) await pool.query(`DELETE FROM \`${name}\``) },
       webhooks: createDrizzleMySqlWebhookStore(db as never, tables), persistence: persistence as never,
       prunes: {
         apiKeys: async () => (await createMachineIdentity({ store: createMachineIdentityStore(persistence as never), environment: { services: { clock: { now: () => new Date() } } } as never, authorize: () => true, scopes: { operations: [], entities: {} } }).pruneKeys({ olderThanMs: DAY })).deleted,
@@ -62,6 +84,8 @@ describe("MySQL legal holds", () => {
         workflowInstances: async () => (await workflows.pruneInstances({ olderThanMs: DAY })).deleted,
         temporal: async () => (await new DrizzleMySqlTemporalHistoryStore(pool).prune({ olderThanMs: DAY })).deleted,
         sequence: async () => (await new DrizzleMySqlSequenceStore(pool).prune({ name: "invoice", beforePeriod: "2100" })).deleted,
+        quota: async () => (await new DrizzleMySqlQuotaStore(pool as never).prune({ olderThanMs: 0 })).deleted,
+        quotaReceipts: async () => (await new DrizzleMySqlQuotaStore(pool as never).prune({ olderThanMs: 0 })).deleted,
         inbox: async () => inbox.prune({ state: "processed", timeField: "processedAt", ttlMs: DAY, limit: 100 }),
       },
     }
@@ -72,4 +96,6 @@ describe("MySQL legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleMySqlGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerTableUseTests(() => harness, () => stores)
+  registerMissingDomainTests(() => harness)
 })

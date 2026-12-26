@@ -11,7 +11,7 @@ import type { ConsumerDefinition } from "../consumerDefinition"
 import type { InboxKey, InboxPort, InboxRecord } from "./inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "./outboxStore"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanFailed, endSpanOk, endSpanError, guardTracing, startSpan, type TracingPort, type SpanHandle } from "../../telemetry/tracing"
-import { MAX_DELIVERY_RETRY_DELAY_MS, inboxClaimFence, normalizeDeliveryFailureCode, outboxClaimFence } from "./delivery"
+import { MAX_DELIVERY_LEASE_MS, MAX_DELIVERY_RETRY_DELAY_MS, inboxClaimFence, normalizeDeliveryFailureCode, outboxClaimFence } from "./delivery"
 
 /**
  * Reference runners for one outbox message and one inbox message. They own
@@ -46,7 +46,7 @@ function failureCode(error: unknown): string {
 }
 
 function boundedLeaseWork(leaseMs: number, requested: number | undefined): number {
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 2) throw new ConfigurationError("Delivery leaseMs must be an integer of at least 2")
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 2 || leaseMs > MAX_DELIVERY_LEASE_MS) throw new ConfigurationError(`Delivery leaseMs must be an integer from 2 to ${MAX_DELIVERY_LEASE_MS}`)
   // Work must finish comfortably inside the lease so a stale worker cannot act after takeover.
   const ceiling = Math.max(1, Math.floor(leaseMs * 0.8))
   if (requested === undefined) return ceiling

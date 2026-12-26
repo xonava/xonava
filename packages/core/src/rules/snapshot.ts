@@ -1,4 +1,4 @@
-import { ConfigurationError, type ValidationError } from "../domain"
+import { ConfigurationError, type ValidationError } from "../domain/errors"
 import { snapshotData } from "../kernel/snapshotData"
 
 export interface RuleSnapshotOptions {

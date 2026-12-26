@@ -34,8 +34,8 @@ async function release({ drop = {}, environment = true, migration = {}, observe 
     const dir = profile.directory
     await put(adapters, `dist/${dir}/index.js`, `export const ${key} = 1\n`)
     await put(adapters, `dist/${dir}/schema/index.js`, `export const schema_${key} = 1\n`)
-    await put(adapters, `migrations/${profile.migrations}/0001_framework.sql`, "CREATE TABLE a();\n")
-    await put(adapters, `migrations/${profile.migrations}/0002_next.sql`, "CREATE TABLE b();\n")
+    await put(adapters, `migrations/${profile.migrations}/base/0001_baseline.sql`, "CREATE TABLE a();\n")
+    await put(adapters, `migrations/${profile.migrations}/jobs/0001_baseline.sql`, "CREATE TABLE b();\n")
   }
   const built = await writeAdapterBuildIds(adapters)
   const evidence = []
@@ -47,7 +47,7 @@ async function release({ drop = {}, environment = true, migration = {}, observe 
       adapter: key,
       ...(environment ? { environment: { runtime: "node", runtimeVersion: "v22.0.0", databaseEngine: `${key}-engine`, databaseVersion: "1.2.3" } } : {}),
       // What a suite reads back from the database it migrated: the ids in the bookkeeping table, not a declared list.
-      ...(observe ? { migration: { source: "xonava_schema_version", state: "required-and-applied", schemaVersion: (migration[key] ?? ["0001_framework", "0002_next"]).at(-1), migrationIds: migration[key] ?? ["0001_framework", "0002_next"], ...(migration.state === undefined ? {} : { state: migration.state }) } } : {}),
+      ...(observe ? { migration: { source: "xonava_schema_version", state: "required-and-applied", schemaVersion: (migration[key] ?? ["base/0001_baseline", "jobs/0001_baseline"]).at(-1), migrationIds: migration[key] ?? ["base/0001_baseline", "jobs/0001_baseline"], ...(migration.state === undefined ? {} : { state: migration.state }) } } : {}),
       adapterBuild: { packageName: ADAPTER_PROFILES[key].packageName, adapterBuildId: build[key] ?? built[key].adapterBuildId },
       records: required.map(guaranteeId => ({ guaranteeId, adapter: key, status: "proven", suite: `${key}-suite`, assertions: 2, tests: ["a", "b"], sourceDigest: "b".repeat(64), recordedAt: "2026-11-19T10:00:00.000Z" })),
       checks: [],
@@ -90,7 +90,7 @@ describe("emitCertificateSets", () => {
     assert.equal(cert.evidence.artifactSha256, fixture.summary.evidence[0].sha256)
     assert.equal(cert.evidence.sourceRevision, REVISION)
     assert.deepEqual(cert.evidence.environment, { runtime: "node", runtimeVersion: "v22.0.0", databaseEngine: "pg-engine", databaseVersion: "1.2.3" })
-    assert.deepEqual(cert.migration, { state: "required-and-applied", schemaVersion: "0002_next", migrationIds: ["0001_framework", "0002_next"] })
+    assert.deepEqual(cert.migration, { state: "required-and-applied", schemaVersion: "jobs/0001_baseline", migrationIds: ["base/0001_baseline", "jobs/0001_baseline"] })
     assert.equal(cert.failureBehavior.runtimeIfTopologyChanges, "fail-closed")
   })
 
@@ -126,9 +126,9 @@ describe("emitCertificateSets", () => {
   })
 
   it("refuses evidence whose observed migrations differ from the shipped files (missing, extra or reordered)", async () => {
-    await assert.rejects(emit(await release({ migration: { pg: ["0001_framework"] } })), /pg guarantee evidence observed migrations \[0001_framework\] but the build ships \[0001_framework, 0002_next\]/)
-    await assert.rejects(emit(await release({ migration: { mysql: ["0001_framework", "0002_next", "0003_extra"] } })), /mysql guarantee evidence observed migrations/)
-    await assert.rejects(emit(await release({ migration: { d1: ["0002_next", "0001_framework"] } })), /d1 guarantee evidence observed migrations/)
+    await assert.rejects(emit(await release({ migration: { pg: ["base/0001_baseline"] } })), /pg guarantee evidence observed migrations \[base\/0001_baseline\] but the build ships \[base\/0001_baseline, jobs\/0001_baseline\]/)
+    await assert.rejects(emit(await release({ migration: { mysql: ["base/0001_baseline", "jobs/0001_baseline", "jobs/0002_extra"] } })), /mysql guarantee evidence observed migrations/)
+    await assert.rejects(emit(await release({ migration: { d1: ["jobs/0001_baseline", "base/0001_baseline"] } })), /d1 guarantee evidence observed migrations/)
   })
 
   it("refuses evidence that does not report the migrations as required-and-applied", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllAbacBundle, canonicalRequestNormalization } from "./canonicalRequest"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -34,7 +34,7 @@ function createPersistence(): PersistenceProvider {
 describe("HTTP write handler rate-limit configuration", () => {
   it("reports post-commit effect failures through adapter dependencies", async () => {
     const emit = vi.fn()
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: {
         telemetry: { emit },
         assertValidCsrf: vi.fn(),
@@ -72,7 +72,7 @@ describe("HTTP write handler rate-limit configuration", () => {
 
   it("fails closed when the framework cache adapter is absent", async () => {
     const execute = vi.fn()
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: {
         assertValidCsrf: vi.fn(),
          resolveAbacBundle: vi.fn(async ({ moduleKey }) => allowAllAbacBundle(moduleKey)),

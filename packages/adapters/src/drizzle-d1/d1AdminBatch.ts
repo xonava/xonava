@@ -17,6 +17,8 @@ import { d1ColumnInputValue } from "./d1Utils"
 import type { DrizzleEntityRegistry } from "./drizzlePersistenceProvider"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 
+const DEFAULT_MAX_BATCH_ITEMS = 100
+
 /**
  * Operator actions on D1: each change of the operations CLI (`@xonava/core/admin`) as semantic atomic-batch commands, so the store
  * write and the action's audit record commit in one D1 batch, or neither does. D1 has no interactive transactions, so the stores
@@ -51,7 +53,7 @@ export const D1_ADMIN_WRITABLE_FIELDS: ReadonlySet<string> = Object.freeze(new S
 const PUBLISHED_EXPIRED = `json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ? AND ${notHeld(D1_HOLD_TABLES, "any", false)}`
 
 function pruneRowBudget(maxBatchItems: number | undefined): number {
-  const budget = Math.floor(((maxBatchItems ?? 100) - 1) / 2)
+  const budget = Math.floor(((maxBatchItems ?? DEFAULT_MAX_BATCH_ITEMS) - 1) / 2)
   if (budget < 1) throw new ConfigurationError("D1 operator prune needs a batch of at least 3 statements (maxBatchItems)")
   return budget
 }

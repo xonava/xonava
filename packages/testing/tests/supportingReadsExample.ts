@@ -1,17 +1,10 @@
 // Source of truth for the code blocks in docs/guides/supporting-reads.md.
 // documentationExamples.test.ts compiles and runs this module and checks that
 // every ```ts block in the guide appears here verbatim.
-import { z } from "zod"
-import {
-  createFrameworkErrorHandler,
-  createFrameworkWriteHandler,
-  admitModuleAction,
-  parseUniqueQueryParameters,
-  resolveEndpointRequestContext,
-  resolveRequestMetadata,
-} from "@xonava/adapters/http"
-import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
-import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
+import { createApplication, defineMutation, defineRead, type ApplicationRuntime } from "@xonava/adapters/http"
+import { contractSchema, defineRouteContract, type RouteOutput } from "@xonava/adapters/openapi"
+import type { FrameworkAdapterDeps } from "@xonava/adapters/server"
+import type { CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
 import {
   createAbacAuthorizer,
   createAbacBundle,
@@ -21,18 +14,13 @@ import {
   NotFoundError,
   Predicate,
   PublicBusinessError,
-  ValidationError,
   type AbacPolicy,
   type PredicateNode,
   type Principal,
   type RequestContext,
 } from "@xonava/core/domain"
-import { createOperation, type MutationOperationContext, type OperationAuthorizationPort } from "@xonava/core/operation"
-import {
-  createTenantScopedPersistenceProvider,
-  type PersistenceProvider,
-  type UnversionedEntityDescriptor,
-} from "@xonava/core/persistence"
+import type { OperationAuthorizationPort, OperationDefinition } from "@xonava/core/operation"
+import type { PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { createUnrestrictedMutationPlan, createVerifiedScopeResolution, type AbacPolicyProvider, type ScopeResolver } from "@xonava/core/security"
 
 // --8<-- model
@@ -206,33 +194,10 @@ const resolverBinding: CompiledScopeResolverBinding = {
   allowedTargetKinds: ["tenant"],
 }
 
-function routeBinding(routeKey: "assignWarehouse" | "warehouseOptions"): CompiledRouteBinding {
-  const write = routeKey === "assignWarehouse"
-  return {
-    routeKey,
-    definitionVersion: 1,
-    transport: "http",
-    method: write ? "POST" : "GET",
-    pathTemplate: write ? "/orders/:id/assign-warehouse" : "/orders/warehouse-options",
-    exposure: "authenticated",
-    operationKey: `${ORDERS}.${routeKey}`,
-    scopeResolution: { kind: "resolver", resolverKey: "session-tenant", allowedTargetKinds: ["tenant"] },
-    anonymousPrincipal: { allowed: false },
-    inputPolicy: {},
-    outputPolicy: {},
-    mutation: write ? { allowed: true } : { allowed: false },
-    authorizationPlanKey: ORDERS,
-  }
-}
-
 export function ordersRequestNormalization(
   verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined>,
-): FrameworkRequestNormalization {
+): ApplicationRuntime["requestNormalization"] {
   return {
-    routeBindings: {
-      assignWarehouse: routeBinding("assignWarehouse"),
-      warehouseOptions: routeBinding("warehouseOptions"),
-    },
     resolverBindings: new Map([[resolverBinding.key, resolverBinding]]),
     async resolveTrustedSession({ request }) {
       const login = await verifyLogin(request)
@@ -273,78 +238,48 @@ export function ordersRequestNormalization(
 }
 // --8<-- end
 
-// --8<-- admission
-/**
- * Admits a supporting read with the PARENT action. It resolves a fresh bundle for the
- * parent module and asks the same question the save will ask: may this caller run
- * "assignWarehouse"? A deny, a missing grant, a disabled module or a missing bundle
- * all refuse. A conditional grant admits the read, because some order may qualify;
- * the save re-checks the actual order.
- */
-export async function admitParentAction(deps: FrameworkAdapterDeps, context: RequestContext, action: string): Promise<void> {
-  const bundle = await deps.resolveAbacBundle({ moduleKey: ORDERS, context })
-  admitModuleAction({ adapterDeps: deps, moduleKey: ORDERS, action, context, bundle })
-}
-// --8<-- end
-
 // --8<-- read
 /** At most this many options are returned. */
 export const WAREHOUSE_OPTION_LIMIT = 25
 
-export type WarehouseOption = { id: string; label: string }
-export type WarehouseOptions = { items: WarehouseOption[]; truncated: boolean }
+export const warehouseOptionsContract = defineRouteContract({
+  operationId: "warehouseOptions",
+  method: "GET",
+  path: "/orders/warehouse-options",
+  query: { q: contractSchema.string({ maxLength: 50 }).optional() },
+  // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
+  output: contractSchema.object({
+    items: contractSchema.array(contractSchema.object({ id: contractSchema.uuid(), label: contractSchema.string() })),
+    truncated: contractSchema.boolean(),
+  }),
+})
+export type WarehouseOptions = RouteOutput<typeof warehouseOptionsContract>
 
-const errorHandler = createFrameworkErrorHandler()
-
-export function createWarehouseOptionsHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return async (request: Request): Promise<Response> => {
-    const metadata = resolveRequestMetadata(request)
-    // Every outcome, including errors, must stay out of shared caches.
-    const respond = (response: Response): Response => {
-      response.headers.set("cache-control", "no-store")
-      response.headers.set("x-request-id", metadata.requestId)
-      return response
+export const warehouseOptions = defineRead({
+  contract: warehouseOptionsContract,
+  // The PARENT module and action: may this caller assign a warehouse to an order?
+  moduleKey: ORDERS,
+  action: "assignWarehouse",
+  skipCapabilityCheck: true,
+  // The labels are shown on purpose to people who may not read warehouses, so no warehouse rules apply.
+  returns: "plain",
+  maxRows: WAREHOUSE_OPTION_LIMIT,
+  async load({ input, persistence }) {
+    const q = input.query.q?.trim() ?? ""
+    const { rows } = await persistence.repository<Warehouse>(warehouseEntity).findMany({
+      filter: q === ""
+        ? Predicate.eq("active", true)
+        : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
+      sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
+      // One more than the limit, to learn whether the list was cut.
+      pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
+    })
+    return {
+      items: rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
+      truncated: rows.length > WAREHOUSE_OPTION_LIMIT,
     }
-    try {
-      const context = await resolveEndpointRequestContext({
-        request,
-        routeKey: "warehouseOptions",
-        normalization: args.requestNormalization,
-        requestMetadata: metadata,
-      })
-      if (context.scope.kind !== "tenant") throw new ForbiddenError("A tenant-scoped session is required")
-      await admitParentAction(args.adapterDeps, context, "assignWarehouse")
-
-      const query = parseUniqueQueryParameters(request)
-      for (const key of Object.keys(query)) if (key !== "q") throw new ValidationError(`Unknown query parameter: ${key}`)
-      const q = query.q?.trim() ?? ""
-      if (q.length > 50) throw new ValidationError("q must be at most 50 characters")
-
-      // Tenant scope is structural: this provider cannot reach another tenant's rows.
-      const persistence = createTenantScopedPersistenceProvider(args.createPersistence(context), context.scope.tenantId)
-      const result = await persistence.repository<Warehouse>(warehouseEntity).findMany({
-        filter: q === ""
-          ? Predicate.eq("active", true)
-          : Predicate.and(Predicate.eq("active", true), Predicate.contains("label", q)),
-        sort: [{ field: "label", direction: "asc" }, { field: "id", direction: "asc" }],
-        // One more than the limit, to learn whether the list was cut.
-        pagination: { kind: "offset", page: 1, pageSize: WAREHOUSE_OPTION_LIMIT + 1 },
-      })
-      const body: WarehouseOptions = {
-        // A fixed allowlist: nothing else on the warehouse row can leave through this endpoint.
-        items: result.rows.slice(0, WAREHOUSE_OPTION_LIMIT).map(({ id, label }) => ({ id, label })),
-        truncated: result.rows.length > WAREHOUSE_OPTION_LIMIT,
-      }
-      return respond(Response.json(body))
-    } catch (error) {
-      return respond(errorHandler(error, metadata))
-    }
-  }
-}
+  },
+})
 // --8<-- end
 
 // --8<-- save
@@ -361,14 +296,14 @@ const tenantSession: OperationAuthorizationPort<unknown> = {
   },
 }
 
-export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
-  return createOperation<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }>({
+function assignOperation(deps: FrameworkAdapterDeps): OperationDefinition<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }> {
+  return {
     key: `${ORDERS}.assignWarehouse`,
     kind: "mutation",
     idempotency: { mode: "forbidden" },
     atomicity: { kind: "standard", mode: "required" },
     authorization: tenantSession,
-    async execute({ operation, input }: { operation: MutationOperationContext; input: { orderId: string; warehouseId: string } }) {
+    async execute({ operation, input }) {
       const request = operation.request!
       // The persistence is tenant-scoped: another tenant's id is simply not found.
       const order = await operation.persistence.repository<Order>(orderEntity).findById(input.orderId)
@@ -395,34 +330,35 @@ export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
       await operation.persistence.repository<Order>(orderEntity).update(order.id, { warehouseId: warehouse.id })
       return { id: order.id, warehouseId: warehouse.id }
     },
-  })
+  }
 }
 
-export function createAssignWarehouseHandler(args: {
-  adapterDeps: FrameworkAdapterDeps
-  requestNormalization: FrameworkRequestNormalization
-  createPersistence: (context: RequestContext) => PersistenceProvider
-}) {
-  return createFrameworkWriteHandler({
-    adapterDeps: args.adapterDeps,
-    requestNormalization: args.requestNormalization,
-    scope: { scope: "tenant" },
-    moduleKey: ORDERS,
-    action: "assignWarehouse",
-    skipCapabilityCheck: true,
-    runtimeCapabilities: { deferredExecution: false, cache: false },
-    createPersistence: args.createPersistence,
-    validation: {
-      params: z.object({ id: z.string().uuid() }).strict(),
-      body: z.object({ warehouseId: z.string().uuid() }).strict(),
-    },
-    definition: createAssignWarehouse(args.adapterDeps).definition,
-    resolveInput: async ({ validated }) => ({
-      orderId: (validated.validatedParams as { id: string }).id,
-      warehouseId: (validated.validatedBody as { warehouseId: string }).warehouseId,
-    }),
-  })
-}
+export const assignWarehouse = (deps: FrameworkAdapterDeps) => defineMutation({
+  contract: defineRouteContract({
+    operationId: "assignWarehouse",
+    method: "POST",
+    path: "/orders/{id}/assign-warehouse",
+    params: { id: contractSchema.uuid() },
+    body: contractSchema.object({ warehouseId: contractSchema.uuid() }),
+    output: contractSchema.object({ id: contractSchema.uuid(), warehouseId: contractSchema.uuid() }),
+    idempotency: "forbidden",
+    errors: { 400: ["WAREHOUSE_NOT_ACCEPTING"], 404: ["NOT_FOUND"] },
+  }),
+  moduleKey: ORDERS,
+  action: "assignWarehouse",
+  skipCapabilityCheck: true,
+  toInput: ({ input }) => ({ orderId: input.params.id, warehouseId: input.body.warehouseId }),
+  operation: assignOperation(deps),
+})
+// --8<-- end
+
+// --8<-- application
+/** Both routes, from one runtime. `application.handle` answers their requests. */
+export const createDispatchApplication = (runtime: ApplicationRuntime) => createApplication({
+  runtime,
+  reads: { warehouseOptions },
+  mutations: { assignWarehouse: assignWarehouse(runtime.adapterDeps) },
+})
 // --8<-- end
 
 // ---------------------------------------------------------------------------

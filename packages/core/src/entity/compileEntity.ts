@@ -1,5 +1,6 @@
+import { defaultEntityNamespace } from "./entityNamespace"
 import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
-import { ConfigurationError } from "../domain"
+import { ConfigurationError } from "../domain/errors"
 import type { EntityIncludeAllowlist, EntityRelations, NoIncludes, NoRelations, RELATION_TYPES } from "./relations"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import type { RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"
@@ -10,28 +11,14 @@ import type {
   EntityDefinitionInput,
 } from "./defineEntity"
 import { ENTITY_DEFINITION_BRAND, isEntityDefinition, registerEntityDefinition } from "./brands"
-import { assertEntityQueryLimits, validateEntity } from "./validateEntity"
+import { assertSettings } from "../domain/settings"
+import { QUERY_LIMIT_RULES } from "./queryLimitRules"
+import { validateEntity } from "./validateEntity"
 import { compileEntityLifecycle, type CompiledEntityLifecycle } from "./lifecycle"
 import { compileEntityScope, type CompiledEntityScope } from "./entityScope"
 import { compileQueryBudget, type QueryBudget } from "../query/queryBudget"
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
 
-/**
- * Default per-entity namespace: `${moduleKey}:${name}`, or
- * `${moduleKey}:${namespace}:${name}` when the entity declares a persistence
- * namespace. Entity names are unique only within a module and persistence
- * namespace, so defaults are qualified by both; entities without a namespace
- * keep the original two-segment form, so their idempotency namespaces are
- * unchanged. Injective: neither the module key nor the entity name may contain
- * ":" (validateEntity), so the form without a namespace has exactly two
- * segments and every form with a non-empty namespace has at least three. An
- * absent namespace and "" are the same persistence namespace. Used for the
- * default idempotency namespace and, under the reserved "entity:" prefix, the
- * default cache tag and key prefix.
- */
-export function defaultEntityNamespace(moduleKey: string, entity: { readonly name: string; readonly namespace?: string }): string {
-  return entity.namespace ? `${moduleKey}:${entity.namespace}:${entity.name}` : `${moduleKey}:${entity.name}`
-}
 import { assertRevealableAuditFields, type AuditFieldClassification, type AuditFieldClassifications } from "../events/durability/audit"
 import type { SearchPort } from "../query/search"
 
@@ -177,7 +164,7 @@ export function compileEntity<
   const requirements = requiredRuntimeRequirements(definition as unknown as EntityDefinitionInput<never>)
   assertDependencies(definition.entity.name, requirements, options?.dependencies)
   const lifecycle = compileEntityLifecycle(definition.lifecycle)
-  assertEntityQueryLimits(definition.entity.name, definition.queryLimits)
+  assertSettings(`Entity "${definition.entity.name}" queryLimits`, QUERY_LIMIT_RULES, definition.queryLimits)
   const dataClassification = entityFieldClassifications(definition.entity.fields, definition.dataClassification)
   const derivedAuditClassification: AuditFieldClassifications = Object.fromEntries(Object.entries(dataClassification).map(([field, classification]) => [field, classification === "restricted" ? "omit" : classification === "confidential" ? "mask" : "include"]))
   // An explicit audit map may tighten, but never weaken, classification-derived
@@ -235,7 +222,7 @@ export function compileEntity<
       ...(definition.queryLimits?.maxCount !== undefined ? { maxCount: definition.queryLimits.maxCount } : {}),
       ...(definition.queryLimits?.maxSearchableColumns !== undefined ? { maxSearchableColumns: definition.queryLimits.maxSearchableColumns } : {}),
     },
-    compiledPagination: { strategy: definition.pagination?.strategy ?? "offset" as const, ...(definition.queryLimits?.maxOffset !== undefined ? { maxOffset: definition.queryLimits.maxOffset } : {}) },
+    compiledPagination: { strategy: definition.pagination?.strategy ?? "offset" as const, ...(definition.pagination?.strategy === "offset" && definition.pagination.maxOffset !== undefined ? { maxOffset: definition.pagination.maxOffset } : {}) },
     compiledAudit: { enabled: definition.audit !== false, guarantee: definition.audit === false ? "best-effort" : definition.audit.auditGuarantee ?? "best-effort", fieldClassification: auditFieldClassification },
     compiledCache: { enabled: definition.cache !== false, guarantee: definition.cache !== false ? "generation-qualified" as const : "none" as const },
     compiledIdempotency: { required: definition.idempotency !== false, namespace: definition.idempotency === false ? defaultEntityNamespace(definition.moduleKey, definition.entity) : definition.idempotency.namespace ?? defaultEntityNamespace(definition.moduleKey, definition.entity) },

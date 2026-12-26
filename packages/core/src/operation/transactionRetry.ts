@@ -11,8 +11,11 @@ export const RETRYABLE_TRANSACTION_CLASSIFICATIONS: readonly RetryableTransactio
 
 /** Declarative, serializable backoff between whole-operation attempts. Defaults: 25 ms, capped at 500 ms, doubling, equal jitter. */
 export interface TransactionRetryBackoff {
+  /** The first wait before the operation runs again. */
   initialMs?: number
+  /** The longest wait before the operation runs again. */
   maxMs?: number
+  /** Each further wait is this many times longer. */
   multiplier?: number
   /** `equal` (default) spreads retries; `none` is deterministic. */
   jitter?: "none" | "equal"

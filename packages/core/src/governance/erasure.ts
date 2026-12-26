@@ -1,4 +1,4 @@
-import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from "../domain"
+import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from "../domain/errors"
 import { Predicate } from "../domain/predicate"
 import type { ObjectStore } from "../object-store/objectStore"
 import { exportObjectKeys, type ExportProgress } from "./export"
@@ -6,6 +6,8 @@ import { governanceEntityKey, holdCovers, type LegalHold, type LegalHoldStore } 
 import type { GovernanceRequest, GovernanceRequestStore } from "./requests"
 import { actOnRow, deletesRow, governedEntities, rowHeld, rowId, rowsAfter, type Governed, type GovernedEntity, type TenantPersistence } from "./rows"
 import type { SubjectKeys } from "./subjectKeys"
+
+const DEFAULT_MAX_STEPS = 1_000
 
 /** Rows handled per step. Their ids go to the framework scrub in one call, far below D1's 100 bound values. */
 export const ERASURE_BATCH = 20
@@ -171,7 +173,7 @@ export function createSubjectErasure(options: SubjectErasureOptions): SubjectEra
 
   return Object.freeze({
     step,
-    async run(tenantId: string, requestId: string, maxSteps = 1_000) {
+    async run(tenantId: string, requestId: string, maxSteps = DEFAULT_MAX_STEPS) {
       let request = await step(tenantId, requestId)
       for (let taken = 1; taken < maxSteps && request.state === "running"; taken += 1) request = await step(tenantId, requestId)
       return request

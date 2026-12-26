@@ -149,12 +149,14 @@ describe("provider transactions", () => {
 
   it("sets a transaction-local statement timeout only when a timeout is requested", async () => {
     const withTimeout = fakeDb()
-    await provider(withTimeout.db).runInTransaction(async () => "ok", { timeoutMs: 1500.9 })
+    await provider(withTimeout.db).runInTransaction(async () => "ok", { timeoutMs: 1500 })
     expect(withTimeout.executed).toHaveLength(1)
     expect(renderSql("pg", withTimeout.executed[0])).toEqual({ sql: "SET LOCAL statement_timeout = 1500", params: [] })
-    const floor = fakeDb()
-    await provider(floor.db).runInTransaction(async () => "ok", { timeoutMs: 0 })
-    expect(renderSql("pg", floor.executed[0])?.sql).toBe("SET LOCAL statement_timeout = 1")
+    for (const timeoutMs of [0, 1500.9, 2 ** 31]) {
+      const refused = fakeDb()
+      await expect(provider(refused.db).runInTransaction(async () => "ok", { timeoutMs })).rejects.toThrow("Transaction timeoutMs must be an integer from 1 to 2147483647")
+      expect(refused.executed).toEqual([])
+    }
     const without = fakeDb()
     await provider(without.db).runInTransaction(async () => "ok")
     expect(without.executed).toEqual([])

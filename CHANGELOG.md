@@ -7,6 +7,72 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.15.0] — 2026-12-26
+
+One structure, three ways in. Use the whole framework with one call, build one endpoint with a wrapper, or use one domain on its own.
+This release renames and removes things so that there is one clear way to do each: read the upgrade notes before you install it.
+
+### Upgrade notes
+
+1. **If you use `createAbacBundleCache` and any policy has a `startsAt` or `endsAt`, upgrade.** See the first item under Fixed.
+2. **The migrations are one set per domain.** Run `xonava migrate apply`: it takes over a 0.14 database without touching a row and
+   adds the quota tables. A database older than 0.14 is refused; bring it to 0.14 first with the 0.14 package.
+3. **Several names changed, and an unknown option is now refused at startup** instead of being ignored.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrading-to-0150-from-014x) has the steps and every old and new name.
+
+### Added
+
+- **[One call](docs/guides/choose-your-level.md).** `createApplication({ runtime, entities, reads, mutations, openapi? })` returns the
+  request handler, the routes, the OpenAPI document and the client contracts. The starter and the examples use it.
+- **[Read and mutation wrappers](docs/guides/custom-endpoints.md).** `defineRead` with `createReadHandler`, and `defineMutation` with
+  `createMutationHandler`. A read is cached per caller unless you say otherwise. `changes: [entity]` on a mutation clears the cached
+  answers and sends the live signals, also on a retry after a crash. Your own endpoints pass the same steps as the built-in routes:
+  session and scope, CSRF, permission, flag, rate limit, quota.
+- **[Domains on their own](docs/guides/use-one-domain.md)**, without the rest of the framework: permissions
+  (`@xonava/core/abac`, `createAccessControl`), cache, rate limits, feature flags and more, and
+  [with a database](docs/guides/use-one-domain-with-a-database.md) audit, jobs, workflow, webhooks and others. `createCallerContext`
+  makes the request context they expect from plain values. Imports load only what they need: `core/cache` 14 files instead of 59.
+- **[Tables per domain](docs/guides/persistence-setup.md#choose-the-domains-you-need).** `domains` on the migrators, the schema checks
+  and `xonava migrate apply --domains jobs` installs only what you use. Without it you get all of them.
+- **[Quotas](docs/guides/quotas.md).** `createQuota` with stores for PostgreSQL, MySQL, D1, libSQL and memory. A limit is not exceeded
+  under concurrency, and one idempotency key counts once.
+- **[Settings](docs/reference/settings.md)** follow one rule. The runtime takes `defaults` for all entities, an entity overrides them,
+  and `describeSettings()` prints each final value and where it came from. `flag` and `quota` are settings of an entity or a route.
+- `runQuotaStoreContractTests` in `@xonava/testing`.
+
+### Changed (breaking)
+
+- `createFrameworkWriteHandler` is `createMutationHandler(runtime, defineMutation({ ... }))`.
+- Migration files moved to `migrations/<database>/<domain>/0001_baseline.sql`, and `requiredMigrations` on the schema checks is
+  `domains`.
+- Settings have one name in every domain, for example `ttlMs`, `maxBodyBytes` and `toleranceMs`.
+- A caller whom no policy lets read an entity gets 403, not an empty list.
+- An entity or route that needs a service the runtime does not have is refused at startup, not on the first request.
+- Rate-limit keys name the route. Running counters start again once.
+
+### Removed
+
+- The test tables that the old migrations created. No store used them. An upgraded database keeps them until you drop them.
+- Exports without a use of their own; the upgrade guide lists them.
+
+### Fixed
+
+- `createAbacBundleCache`, called without `at`, went on using a policy after its `endsAt` had passed, and did not start using one
+  when its `startsAt` arrived, until the bundle left the cache or the process restarted. A permission that was given for a limited
+  time therefore stayed in force. The cache now notices when a policy starts or ends. `createAbacBundle` was not affected, and nor
+  were policies without dates. Present since 0.9.0.
+- Raising some `queryLimits` of an entity (predicate depth, nodes, `in` values, search bytes) had no effect.
+- Several numbers were taken as given or silently changed, and are now refused outside their range: `maxAttempts` and `timeoutMs` of
+  a bulk job, `retry.backoffMs`, the limits of `findPending` and `drainPendingInvalidations`, `pageSize` of `exportAuditChain`, the
+  delivery `leaseMs` and the PostgreSQL transaction `timeoutMs`.
+- An operation with a deadline very far away was refused on MySQL. The wait is now capped.
+- Two operations that shared an action could replay each other's answer under one `Idempotency-Key`. This is now a 409.
+
+### Not proven
+
+A deployed D1 database, deployed Cloudflare live connections, a remote libSQL server and a real browser were not part of the tests.
+
 ## [0.14.0] — 2026-12-25
 
 Live updates. Clients are told when something changed, people have a notification inbox, and libSQL is a supported database

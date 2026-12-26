@@ -233,7 +233,7 @@ in order of impact:
 | Cache | One shared `CacheService` (single-flight and `maxInFlight` apply), batched generation lookups, finer invalidation than a tenant-wide tag, no tag writes that can never be read, separate namespaces and byte bounds for rate limits and pages. |
 | Search | `fullText` through the `SearchPort`, prefix search that can use an index, minimum term length and a cap; substring `LIKE` stays opt-in. |
 | Round trips and transactions | Batched outbox inserts, fewer statements per workflow commit and job transition, `RETURNING` instead of read-backs, a capped `deleteWhere`, independent queries run in parallel. Request bodies parsed after authentication and rate limiting (H12) moved to 0.10. |
-| Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default, validated at startup with a `Fix:` message, and listed in one [reference table](reference/performance-settings.md). |
+| Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default, validated at startup with a `Fix:` message, and listed in one [reference table](reference/settings.md). |
 
 **Evidence.** A scale suite seeds large tables on PostgreSQL, MySQL and D1 and asserts, from `EXPLAIN`, that each hot
 query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.
@@ -252,7 +252,7 @@ Status: 0.10 released (2026-12-22); 0.11 released (2026-12-24). Each release is 
 
 ## 0.12 to 0.14 — Complete the base, then live updates
 
-Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 released (2026-12-25); 0.14 released (2026-12-25).
+Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 released (2026-12-25); 0.14 released (2026-12-25); 0.15 released (2026-12-26).
 
 - **0.12, no gaps in the base.**
   - **Observability.** One trace from the HTTP request through the outbox, jobs, workflows and schedules; metrics
@@ -281,6 +281,9 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
   - **Connections.** An authorized WebSocket layer with fan-out between processes, and a Cloudflare variant. A
     connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
   - **Notifications, live queries and a libSQL adapter.**
+
+- **0.15, one structure, three ways in** ([plan](plans/0.15-one-structure-three-ways-in.md)), released. The whole framework in one
+  call, a read and a mutation wrapper for single endpoints, or one domain alone, all over the same core rules.
 
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation
 hierarchy, tenant setup, future-dated changes, and a store for `rules`. The documentation site waits until `1.0` is near.

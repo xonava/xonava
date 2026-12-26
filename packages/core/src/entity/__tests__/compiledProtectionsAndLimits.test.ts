@@ -62,7 +62,8 @@ describe("compiled query budget", () => {
   it("compiles a strict budget from declared limits without non-budget keys", () => {
     const compiled = defineEntity<Record<string, unknown>>({
       ...base(),
-      queryLimits: { maxOffset: 500, maxCount: 1000, maxSearchableColumns: 2, maxSortFields: 3 },
+      pagination: { strategy: "offset", maxOffset: 500 },
+      queryLimits: { maxCount: 1000, maxSearchableColumns: 2, maxSortFields: 3 },
     })
     expect(compiled.compiledQuery.budget.maxSortFields).toBe(3)
     expect(Object.keys(compiled.compiledQuery.budget)).not.toContain("maxOffset")
@@ -76,12 +77,12 @@ describe("compiled query budget", () => {
   it("rejects unknown query limit keys as configuration errors", () => {
     expect(() => defineEntity<Record<string, unknown>>({
       ...base(),
-      queryLimits: { maxOffset: 10, maxFilterJsonBytes: 10 } as never,
+      queryLimits: { maxOffset: 10 } as never,
     })).toThrow(ConfigurationError)
     expect(() => defineEntity<Record<string, unknown>>({
       ...base(),
       queryLimits: { maxPredicateDepht: 3 } as never,
-    })).toThrow(/unknown query limit/)
+    })).toThrow(/unknown setting "maxPredicateDepht"/)
   })
 })
 

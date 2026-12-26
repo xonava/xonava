@@ -1,5 +1,5 @@
 import type { IoContext } from "../operation/deadline"
-import type { ExecutionScopeId } from "../domain"
+import type { ExecutionScopeId } from "../domain/executionScope"
 
 export type SequenceResetPeriod = "never" | "year" | "month" | "day"
 export interface SequenceDefinition {

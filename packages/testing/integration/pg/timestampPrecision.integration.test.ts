@@ -2,7 +2,7 @@ import pg from "pg"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzlePgTemporalHistoryStore, DrizzlePgWorkflowStore } from "@xonava/adapters/drizzle-pg"
 import { scheduleWorkflowRetry } from "@xonava/core/workflow"
-import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
+import { applyShippedPgMigrations } from "../../fixtures/postgres/bootstrap.js"
 import { pgCertificationUrl } from "./database.js"
 
 /**
@@ -16,12 +16,7 @@ describe("PostgreSQL timestamp precision", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-    await pool.query(await readPostgresMigration("0001_framework.sql", SCHEMA))
-    await pool.query(await readPostgresMigration("0002_workflow_signal_buffering.sql", SCHEMA))
-    await pool.query(await readPostgresMigration("0006_schema_version.sql", SCHEMA))
-    await pool.query(await readPostgresMigration("0008_workflow_signal_scope.sql", SCHEMA))
-    // The store reads and writes the linkage columns of 0012 (child workflows) on every commit.
-    await pool.query(await readPostgresMigration("0012_workflow_children.sql", SCHEMA))
+    await applyShippedPgMigrations(pool, SCHEMA, ["workflows", "temporal"])
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`).catch(() => undefined); await pool.end() })
 

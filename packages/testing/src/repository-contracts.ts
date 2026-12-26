@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest"
 import { Predicate } from "@xonava/core/domain"
 import type { PersistenceProvider, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
+import { DEFAULT_QUERY_BUDGET } from "@xonava/core/query"
 
 interface TestEntity {
   id: string
@@ -60,6 +61,13 @@ export function runRepositoryContractTests(
       await repo.insert({ id: "many-b", name: "b", value: 2 })
       const result = await repo.findMany()
       expect(result.rows.length).toBeGreaterThanOrEqual(2)
+    })
+
+    it("FindMany serves a query as large as the given budget allows", async () => {
+      await repo.insert({ id: "budget-a", name: "budget-a", value: 1 })
+      const filter = Predicate.in("name", ["budget-a", ...Array.from({ length: 149 }, (_, index) => `budget-none-${index}`)])
+      const result = await repo.findMany({ filter, budget: { ...DEFAULT_QUERY_BUDGET, maxInValues: 150 } })
+      expect(result.rows.map((row) => row.name)).toEqual(["budget-a"])
     })
 
     it("FindMany leaves the total absent unless an offset request asks for it", async () => {
