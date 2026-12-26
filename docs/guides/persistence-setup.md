@@ -68,7 +68,6 @@ Give the same list to both: the migrator creates the tables, the check refuses t
 | `machine-identity` | [Service accounts and API keys](machine-identity.md) | `legal-holds` |
 | `webhooks` | [Outgoing webhooks](webhooks.md) | `legal-holds` |
 | `notifications` | [Notifications](notifications.md) | `legal-holds` |
-| `reference` | Tables of the framework's own examples; no store uses them | `workflows` |
 
 | Setting | Default | Allowed |
 |---|---|---|

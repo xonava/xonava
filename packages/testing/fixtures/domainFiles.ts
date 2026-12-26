@@ -19,3 +19,6 @@ export async function readShippedMigrations(database: "postgres" | "mysql" | "d1
   }
   return files
 }
+
+/** The SQL of the tables only the suites use (`fixtures/<database>/suite-tables.sql`). `@xonava/adapters` does not ship them. */
+export const readSuiteTables = (database: "postgres" | "mysql" | "d1"): Promise<string> => readFile(fileURLToPath(new URL(`./${database}/suite-tables.sql`, import.meta.url)), "utf8")

@@ -352,7 +352,8 @@ None at present.
   idempotency key counts again, so keep receipts longer than any retry. `quotaRetentionPrune` runs in a retention runner; there is
   no admin action and no `xonava quota` command. Quotas are not part of the certificate sets.
 - **Migration domains.** The migrator adds domains and never removes one: taking a name off the list leaves its tables. It takes over a
-  database only at exactly the schema 0.14 left (or the first 0.15 builds). `reference` holds tables that no shipped store uses.
+  database only at exactly the schema 0.14 left (or the first 0.15 builds). The old test tables of a 0.14 database stay until
+  you drop them ([list](guides/upgrading.md#old-tables-you-can-drop)).
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 

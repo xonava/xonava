@@ -18,3 +18,4 @@ Breaking, old -> new:
 - `GovernanceScrubTables` -> `schemaVersion` is required, and a recorded domain whose table is not given makes the erasure fail; build the tables with `pgGovernanceScrubTables(schema)`, `mysqlGovernanceScrubTables(schema)` or `d1GovernanceScrubTables(schema)`.
 - `D1_DEFERRED_TABLES`, `applicableD1Statements` -> removed; every file creates what it uses.
 - `@xonava/testing` no longer carries copies of the framework migrations; it reads the ones `@xonava/adapters` ships.
+- The test tables of the old files (`records` on MySQL; `records`, `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL, and the `framework_` ones on D1) -> no longer created. No store uses them. In an upgraded database they stay as they are; the upgrading guide says how to drop them.

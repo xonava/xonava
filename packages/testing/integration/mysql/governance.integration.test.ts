@@ -14,14 +14,23 @@ import { createDrizzleMySqlNotificationStore, createDrizzleMySqlWebhookStore, re
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
+import { createDrizzleMySqlAuditChain, createMySqlLeaseStore, createMySqlTagGenerationStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
+import { registerTableUseTests, type TableUseStores } from "../shared/tableUses.js"
+import { inlineKeyring, inlineRecord, inlineSealer } from "../shared/auditInline.js"
+import { auditCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const DATABASE = uniqueMySqlDatabase("governance")
 const tables = createMySqlFrameworkSchema()
 
+const LEASE_SCOPE = encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" })
+
 describe("MySQL legal holds", () => {
   let pool: Pool
   let harness: GovernancePruneHarness
+  let stores: TableUseStores
+  let records = 0
   beforeAll(async () => {
     const admin = mysqlPoolFor(new URL(mysqlCertificationUrl()).pathname.slice(1))
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
@@ -42,6 +51,18 @@ describe("MySQL legal holds", () => {
     for (const [entity, table] of [[WEBHOOK_DELIVERY_ENTITY, tables.webhookDeliveries], [WEBHOOK_ENDPOINT_ENTITY, tables.webhookEndpoints]] as const) (registry as { register(...args: unknown[]): unknown }).register(entity, table, getTableColumns(table))
     const persistence = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never })
     const holdStore = createDrizzleMySqlLegalHoldStore(db as never, tables.governanceHolds)
+    const inline = createDrizzleMySqlPersistenceProvider({ db: db as never, registry: registry as never, auditTable: tables.audit, auditSealer: inlineSealer, auditInline: { keyring: inlineKeyring, markers: tables.auditChainMarkers, heads: tables.auditChainHeads } } as never)
+    stores = {
+      requests: createDrizzleMySqlGovernanceRequestStore(db as never, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(db as never, tables.governanceSubjectKeys),
+      notifications: createDrizzleMySqlNotificationStore(db as never, tables), temporal: new DrizzleMySqlTemporalHistoryStore(pool),
+      own: {
+        audit_chain_heads: () => (inline as unknown as SemanticAtomicBatchProvider).executeSemanticAtomicBatch([auditCommand(inlineRecord(`use-${++records}`, "t1"))]),
+        audit_chain_markers: () => createDrizzleMySqlAuditChain({ db, table: tables.audit, markers: tables.auditChainMarkers, heads: tables.auditChainHeads, keyring: inlineKeyring }).verify(),
+        cache_generations: () => createMySqlTagGenerationStore(pool).getTagGeneration("t"),
+        leases: () => createMySqlLeaseStore(pool).acquire({ scopeId: LEASE_SCOPE, namespace: "jobs", resourceId: `r${++records}` }, "w1", 1_000),
+        schedules: () => new DrizzleMySqlScheduleStore(pool).claimDueSchedules({ workerId: "w1", limit: 1, leaseDurationMs: 1_000 }),
+      },
+    }
     harness = {
       scrubber: createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables)),
       sealedScrubber: (fieldEncryption) => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables), { fieldEncryption }),
@@ -75,5 +96,6 @@ describe("MySQL legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzleMySqlGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzleMySqlSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerTableUseTests(() => harness, () => stores)
   registerMissingDomainTests(() => harness)
 })
