@@ -94,7 +94,7 @@ export interface Shop {
 }
 
 export function levelThree(shop: Shop) {
-  const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), defaultTtlMs: 60_000 })
+  const cache = new CacheService({ adapter: new InMemoryCacheAdapter(), ttlMs: 60_000 })
   const store = new InMemoryRateLimitStore()
   const access = createAccessControl({
     catalog: { moduleKey: "sales", actions: ["read"], capabilities: [], fields: { owner: { key: "owner", type: "string", operators: ["equals"] } } },

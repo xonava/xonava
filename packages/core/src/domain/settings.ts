@@ -54,6 +54,12 @@ export function assertSettings<T extends object>(where: string, rules: SettingRu
   }
 }
 
+/** Refuses an option that does not exist: a misspelled or renamed one would silently leave the default in force. */
+export function assertOptionNames<T extends object>(where: string, names: { readonly [K in keyof Required<T>]: true }, given: T): void {
+  const unknown = Object.keys(given).find((name) => !Object.hasOwn(names, name))
+  if (unknown !== undefined) throw new ConfigurationError(`${where} has the unknown setting "${unknown}", which would have no effect. Fix: remove it, or use one of ${Object.keys(names).join(", ")}.`)
+}
+
 /** Checks one number that is set in one place only, and returns it or its default. */
 export function resolveNumberSetting(name: string, rule: NumberSettingRule & { readonly default: number }, value: number | undefined): number {
   if (value === undefined) return rule.default

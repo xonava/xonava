@@ -11,13 +11,14 @@ import type { OperationDefinition } from "../operation/operationDefinition"
 import type { CommitMarkerEntry } from "../operation/operationEffectCollector"
 import type { OperationEnvironment } from "../operation/operationRunContext"
 import { sha256Hex } from "../serialization/sha256"
-import { resolveNumberSetting } from "../domain/settings"
+import { assertOptionNames, resolveNumberSetting } from "../domain/settings"
 import { DEFAULT_WEBHOOK_TOLERANCE_MS, standardWebhookVerifier, type WebhookVerifier } from "./signature"
 
 export const DEFAULT_MAX_WEBHOOK_RECEIVE_BYTES = 256 * 1024
 const MAX_WEBHOOK_RECEIVE_BYTES = 64 * 1024 * 1024
 /** An old message is a replay: no sender needs more than a day. */
 const MAX_WEBHOOK_TOLERANCE_MS = 86_400_000
+const OPTIONS = { source: true, secrets: true, verifier: true, toleranceMs: true, maxBodyBytes: true, operation: true, environment: true, identity: true, idempotency: true, now: true, onError: true } as const
 const RECEIPT = Object.freeze({ status: 200 })
 
 /** What the declared operation receives. */
@@ -82,6 +83,7 @@ async function readRaw(request: Request, limit: number): Promise<Uint8Array | nu
 }
 
 export function createWebhookReceiver<TResult>(options: CreateWebhookReceiverOptions<TResult>): WebhookReceiver {
+  assertOptionNames<CreateWebhookReceiverOptions<TResult>>("createWebhookReceiver", OPTIONS, options)
   if (typeof options.source !== "string" || !/^[\x21-\x7e]{1,100}$/.test(options.source)) throw new ConfigurationError("A webhook receiver needs a source name of 1 to 100 visible ASCII characters.")
   if (options.operation.kind !== "mutation") throw new ConfigurationError("A webhook receiver dispatches to a mutation operation, not a read. Fix: declare the operation with kind mutation.")
   if (!isDurableIdempotencyPort(options.idempotency)) throw new ConfigurationError("The idempotency store cannot commit a receipt with the business write, so a duplicate could run twice. Fix: use a transactional or atomic-batch idempotency store.")

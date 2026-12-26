@@ -24,6 +24,12 @@ function createAdapter(capabilities?: CacheAdapter["capabilities"]): CacheAdapte
   }
 }
 
+describe("CacheService options", () => {
+  it("refuses an unknown one, such as the old name of ttlMs", () => {
+    for (const name of ["defaultTtlMs", "debug"]) expect(() => new CacheService({ adapter: {} as never, [name]: 5 })).toThrow(new RegExp(`CacheService has the unknown setting "${name}".*Fix:.*ttlMs`))
+  })
+})
+
 describe("cache ports", () => {
   it("serializes special values deterministically", () => {
     const value = serializeCacheKeyPart({

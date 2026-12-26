@@ -10,7 +10,7 @@ import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import {mySqlSessions,mySqlTransactionScopes} from "./mysqlSessions"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
-import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
+import {assertOptionNames,ConfigurationError,PersistenceError} from "@xonava/core/domain"
 import type {IoContext} from "@xonava/core/operation"
 import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
@@ -162,8 +162,12 @@ export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchT
   readonly fieldEncryption?:FieldEncryption
 }
 
+const OPTIONS={db:true,registry:true,limits:true,constraintMap:true,readSource:true,fieldEncryption:true,auditTable:true,auditSealer:true,auditInline:true,outboxTable:true,mapOutboxRecord:true,outboxSealer:true,idempotencyTable:true,tagGenerationStore:true} as const
+
 export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersistenceProviderArgs):InteractiveTransactionProvider{
   refuseRowSecurity(args, "MySQL")
+  assertOptionNames<DrizzleMySqlPersistenceProviderArgs>("createDrizzleMySqlPersistenceProvider",OPTIONS,args)
+  if(args.limits)assertOptionNames<NonNullable<DrizzleMySqlPersistenceProviderArgs["limits"]>>("createDrizzleMySqlPersistenceProvider limits",{maxPageSize:true},args.limits)
   const maxPageSize=validateMySqlMaxPageSize(args.limits?.maxPageSize)
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)
   const readSource=assertRepositoryReadSource(args.readSource)

@@ -3,6 +3,7 @@ import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain/errors"
+import { assertOptionNames } from "../domain/settings"
 import { waitForBestEffort } from "../resilience/bestEffort"
 import { exceedsEntryBytes } from "./entrySize"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
@@ -301,7 +302,6 @@ export interface CacheConfig {
   adapter?: CacheAdapter
   /** How long a value stays when the call that writes it does not say. */
   ttlMs?: number
-  debug?: boolean
   telemetry?: TelemetryPort | CacheTelemetry
   /** Maximum unresolved, distinct resolver calls retained by this service. New misses fail before invoking the resolver. */
   maxInFlight?: number
@@ -356,6 +356,8 @@ interface InFlightLookup {
   readonly inFlightKey: string
 }
 
+const CACHE_OPTIONS = { adapter: true, ttlMs: true, telemetry: true, maxInFlight: true, correctnessCritical: true, recheckOnHit: true, metrics: true } as const
+
 export class CacheService {
   private adapter: CacheAdapter
   private ttlMs: number
@@ -387,6 +389,7 @@ export class CacheService {
   private readonly metrics: MetricsPort | undefined
 
   constructor(config: CacheConfig & { adapter: CacheAdapter }) {
+    assertOptionNames<CacheConfig>("CacheService", CACHE_OPTIONS, config)
     this.adapter = config.adapter
     this.ttlMs = config.ttlMs ?? DEFAULT_CACHE_TTL_MS
     assertPositiveSafeInteger(this.ttlMs, "Cache ttlMs", ConfigurationError)

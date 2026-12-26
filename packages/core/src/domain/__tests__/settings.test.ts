@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "../errors"
-import { assertSettings, resolveNumberSetting, resolveSettings, settingValues, type SettingRules } from "../settings"
+import { assertOptionNames, assertSettings, resolveNumberSetting, resolveSettings, settingValues, type SettingRules } from "../settings"
 
 interface Sample { readonly ttlMs?: number; readonly mode?: string; readonly cap?: number }
 const RULES: SettingRules<Sample> = { ttlMs: { default: 10, min: 2, max: 20 }, mode: { default: "a", oneOf: ["a", "b"] }, cap: { min: 0, max: 5 } }
@@ -75,5 +75,13 @@ describe("settingValues", () => {
     expect(settingValues(resolved)).toStrictEqual({ ttlMs: 10, mode: "b" })
     expect(settingValues(resolved, "given")).toStrictEqual({ mode: "b" })
     expect(Object.isFrozen(settingValues(resolved))).toBe(true)
+  })
+})
+
+describe("assertOptionNames", () => {
+  const names = { a: true, b: true } as const
+  it("accepts known names and refuses any other, also one every object has", () => {
+    expect(() => assertOptionNames<{ a?: number; b?: number }>("Thing", names, { a: 1 })).not.toThrow()
+    for (const name of ["c", "toString"]) expect(() => assertOptionNames<{ a?: number; b?: number }>("Thing", names, { [name]: 1 } as never)).toThrow(new ConfigurationError(`Thing has the unknown setting "${name}", which would have no effect. Fix: remove it, or use one of a, b.`))
   })
 })
