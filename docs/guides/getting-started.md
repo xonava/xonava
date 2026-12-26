@@ -15,7 +15,7 @@ Every code block comes from a runnable application in this repository, [`example
 `xonava init` writes the project this guide builds, so you can run it first and read the rest of the guide against the files it made. The commands are not part of the walkthrough's code blocks, which stay copies of the example.
 
 ```sh
-npx xonava init shop --database pg
+npx -p @xonava/adapters xonava init shop --database pg
 cd shop
 npm install
 cp .env.example .env   # Windows: copy .env.example .env; then set DATABASE_URL in .env
