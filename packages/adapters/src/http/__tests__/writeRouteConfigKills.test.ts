@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { MODULE, idempotentConfig, makeWrite, type WriteHandlerArgs } from "./writeHandlerHarness"
 import { canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 
@@ -102,6 +102,6 @@ describe("write handler construction: dependent configuration", () => {
   })
 
   it("exposes the factory as a function", () => {
-    expect(typeof createFrameworkWriteHandler).toBe("function")
+    expect(typeof createWriteRoute).toBe("function")
   })
 })

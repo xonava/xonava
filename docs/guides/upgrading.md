@@ -297,12 +297,27 @@ table. Apply it also when you do not use [quotas](quotas.md).
 | MySQL      | `0027_quotas.sql`  | After `0026`                          |
 | D1, libSQL | `0026_quotas.sql`  | After `0025`                          |
 
+Then change what 0.15.0 breaks:
+
+| Before | Now |
+|--------|-----|
+| `createFrameworkWriteHandler({ ... })` | `defineMutation({ ... })`, then `createMutationHandler(runtime, mutation)` ([custom endpoints](custom-endpoints.md#a-custom-write)) |
+| `validation`, `resolveInput`, `resolveExistingRecord`, `resolveResourceIdentity`, `recoverCommittedResponse`, `definition` | `contract`, `toInput`, `loadExisting`, `resource`, `recover`, `operation` |
+| `invalidateTags` and `live.changed` on a custom write | `changes` |
+| `getRateLimitStore` on a custom write | `adapterDeps.getRateLimitStore` |
+| A route binding under the name of the action | `bindRoute(runtime, mutation)`, or `createApplication` |
+| An empty list or relation for a caller whom no policy lets read | 403 |
+| A missing idempotency or rate-limit store failed on the first request | Refused at startup |
+| Two operations with one action shared an `Idempotency-Key` | The second is refused with 409 |
+
+The keys of the rate limits changed, so running counters start again once.
+
 **Settings have one name each.** A time ends in `Ms`, a size ends in `Bytes`, a limit starts with `max`. Rename:
 
 | Where | Before | Now |
 |-------|--------|-----|
 | `new CacheService()` | `defaultTtlMs` | `ttlMs` |
-| `validation` of a write handler | `bodyMaxBytes` | `maxBodyBytes` |
+| custom write | `validation.bodyMaxBytes` | `maxBodyBytes` of `defineMutation()`, at most 64 MiB |
 | entity | `queryLimits.maxOffset` | `pagination.maxOffset` |
 | `limits` of a live endpoint | `connections`, `connectionsPerPrincipal`, `subscriptionsPerConnection` | `maxConnections`, `maxConnectionsPerPrincipal`, `maxSubscriptionsPerConnection` |
 | `limits` of a live endpoint | `inboundBytes`, `inboundMessagesPer10s`, `outboundBytes` | `maxInboundBytes`, `maxInboundMessagesPer10s`, `maxOutboundBytes` |

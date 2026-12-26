@@ -3,8 +3,14 @@ import { ConfigurationError, toValidationSchema, ValidationError } from "@xonava
 import type { HttpRequestMetadata } from "./trustedClientIp"
 
 export const DEFAULT_MAX_JSON_BODY_BYTES = 1024 * 1024
-const MAX_JSON_BODY_BYTES = 1024 * 1024 * 1024
-export const MAX_BODY_BYTES_RULE = Object.freeze({ default: DEFAULT_MAX_JSON_BODY_BYTES, min: 0, max: MAX_JSON_BODY_BYTES })
+const MAX_BODY_BYTES = 1024 * 1024 * 1024
+/** Of a whole server: file bodies pass through it as a stream. */
+export const MAX_BODY_BYTES_RULE = Object.freeze({ default: DEFAULT_MAX_JSON_BODY_BYTES, min: 0, max: MAX_BODY_BYTES })
+/** Ceiling: the JSON body of a mutation is held in memory while it is checked. */
+export const MAX_MUTATION_BODY_BYTES = 64 * 1024 * 1024
+/** Of one mutation. */
+const DEFAULT_MUTATION_BODY_BYTES = 1024 * 1024
+export const MUTATION_BODY_BYTES_RULE = Object.freeze({ default: DEFAULT_MUTATION_BODY_BYTES, min: 1, max: MAX_MUTATION_BODY_BYTES })
 
 export class InvalidJsonError extends Error {
   readonly code = "INVALID_JSON"

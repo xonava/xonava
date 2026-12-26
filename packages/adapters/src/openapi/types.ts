@@ -1,5 +1,5 @@
 import type { CompiledEntityDefinition, EntitySettingDefaults, ListPaginationSettings } from "@xonava/core/entity"
-import type { CrudScopeConfig } from "../http/createFrameworkWriteHandler"
+import type { CrudScopeConfig } from "../http/writeRoute"
 import type { CrudRouteBindings } from "../server"
 import type { RouteContract } from "./routeContract"
 

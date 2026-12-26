@@ -140,6 +140,16 @@ describe("describeSettings", () => {
     expect(rateLimit).toEqual({ list: { value: limit(5), origin: "declaration" }, detail: { value: undefined, origin: "default" }, create: { value: limit(2), origin: "runtime" }, update: { value: undefined, origin: "default" } })
   })
 
+  it("shows the flag and the quota of each enabled route", () => {
+    const flag = { key: "new-notes" }, quota = { name: "writes", amount: 2 }
+    const settings = describeSettings(define({ flag, quota: { create: quota }, routes: { delete: false } }))
+    const none = { value: undefined, origin: "default" }, on = { value: flag, origin: "declaration" }
+    expect(settings.flag).toEqual({ list: on, detail: on, create: on, update: on })
+    expect(settings.quota).toEqual({ list: none, detail: none, create: { value: quota, origin: "declaration" }, update: none })
+    for (const part of [settings.flag, settings.quota, settings.flag.list, settings.quota.create]) expect(Object.isFrozen(part)).toBe(true)
+    expect(() => assertEntitySettingDefaults({ quota })).toThrow(/unknown setting "quota"/)
+  })
+
   it("judges the searchable columns by the resolved limit", () => {
     const wide = define({ searchableColumns: ["a", "b", "c", "d"] })
     expect(() => describeSettings(wide)).toThrow(/declares 4 searchableColumns, more than the 3 .*Fix:/)

@@ -47,6 +47,8 @@ export interface QuotaConsumeOptions extends QuotaCallOptions {
 export interface QuotaOutcome extends QuotaDecision { readonly counted: boolean }
 
 export interface Quota<TName extends string> {
+  /** Whether a quota of this name is declared, so that a setting that names one can be checked at startup. */
+  has(name: string): boolean
   /** Uses units, or throws `QuotaExceededError` when they do not fit. */
   consume(name: TName, subject: QuotaSubject, options?: QuotaConsumeOptions): Promise<QuotaOutcome>
   /** As `consume`, but answers `allowed: false` instead of throwing. */
@@ -171,6 +173,7 @@ export function createQuota<const TName extends string>(options: CreateQuotaOpti
   }
 
   return Object.freeze<Quota<TName>>({
+    has: (name) => declared.has(name),
     tryConsume,
     async consume(name, subject, call = {}) {
       const outcome = await tryConsume(name, subject, call)

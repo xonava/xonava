@@ -6,7 +6,7 @@ import { hmacSha256 } from "@xonava/core/serialization"
 import { fingerprintJson } from "../../idempotency"
 import { filtersToPredicate } from "../../filterInterop"
 import { assertHttpPaginationParameters, createListHandler, listCacheScope } from "../list"
-import {
+import { admitReadStub,
   MODULE_KEY,
   baseOptions,
   contextFor,
@@ -105,9 +105,8 @@ function setup(stubs: Stubs = {}) {
   const buildReadTags = vi.fn(() => ["tag-a"])
   const shared = sharedOf(options, {
     routes: { list: true, detail: false, create: false, update: false, delete: false },
-    enforceReadAccess: vi.fn(async () => stubs.bundle),
+    admitRead: admitReadStub(options, vi.fn(async () => stubs.bundle), () => { (enforceReadRateLimit as () => unknown)() }),
     buildReadScope: vi.fn(() => ({ filter: stubs.readFilter, ...(stubs.cacheScopeKey !== undefined ? { cacheScopeKey: stubs.cacheScopeKey } : {}) })),
-    enforceReadRateLimit,
     buildReadTags,
     resolveDefaultSort: () => stubs.defaultSort,
   })
@@ -149,14 +148,6 @@ describe("list route availability and wiring", () => {
     }
     expect(build(1)).not.toThrow()
     expect(() => setup({ options: { pagination: { strategy: "offset", cursorTtlMs: 0 } } })).not.toThrow()
-  })
-
-  it("rate limits the list route with its own setting", async () => {
-    const setting = { max: 5, timeWindow: "1 minute", consistency: "atomic" }
-    const { handler, enforceReadRateLimit } = setup({ options: { rateLimit: { list: setting, detail: { max: 1, timeWindow: "1 minute", consistency: "atomic" } } } })
-    const request = new Request("https://example.test/widgets")
-    await handler(request)
-    expect(enforceReadRateLimit).toHaveBeenCalledWith("list", setting, request, expect.objectContaining({ requestId: expect.any(String) }))
   })
 
   it("stamps the request and correlation ids on success and failure", async () => {

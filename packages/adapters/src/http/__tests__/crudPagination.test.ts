@@ -152,7 +152,7 @@ describe("CRUD() with runtime defaults", () => {
     expect((await list(build(undefined, undefined, false, defaults, { adapterDeps }).handlers)).status).toBe(429)
     expect(count).toHaveBeenCalledTimes(1)
     expect((await list(build(undefined, undefined, false, undefined, { adapterDeps }).handlers)).status).toBe(200)
-    expect(() => build(undefined, undefined, false, defaults)).toThrow(/defaults\.rateLimit\.list is atomic.*no rate-limit store.*Fix:/)
+    expect(() => build(undefined, undefined, false, defaults)).toThrow(/route list declares an atomic rate limit.*no rate-limit store.*Fix:/)
   })
 
   it("refuses defaults that are unknown or out of range, at construction", () => {

@@ -1,9 +1,13 @@
-import { settingValues } from "@xonava/core/domain"
-import { describeSettings, type CompiledEntityDefinition, type EntityCursorPaginationConfig, type EntityPageSizeConfig, type EntitySettings } from "@xonava/core/entity"
+import { ConfigurationError, settingValues } from "@xonava/core/domain"
+import { describeSettings, type CompiledEntityDefinition, type EntityCursorPaginationConfig, type EntityPageSizeConfig, type EntityRouteName, type EntitySettings } from "@xonava/core/entity"
 import type { CursorIntegrityPort } from "@xonava/core/query"
 import { withDurableAbacGuard } from "../durableAbac"
 import { withRequestScopedAbacBundle } from "../requestScopedAbac"
 import type { CrudRuntime } from "../crud"
+import { assertIdempotencyPort, assertRateLimitStore } from "../routePorts"
+import { compileRouteGates } from "../routeGates"
+import { isPublicRouteBinding } from "./publicRead"
+import { entityRateLimit } from "./shared"
 import type { CrudOptions } from "./types"
 import type { ListPaginationConfig } from "./types"
 
@@ -30,9 +34,6 @@ export function crudOptionsFor(
      policy: compiled.policy,
      cache: compiled.cache === false ? { enabled: false, tag: compiled.entity.name, keyPrefix: compiled.entity.name } : { enabled: true, ...compiled.cache, ...cacheOf(settings) },
     getCacheAdapter: runtime.getCacheAdapter,
-    ...(runtime.adapterDeps.getRateLimitStore
-      ? { getRateLimitStore: runtime.adapterDeps.getRateLimitStore }
-      : {}),
      createPersistence: runtime.createPersistence,
      ...(runtime.live ? { live: runtime.live } : {}),
       ...(runtime.auditSinkFactory ? { auditSinkFactory: runtime.auditSinkFactory } : {}),
@@ -74,6 +75,20 @@ function cacheOf({ cache }: EntitySettings): Pick<CrudOptions<any, any, any, any
   const maxEntryBytes = (list || detail || undefined)?.maxEntryBytes.value
   const route = (settings: typeof list) => settings && { ...(settings.ttlMs.value === undefined ? {} : { ttlMs: settings.ttlMs.value }) }
   return { list: route(list), detail: route(detail), ...(maxEntryBytes === undefined ? {} : { maxEntryBytes }) }
+}
+
+/** The flag and quota of each enabled route. A setting whose service is missing on the runtime is refused here, at startup. */
+export function entityGates(compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>, runtime: CrudRuntime, settings: EntitySettings): NonNullable<CrudOptions<any>["gates"]> {
+  return Object.fromEntries((Object.keys(settings.rateLimit) as EntityRouteName[]).map((route) => {
+    const where = `Entity "${compiled.entity.name}" route ${route}`
+    assertRateLimitStore(where, entityRateLimit(settings.rateLimit[route]!.value), runtime)
+    if (route !== "list" && route !== "detail") assertIdempotencyPort(where, runtime)
+    const quota = settings.quota[route]!.value
+    if (quota?.per === "principal" && isPublicRouteBinding(runtime.requestNormalization, route)) {
+      throw new ConfigurationError(`${where} is public and counts its quota for each principal, but every anonymous caller is the same principal. Fix: use per: "scope", and a rate limit for each address.`)
+    }
+    return [route, compileRouteGates(where, { flag: settings.flag[route]!.value, quota }, runtime, runtime.adapterDeps.telemetry)]
+  }))
 }
 
 /** The handler pagination of a declared cursor strategy and the runtime's integrity port. */

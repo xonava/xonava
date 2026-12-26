@@ -771,9 +771,6 @@
     "packages/adapters/src/http/actionRoutes.ts": {
       "MAX_BODY_BYTES": "format: security bound; the body of an action is a small form; send files as an upload"
     },
-    "packages/adapters/src/http/createFrameworkWriteHandler.ts": {
-      "IDEMPOTENCY_LEASE_MS": "format: algorithm; renewed at a third of it while the write runs, so a long write keeps its key"
-    },
     "packages/adapters/src/http/crudHandlers/shared.ts": {
       "MAX_ROW_TAG_ID_BYTES": "format: algorithm; a longer id uses the cache tag of the whole entity"
     },
@@ -815,11 +812,13 @@
       "MAX_REDACTION_DEPTH": "format: security bound; deeper parts of a logged value are left out"
     },
     "packages/adapters/src/http/requestBody.ts": {
-      "DEFAULT_MAX_JSON_BODY_BYTES": "ceiling: ScopedFrameworkValidation.maxBodyBytes 0..MAX_JSON_BODY_BYTES, NodeHttpAdapterOptions.maxBodyBytes 0..MAX_JSON_BODY_BYTES",
-      "MAX_JSON_BODY_BYTES": "format: range end",
+      "DEFAULT_MAX_JSON_BODY_BYTES": "ceiling: NodeHttpAdapterOptions.maxBodyBytes 0..MAX_BODY_BYTES",
       "DEFAULT_MAX_QUERY_PARAMETER_BYTES": "format: security bound; longer than the address of a request may be on most servers",
       "MAX_REQUEST_METADATA_LENGTH": "format: security bound; ids from headers go into logs and records",
-      "MAX_USER_AGENT_LENGTH": "format: security bound; the header goes into audit records"
+      "MAX_USER_AGENT_LENGTH": "format: security bound; the header goes into audit records",
+      "MAX_BODY_BYTES": "format: range end",
+      "MAX_MUTATION_BODY_BYTES": "format: range end",
+      "DEFAULT_MUTATION_BODY_BYTES": "ceiling: MutationDeclaration.maxBodyBytes 1..MAX_MUTATION_BODY_BYTES"
     },
     "packages/adapters/src/libsql/statementText.ts": {
       "MAX_REMEMBERED": "format: algorithm; a small memory of recent statements; the result is the same without it"
@@ -898,6 +897,9 @@
     },
     "packages/adapters/src/storage/r2ObjectStore.ts": {
       "MAX_KEY_BYTES": "format: platform limit; R2 refuses a longer object key"
+    },
+    "packages/adapters/src/http/writeRoute.ts": {
+      "IDEMPOTENCY_LEASE_MS": "format: algorithm; renewed at a third of it while the write runs, so a long write keeps its key"
     }
   },
   "rules": {
@@ -991,10 +993,6 @@
     "QuotaPruneRequest": {
       "domain": "Rate limits and quotas",
       "on": "`prune()` of a quota store"
-    },
-    "ScopedFrameworkValidation": {
-      "domain": "HTTP",
-      "on": "`validation` of a write handler"
     },
     "NodeHttpAdapterOptions": {
       "domain": "HTTP",
@@ -1363,6 +1361,18 @@
     "LagProbeCacheOptions": {
       "domain": "Databases and platforms",
       "on": "the replica lag ports"
+    },
+    "MutationDeclaration": {
+      "domain": "HTTP",
+      "on": "`defineMutation()`"
+    },
+    "RouteFlagSetting": {
+      "domain": "HTTP",
+      "on": "`flag` of an entity, a read or a mutation"
+    },
+    "RouteQuotaSetting": {
+      "domain": "HTTP",
+      "on": "`quota` of an entity, a read or a mutation"
     }
   },
   "names": {
@@ -1407,6 +1417,10 @@
     "DispatchLoopOptions.pollIntervalMs": "required; 1 to 2 147 483 647",
     "DispatchLoopOptions.maxIdleIntervalMs": "`pollIntervalMs`; `pollIntervalMs` to 2 147 483 647",
     "DispatchLoopOptions.jitter": "0; 0 to 1",
-    "OverloadProtectionOptions.maxInFlight": "required; 1 or more"
+    "OverloadProtectionOptions.maxInFlight": "required; 1 or more",
+    "RouteFlagSetting.offStatus": "404; 404 or 403",
+    "RouteFlagSetting.failureMode": "`\"fail-closed\"`; `\"fail-closed\"`, `\"fail-open\"`",
+    "RouteQuotaSetting.amount": "1; 1 or more",
+    "RouteQuotaSetting.per": "`\"scope\"`; `\"scope\"`, `\"principal\"`"
   }
 }

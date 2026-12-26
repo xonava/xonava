@@ -120,12 +120,16 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 
 | Setting | Default | Range | Set on | What it does |
 | --- | --- | --- | --- | --- |
-| `maxBodyBytes` | 1 048 576 (1 MiB) | 0 to 1 073 741 824 (1 GiB) | `validation` of a write handler | The largest request body that is read. A larger one is refused. |
 | `maxBodyBytes` | 1 048 576 (1 MiB) | 0 to 1 073 741 824 (1 GiB) | the Node HTTP adapter | The largest request body that is read. A larger one is refused. |
 | `streamIdleTimeoutMs` | 60 000 (1 min) | 1 to 2 147 483 647 | `createOverloadProtection()` | A response body whose client takes no chunk for this long is cancelled and its slot released. Restarted by every chunk, so a long stream that keeps moving completes. |
 | `maxInFlight` | required | 1 or more | `createOverloadProtection()` | Requests this process works on at once. Further requests are refused, not queued. |
 | `forceExitMs` | 2 000 (2 s) | 0 or more | `installShutdownSignals()` | How long after a second signal the process is ended, whatever is still running. |
 | `exitAfterMs` | 10 000 (10 s) | 0 or more | `installShutdownSignals()` | How long after the report the process may take to exit by itself before it is ended. A handle the application left open (a pool not listed in `close`) would otherwise keep it alive. |
+| `maxBodyBytes` | 1 048 576 (1 MiB) | 1 to 67 108 864 (64 MiB) | `defineMutation()` | The largest request body, in bytes. |
+| `offStatus` | 404 | 404 or 403 | `flag` of an entity, a read or a mutation | The status a caller gets while the flag is off. |
+| `failureMode` | `"fail-closed"` | `"fail-closed"`, `"fail-open"` | `flag` of an entity, a read or a mutation | What counts when the flag cannot be read. `fail-closed` (the default) is off, `fail-open` is on. |
+| `amount` | 1 | 1 or more | `quota` of an entity, a read or a mutation | Units one request uses. |
+| `per` | `"scope"` | `"scope"`, `"principal"` | `quota` of an entity, a read or a mutation | Who shares the units: everyone in the scope, such as the tenant (`"scope"`, the default), or each principal alone. |
 
 ## Operations and transactions
 
@@ -458,9 +462,9 @@ These numbers are not settings. The last column says why. The kinds are:
 | `DEFAULT_CLAIM_LIMIT` 100 | algorithm | A claim without a limit takes this many; one claim takes at most 100. |
 | `MAX_REPORTED_CONFLICTS` 20 | algorithm | A report names the first conflicts; the count stays exact. |
 | `SQLITE_JSON_IN_THRESHOLD` 10 | algorithm | Longer lists are bound as one value, because D1 allows 100 bound values. |
-| `IDEMPOTENCY_LEASE_MS` 30 000 (30 s) | algorithm | Renewed at a third of it while the write runs, so a long write keeps its key. |
 | `MAX_ROW_TAG_ID_BYTES` 128 | algorithm | A longer id uses the cache tag of the whole entity. |
 | `MAX_DRAINED_BODY_BYTES` 65 536 (64 KiB) | algorithm | With more unread bytes the connection is closed instead of read to the end. |
+| `IDEMPOTENCY_LEASE_MS` 30 000 (30 s) | algorithm | Renewed at a third of it while the write runs, so a long write keeps its key. |
 | `MAX_REMEMBERED` 1 000, `SHAPE_CACHE_ENTRIES` 1 000 | algorithm | A small memory of recent statements; the result is the same without it. |
 | `SHAPE_CACHE_TEXT` 8 192 | algorithm | Longer statements are read again each time instead of being remembered. |
 | `MAX_BULK_ERROR_BYTES` 40 960 (40 KiB) | security bound | Keeps the errors of a checkpoint inside the 64 KiB a checkpoint may have. |

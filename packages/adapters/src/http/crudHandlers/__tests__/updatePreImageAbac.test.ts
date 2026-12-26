@@ -94,8 +94,8 @@ async function makeShared(repository: Record<string, unknown>): Promise<TestShar
     writeRuntimeCapabilities: { deferredExecution: true, cache: true },
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
-    enforceReadRateLimit: async () => undefined,
-    enforceReadAccess: async () => undefined,
+    admitRead: () => Promise.reject(new Error("a write admits no read")),
+    enforceReadAccess: async () => undefined as never,
     buildReadScope: () => ({ filter: undefined }),
     resolveReadScopeForContext: async () => ({ filter: Predicate.alwaysFalse() }),
   }

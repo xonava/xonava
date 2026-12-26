@@ -5,7 +5,7 @@ import { defineEntity } from "@xonava/core/entity"
 import { selectReadSource } from "@xonava/core/persistence"
 import { InMemoryRateLimitStore } from "../../cache"
 import { contractSchema as s } from "../../openapi/contractSchema"
-import { createFrameworkReadHandler } from "../createFrameworkReadHandler"
+import { createReadHandler } from "../createReadHandler"
 import type { CrudRuntime } from "../crud"
 import { invalidateEntityCache } from "../entityLive"
 import { loads, orderContract, orderRead, orderRecord, reported, request, withRoute } from "./customReadFixture"
@@ -23,7 +23,7 @@ beforeEach(() => {
 /** The handler of one declaration, in the tenant of each user, with a changed runtime when a test needs one. */
 function reader(over: Record<string, unknown> = {}, change: (runtime: CrudRuntime) => CrudRuntime = (runtime) => runtime) {
   const read = orderRead(over)
-  const handlers = Object.fromEntries(["t1", "t2"].map((tenant) => [tenant, createFrameworkReadHandler(change(withRoute(world.apps[tenant]!.runtime, "titled")), read)]))
+  const handlers = Object.fromEntries(["t1", "t2"].map((tenant) => [tenant, createReadHandler(change(withRoute(world.apps[tenant]!.runtime, read.contract)), read)]))
   return async (user: string | undefined, query = "", headers: Record<string, string> = {}, params?: Record<string, unknown>) => {
     const response = await handlers[world.tenantOf(user ?? "")]!(request(`/custom/titled${query}`, { ...(user ? { cookie: `user=${user}` } : {}), ...headers }), params ? { params: Promise.resolve(params) } : undefined)
     return { status: response.status, headers: response.headers, body: await response.json() as Record<string, unknown> & { items?: Record<string, unknown>[] } }
@@ -93,7 +93,6 @@ describe("a custom read", () => {
     const contract = orderContract({ path: "/custom/{rank}", params: { rank: s.integer({ minimum: 1 }) }, output: s.object({ rank: s.integer() }) })
     const get = reader(
       { contract, returns: "plain", cache: undefined, load: async ({ input }: { input: { params: { rank: number } } }) => { if (input.params.rank === 9) throw new NotFoundError("No such rank"); return { rank: input.params.rank + 1 } } },
-      (runtime) => withRoute(runtime, "titled", { pathTemplate: "/custom/:rank" }),
     )
     expect((await get("alice", "", {}, { rank: "4" })).body).toEqual({ rank: 5 })
     for (const params of [{ rank: "0" }, { rank: "four" }, { rank: 4 }, {}, undefined]) expect((await get("alice", "", {}, params)).status).toBe(400)
@@ -354,12 +353,12 @@ describe("the rate limit of a custom read", () => {
     expect([(await get("alice")).status, (await get("bob")).status]).toEqual([200, 429])
   })
 
-  it("does not share a counter with a write of the same module and action", async () => {
+  it("does not share a counter with another route of the same module and action", async () => {
     const store = new InMemoryRateLimitStore()
     const keys: string[] = []
     const spy = new Proxy(store, { get: (target, name) => { const value = Reflect.get(target, name, target) as unknown; return typeof value === "function" ? (...args: unknown[]) => { keys.push(typeof args[0] === "string" ? args[0] : JSON.stringify(args[0])); return (value as (...a: unknown[]) => unknown).apply(target, args) } : value } })
     await reader(limited(), withDeps({ getRateLimitStore: async () => spy }))("alice")
-    expect(keys.join()).toContain(":custom-read:sales:read:titled:alice:")
+    expect(keys.join()).toContain(":sales:route:titledOrders:")
   })
 })
 
@@ -412,7 +411,7 @@ describe("the audit of a custom read", () => {
     const get = reader({ audit: { resource: "orders" } }, (runtime) => ({ ...runtime, auditSinkFactory: () => ({ write: async (record: never) => { records.push(record) } }) }) as never)
     await get("alice", "?title=a"); await get("alice", "?title=a"); await get("alice", "?title=b"); await get("carol")
     expect(records).toHaveLength(3)
-    expect(records[0]).toMatchObject({ action: "orders.titled", resourceType: "orders", tenantId: "t1", metadata: { resultCount: 1 } })
+    expect(records[0]).toMatchObject({ action: "orders.titledOrders", resourceType: "orders", tenantId: "t1", metadata: { resultCount: 1 } })
     expect(records[0]!.metadata.queryFingerprint).toBe(records[1]!.metadata.queryFingerprint)
     expect(records[0]!.metadata.queryFingerprint).not.toBe(records[2]!.metadata.queryFingerprint)
     expect(JSON.stringify(records)).not.toContain('"title"')

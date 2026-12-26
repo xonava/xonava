@@ -1,14 +1,16 @@
-import { ConfigurationError, ForbiddenError, UnauthorizedError, assertVerifiedAbacBundle, type RequestContext } from "@xonava/core/domain"
+import { ConfigurationError, ForbiddenError, UnauthorizedError, type RequestContext } from "@xonava/core/domain"
 import type { CacheAdapter } from "@xonava/core/cache"
-import { enforceRateLimit, type RateLimitConfig, type RateLimitFailureMode, type RateLimitStore } from "@xonava/core/rate-limit"
+import { enforceRateLimit, type RateLimitConfig, type RateLimitFailureMode } from "@xonava/core/rate-limit"
 import { CacheBackedRateLimitStore } from "../cache"
 import type { AbacBundle, FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { authorizeFrameworkModule, normalizeCrudRequest } from "./crudHandlers/shared"
+import type { PublicReadAccess } from "./crudHandlers/publicRead"
+import { authorizeFrameworkModule, authorizePublicRead, normalizeCrudRequest, resolveVerifiedBundle } from "./crudHandlers/shared"
 import { boundRateLimitKeyMaterial } from "./idempotency"
 import type { resolveRequestMetadata } from "./requestBody"
 import { requestIo } from "./requestIo"
+import type { RouteGates } from "./routeGates"
 
-/** The rate limit of a hand-declared endpoint. */
+/** The rate limit of one route. */
 export interface EndpointRateLimit {
   readonly config: RateLimitConfig
   readonly consistency?: "atomic" | "best-effort"
@@ -28,45 +30,62 @@ export interface AdmitRequestArgs {
   readonly pathParameters?: Readonly<Record<string, string>> | undefined
   /** Runs when the session and scope are known and before the caller is judged: the CSRF check of a write. */
   readonly afterSession?: () => Promise<void>
+  /** What the handler was built for. A request that arrives on a binding of the other exposure is refused. */
+  readonly publicRoute?: boolean
+  /** Present on a public route: the policies and the projection anonymous callers read under. */
+  readonly publicRead?: (() => Promise<PublicReadAccess>) | undefined
   /** The request will clear cached answers, so it is refused before any work when no cache is available. */
   readonly clearsCache: boolean
   readonly getCacheAdapter?: (() => Promise<CacheAdapter>) | undefined
   readonly rateLimit?: EndpointRateLimit | undefined
-  readonly getRateLimitStore?: (() => Promise<RateLimitStore>) | undefined
-  /** Names the counter, after the scope and before the caller. Two endpoints share a counter only when they share this. */
+  /** Names the counter, after the scope and before the caller. Two routes share a counter only when they share this. */
   readonly rateLimitName: string
+  readonly gates?: RouteGates | undefined
+  /**
+   * The idempotency key a retry of this request repeats, for its quota. `"later"`: the key follows from the body, which is read after
+   * admission, so the caller uses `gates.useQuota` itself as soon as the key is known.
+   */
+  readonly quotaKey?: "later" | ((context: RequestContext) => string | undefined)
 }
 
 export interface AdmittedRequest {
   readonly context: RequestContext
   readonly bundle: AbacBundle
+  readonly publicAccess: PublicReadAccess | undefined
   /** Resolved only when the request needs it: to clear cached answers, or to count a best-effort rate limit. */
   readonly cacheAdapter: CacheAdapter | null
 }
 
 /**
- * Decides whether a request to a custom endpoint may run, in one fixed order: session and scope, `afterSession`, anonymous callers,
- * the permission bundle, module and action, rate limit. The custom write and read handlers both start here. It throws the first
- * refusal and has done no application work by then.
+ * Decides whether a request may run. Every route starts here, generated or declared, read or write, after its path and query are
+ * checked. One fixed order: session and scope, `afterSession`, anonymous callers, module and action, flag, rate limit, quota. It
+ * throws the first refusal and has done no application work by then.
  */
 export async function admitRequest(args: AdmitRequestArgs): Promise<AdmittedRequest> {
-  const { deps, moduleKey, action, request, metadata, rateLimit } = args
+  const { deps, moduleKey, action, request, metadata, rateLimit, gates } = args
   const context = await normalizeCrudRequest({
     request,
     routeKey: args.routeKey,
     normalization: args.normalization,
+    ...(args.publicRoute === undefined ? {} : { expectPublic: args.publicRoute }),
     requestId: metadata.requestId,
     correlationId: metadata.correlationId,
     ...(args.pathParameters === undefined ? {} : { pathParameters: args.pathParameters }),
     metadata: { requestId: metadata.requestId, ipAddress: metadata.ipAddress, userAgent: metadata.userAgent },
   })
   if (args.afterSession) await args.afterSession()
-  if (context.identity.actor.kind === "anonymous") throw new UnauthorizedError()
 
-  const bundle = await deps.resolveAbacBundle({ moduleKey, context })
-  if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-  assertVerifiedAbacBundle(bundle)
-  authorizeFrameworkModule({ deps, moduleKey, action, ...(args.capabilityKey !== undefined ? { capabilityKey: args.capabilityKey } : {}), context, bundle })
+  const publicAccess = await args.publicRead?.()
+  const anonymous = context.identity.actor.kind === "anonymous"
+  let bundle: AbacBundle
+  if (publicAccess) bundle = authorizePublicRead({ deps, moduleKey, context, publicAccess })
+  else {
+    if (anonymous) throw new UnauthorizedError()
+    bundle = await resolveVerifiedBundle(deps, moduleKey, context)
+    authorizeFrameworkModule({ deps, moduleKey, action, ...(args.capabilityKey !== undefined ? { capabilityKey: args.capabilityKey } : {}), context, bundle })
+  }
+
+  if (gates?.checkFlag) await gates.checkFlag(context)
 
   const consistency = rateLimit?.consistency ?? rateLimit?.config.consistency ?? "atomic"
   const needsCache = args.clearsCache || (rateLimit !== undefined && consistency !== "atomic")
@@ -80,20 +99,28 @@ export async function admitRequest(args: AdmitRequestArgs): Promise<AdmittedRequ
       )
     }
     const store = consistency === "atomic"
-      ? args.getRateLimitStore ? await args.getRateLimitStore() : null
+      ? deps.getRateLimitStore ? await deps.getRateLimitStore() : null
       : new CacheBackedRateLimitStore(cacheAdapter!)
     if (!store) throw new ConfigurationError(`Atomic rate limit for "${moduleKey}" requires an atomic rate-limit store`)
+    // With no client identity every anonymous caller would share one counter: refuse instead of limiting everyone together.
+    if (anonymous && metadata.ipAddress === "unknown") throw new ForbiddenError("The client could not be identified")
     const customKey = rateLimit.key?.(request, context)
     const customMaterial = customKey !== undefined ? await boundRateLimitKeyMaterial(customKey) : undefined
+    const { actor } = context.identity
     // Always namespaced, so a custom key cannot collide across endpoints; the bounded custom segment is last.
     await enforceRateLimit({
       store,
-      key: `${context.scopeId}:${args.rateLimitName}:${customMaterial ?? `${context.identity.actor.id}:${metadata.ipAddress}`}`,
+      key: `${context.scopeId}:${args.rateLimitName}:${customMaterial ?? `${actor.kind}:${actor.id}:${metadata.ipAddress}`}`,
       config: rateLimit.config,
       consistency,
       ...(rateLimit.failureMode !== undefined ? { failureMode: rateLimit.failureMode } : {}),
       io: requestIo(context),
     })
+  } else if (anonymous) {
+    // Refused when the handler is built. This is the backstop.
+    throw new ConfigurationError(`Public route "${args.routeKey}" of "${moduleKey}" has no rate limit, so anonymous callers would be unlimited. Fix: declare rateLimit.${args.routeKey} on the entity.`)
   }
-  return { context, bundle, cacheAdapter }
+
+  if (gates?.useQuota && args.quotaKey !== "later") await gates.useQuota(context, args.quotaKey?.(context))
+  return { context, bundle, publicAccess, cacheAdapter }
 }

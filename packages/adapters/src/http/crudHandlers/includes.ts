@@ -128,7 +128,6 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
 
   constructor(
     private readonly config: CrudIncludeConfig,
-    private readonly request: Request,
     private readonly context: RequestContext,
     private readonly base: PersistenceProvider,
     /** The class the root read declared. Included rows are read under it, through the same persistence as the root. */
@@ -141,7 +140,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
   private async authorizeFor(options: AnyOptions, publicAccess: PublicReadAccess | undefined): Promise<TargetAccess> {
     const routes = crudRoutesOf(options)
     const shared = createShared(options, routes, capabilityModeOf(options))
-    const bundle = await shared.enforceReadAccess(this.request, this.context, publicAccess)
+    const bundle = await shared.enforceReadAccess(this.context, publicAccess)
     const readScope = shared.buildReadScope(bundle)
     const structural = structuralScopeFor(options.entity, this.context.scope, options.entityScope)
     return { options, bundle, readScopeFilter: readScope.filter, structural, ...(publicAccess ? { publicAccess } : {}) }
@@ -274,7 +273,7 @@ export async function prepareRequestedIncludes(args: {
   readonly publicRoute?: boolean
 }): Promise<{ readonly prepared: PreparedIncludes; readonly reader: CrudIncludeReader }> {
   if (args.consistency !== undefined) assertIncludesAcceptConsistency(args.config, args.plan.nodes, args.consistency, args.publicRoute === true)
-  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence, args.consistency, args.publicRoute === true)
+  const reader = new CrudIncludeReader(args.config, args.context, args.persistence, args.consistency, args.publicRoute === true)
   const prepared = await prepareIncludes({ plan: args.plan, reader })
   return { prepared, reader }
 }

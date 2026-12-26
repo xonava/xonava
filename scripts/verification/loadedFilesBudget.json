@@ -1,5 +1,5 @@
 {
-  ".": 102,
+  ".": 106,
   "./abac": 38,
   "./admin": 104,
   "./aggregate": 9,
@@ -10,7 +10,7 @@
   "./cache": 15,
   "./domain": 53,
   "./encryption": 16,
-  "./entity": 68,
+  "./entity": 73,
   "./events": 50,
   "./execution": 64,
   "./feature-flags": 16,

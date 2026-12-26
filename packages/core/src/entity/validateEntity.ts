@@ -5,6 +5,7 @@ import { durableFieldBindings } from "../persistence/durableFields"
 import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
 import type { CrudRouteKey, EntityDefinitionInput, EntityRouteConfig } from "./defineEntity"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
+import { assertEntityGateSetting, assertRouteFlagSetting, assertRouteQuotaSetting } from "./routeGates"
 import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { assertCapabilityConfigValid, resolveCapabilityKey } from "./capabilityCheck"
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
@@ -268,6 +269,8 @@ export function validateEntity<
     assertRateLimitSetting(`Entity "${entityName}"`, route, config)
     assertRateLimitKeys(`Entity "${entityName}"`, route, config)
   }
+  if (input.flag !== undefined) assertEntityGateSetting(`Entity "${entityName}"`, "flag", "key", input.flag, assertRouteFlagSetting)
+  if (input.quota !== undefined) assertEntityGateSetting(`Entity "${entityName}"`, "quota", "name", input.quota, assertRouteQuotaSetting)
 
   if (input.entity.tenantField && input.entityScope.kind !== "tenant") {
     throw new ConfigurationError(

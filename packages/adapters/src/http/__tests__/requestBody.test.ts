@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { z } from "zod"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
 import { RequestBodyNotAcceptedError, UnsupportedMediaTypeError, limitRequestBody, parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import type { FrameworkAdapterDeps } from "../../server"
@@ -238,7 +238,7 @@ describe("HTTP request boundary helpers", () => {
       resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
       scope: { scope: "platform" },
@@ -270,7 +270,7 @@ describe("HTTP request boundary helpers", () => {
       resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
       scope: { scope: "platform" },
@@ -300,7 +300,7 @@ describe("HTTP request boundary helpers", () => {
       resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
       scope: { scope: "platform" },
@@ -332,7 +332,7 @@ describe("HTTP request boundary helpers", () => {
       resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
-    const handler = createFrameworkWriteHandler({
+    const handler = createWriteRoute({
       adapterDeps: deps,
       requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
       scope: { scope: "platform" },

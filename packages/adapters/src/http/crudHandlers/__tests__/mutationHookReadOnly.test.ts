@@ -107,8 +107,8 @@ function makeHandler(opts: { hookWrites: boolean }) {
     writeRuntimeCapabilities: options.runtimeCapabilities,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
-    enforceReadRateLimit: async () => undefined,
-    enforceReadAccess: async () => undefined,
+    admitRead: () => Promise.reject(new Error("a write admits no read")),
+    enforceReadAccess: async () => undefined as never,
     buildReadScope: () => ({ filter: undefined }),
     resolveReadScopeForSession: async () => ({ filter: undefined }),
   } as unknown as TestShared
@@ -187,8 +187,8 @@ function makeHandlerViaOperation(opts: { operationWrite: "insert" | "update" | "
     writeRuntimeCapabilities: options.runtimeCapabilities,
     buildReadTags: () => [],
     resolveDefaultSort: () => undefined,
-    enforceReadRateLimit: async () => undefined,
-    enforceReadAccess: async () => undefined,
+    admitRead: () => Promise.reject(new Error("a write admits no read")),
+    enforceReadAccess: async () => undefined as never,
     buildReadScope: () => ({ filter: undefined }),
     resolveReadScopeForSession: async () => ({ filter: undefined }),
   } as unknown as TestShared

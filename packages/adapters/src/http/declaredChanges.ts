@@ -2,23 +2,25 @@ import { ConfigurationError, type RequestContext } from "@xonava/core/domain"
 import { liveEntityMessages, type LiveBus, type LiveEntityChange } from "@xonava/core/live"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
-import type { ScopedFrameworkValidatedContext } from "./createFrameworkWriteHandler"
+import type { ScopedFrameworkValidatedContext } from "./writeRoute"
 import { buildScopeCacheTags } from "./crudHandlers/shared"
 import { assertEntityDefinition, assertSameScope, type AnyEntityDefinition } from "./entityScopeKinds"
 
-/** One entity a write changes, and the ids of the records when they are known before the write. */
-export interface DeclaredChange {
-  readonly entity: AnyEntityDefinition
-  readonly ids?: readonly string[]
-}
+/**
+ * One entity a write changes, and the ids of the records when they are known before the write. Or the cache tags the application
+ * itself filed answers under with the cache domain.
+ */
+export type DeclaredChange =
+  | { readonly entity: AnyEntityDefinition; readonly ids?: readonly string[] }
+  | { readonly tags: readonly string[] }
 
 /**
  * The entities a write changes: a list, or a function of the validated request. The function runs before the write and again when a
  * crashed write is retried, so it must give the same answer for the same request.
  */
-export type WriteHandlerChanges =
+export type MutationChanges<TRequest = any> =
   | readonly AnyEntityDefinition[]
-  | ((args: { readonly validated: ScopedFrameworkValidatedContext; readonly context: RequestContext }) => readonly DeclaredChange[] | Promise<readonly DeclaredChange[]>)
+  | ((args: { readonly input: TRequest; readonly context: RequestContext }) => readonly DeclaredChange[] | Promise<readonly DeclaredChange[]>)
 
 export interface CompiledChanges {
   /** Whether the write may owe the cache something, so a cache must be there before it runs. */
@@ -28,7 +30,7 @@ export interface CompiledChanges {
 
 interface ChangesArgs {
   readonly moduleKey: string
-  readonly changes?: WriteHandlerChanges
+  readonly changes?: MutationChanges
   readonly live?: { readonly bus: LiveBus; readonly changed?: unknown }
   readonly invalidateTags?: unknown
   readonly getCacheAdapter?: () => Promise<CacheAdapter>
@@ -62,10 +64,16 @@ export function compileDeclaredChanges(args: ChangesArgs, binding: CompiledRoute
   return {
     clearsCache,
     async resolve(validated, context) {
-      const declared: readonly DeclaredChange[] = typeof changes === "function" ? await changes({ validated, context }) : changes.map((entity) => ({ entity }))
+      const declared: readonly DeclaredChange[] = typeof changes === "function" ? await changes({ input: { params: validated.validatedParams, query: validated.validatedQuery, body: validated.validatedBody }, context }) : changes.map((entity) => ({ entity }))
       const tags = new Set<string>()
       const signals: LiveEntityChange[] = []
-      for (const { entity, ids } of declared) {
+      for (const change of declared) {
+        if ("tags" in change) {
+          if (!clearsCache) throw new ConfigurationError(`${where}: changes named cache tags, but the handler has no cache adapter provider. Fix: pass getCacheAdapter.`)
+          for (const tag of change.tags) tags.add(tag)
+          continue
+        }
+        const { entity, ids } = change
         if (typeof changes === "function") check(entity)
         if (entity.cache !== false) {
           if (!clearsCache) throw new ConfigurationError(`${where}: changes named the entity "${entity.entity.name}", whose answers are cached, but the handler has no cache adapter provider. Fix: pass getCacheAdapter.`)

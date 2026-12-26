@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { IdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
-import { createFrameworkWriteHandler } from "../../createFrameworkWriteHandler"
+import { createWriteRoute } from "../../writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "../canonicalRequest"
 import { memoryIdempotencyPort } from "./fuzzFixture"
 
@@ -21,7 +21,7 @@ const persistence = {
 
 /** A platform-scoped create handler with params, query and body contracts and required idempotency. */
 export function createCustomWriteHandler() {
-  return createFrameworkWriteHandler({
+  return createWriteRoute({
     adapterDeps: {
       assertValidCsrf: () => undefined,
       resolveModuleAuthorizationFacts: allowAllModuleFacts,

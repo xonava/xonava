@@ -4,7 +4,6 @@ import { observeHttpRequest, operationTracing } from "./httpTelemetry"
 import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
 import { createOperationContext, guardIo, IO_PORT_SPECS } from "@xonava/core/operation"
 import { CanonicalJsonError } from "@xonava/core/serialization"
-import type { RateLimitConfig, RateLimitStore } from "@xonava/core/rate-limit"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
@@ -26,14 +25,17 @@ import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { writeRunners } from "./writeRunners"
 import { frameworkErrorResponse } from "./requestErrorReporter"
-import { MAX_BODY_BYTES_RULE, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
+import { MUTATION_BODY_BYTES_RULE, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { tenantIdFromContext } from "./crudHandlers/shared"
-import { admitRequest } from "./requestAdmission"
-import { compileDeclaredChanges, type WriteHandlerChanges } from "./declaredChanges"
+import { admitRequest, type EndpointRateLimit } from "./requestAdmission"
+import type { RouteGates } from "./routeGates"
+import type { RouteContract } from "../openapi/routeContract"
+import { readRouteTarget, routeBodySchema } from "./routeRequest"
+import { compileDeclaredChanges, type MutationChanges } from "./declaredChanges"
 import { definitionForProvider } from "./crudHandlers/durableAudit"
 
 /** The write handler installs this sanitizer itself, so it honours a declared "reveal". */
@@ -93,7 +95,7 @@ export type BusinessActionName = string & { readonly __businessAction?: never }
 
 export type WriteHandlerAction = "create" | "update" | "delete" | BusinessActionName
 
-function assertWriteAction(moduleKey: string, action: string): void {
+export function assertWriteAction(moduleKey: string, action: string): void {
   if (action === "create" || action === "update" || action === "delete") return
   if (typeof action === "string" && RESERVED_ACTION_NAMES.has(action)) {
     throw new ConfigurationError(
@@ -141,9 +143,14 @@ async function validateRequestTarget(args: {
   request: Request
   context?: { params?: Promise<unknown> }
   validation?: ResolvedFrameworkValidation
-}): Promise<{ validated: ScopedFrameworkValidatedContext; raw: RawClientMutation }> {
+  contract?: RouteContract
+}): Promise<{ validated: ScopedFrameworkValidatedContext; raw: RawClientMutation; pathParameters: Record<string, string> | undefined }> {
   const raw: RawClientMutation = {}
   const rawParams = args.context?.params ? await args.context.params : undefined
+  if (args.contract) {
+    const { params, query, pathParameters } = readRouteTarget(args.contract, args.request, rawParams)
+    return { validated: { validatedParams: params, validatedQuery: query }, raw: { params: pathParameters, query }, pathParameters }
+  }
   const validatedParams = args.validation?.params
     ? args.validation.params.parse(rawParams)
     : undefined
@@ -155,7 +162,11 @@ async function validateRequestTarget(args: {
     : undefined
   if (args.validation?.query) raw.query = queryObject
 
-  return { validated: { validatedParams, validatedQuery }, raw }
+  // Scope resolvers read path parameters, and only the checked ones.
+  const pathParameters = validatedParams && typeof validatedParams === "object"
+    ? Object.fromEntries(Object.entries(validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : undefined
+  return { validated: { validatedParams, validatedQuery }, raw, pathParameters }
 }
 
 async function validateRequestBody(request: Request, text: string, schema: ValidationSchema | undefined, raw: RawClientMutation): Promise<unknown> {
@@ -216,7 +227,11 @@ export function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
   return scope.csrfRequired ?? scope.scope !== "public"
 }
 
-export function createFrameworkWriteHandler<
+/**
+ * The one path of every write: generated create, update and delete, declared mutations and the built-in approval routes. Internal:
+ * an application declares a mutation with `defineMutation` and serves it with `createMutationHandler`.
+ */
+export function createWriteRoute<
   TInput,
   TResult,
   TExisting extends object = { [key: string]: unknown },
@@ -229,8 +244,13 @@ export function createFrameworkWriteHandler<
   /** Key of the route binding in `requestNormalization.routeBindings`; defaults to `action`. */
   routeKey?: string
   validation?: ScopedFrameworkValidation
-   rateLimit?: { config: RateLimitConfig; consistency?: "atomic" | "best-effort"; failureMode?: import("@xonava/core/rate-limit").RateLimitFailureMode; key?: (request: Request, context: RequestContext) => string }
-   getRateLimitStore?: () => Promise<RateLimitStore>
+  /** Declared routes only: the path, the query and the body are read by this contract instead of `validation`. */
+  contract?: RouteContract
+  rateLimit?: EndpointRateLimit | undefined
+  /** Names the rate-limit counter. Default: the generated route of the action. */
+  rateLimitName?: string
+  /** The route's flag and quota, bound to their services. */
+  gates?: RouteGates | undefined
   getCacheAdapter?: () => Promise<CacheAdapter>
    runtimeCapabilities?: RuntimeCapabilities
     auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
@@ -270,9 +290,9 @@ export function createFrameworkWriteHandler<
   /**
    * The entities this write changes. After the commit their cached answers are cleared, and then their live topics are signalled on
    * `live.bus` when there is one; a retry after a crash does both again. It replaces `invalidateTags` and `live.changed`, and is
-   * refused next to them. See {@link WriteHandlerChanges}.
+   * refused next to them. See {@link MutationChanges}.
    */
-  changes?: WriteHandlerChanges
+  changes?: MutationChanges
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
@@ -290,7 +310,8 @@ export function createFrameworkWriteHandler<
     )
   }
   const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
-  const maxBodyBytes = resolveNumberSetting(`Write handler for "${args.moduleKey}" validation.maxBodyBytes`, MAX_BODY_BYTES_RULE, validation?.maxBodyBytes)
+  const maxBodyBytes = resolveNumberSetting(`Write handler for "${args.moduleKey}" validation.maxBodyBytes`, MUTATION_BODY_BYTES_RULE, validation?.maxBodyBytes)
+  const bodySchema = args.contract ? routeBodySchema(args.contract) : validation?.body
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
     throw new ConfigurationError(
@@ -326,6 +347,21 @@ export function createFrameworkWriteHandler<
       `Idempotent write handler "${args.moduleKey}" requires a resource identity and recoverCommittedResponse`,
     )
   }
+  /**
+   * The client's key, or the refusal of one that is missing, too long or not taken. The operation's own policy decides who owns the
+   * key: a client never controls a derived key and a forbidden operation takes none, so a supplied header is refused, not ignored.
+   */
+  const suppliedIdempotencyKey = (request: Request): string | undefined => {
+    const supplied = request.headers.get("Idempotency-Key")?.trim() || undefined
+    if (idempotencyPolicy.mode !== "required" && supplied !== undefined) throw new IdempotencyKeyNotAllowedError(idempotencyPolicy.mode)
+    if (supplied && supplied.length > MAX_IDEMPOTENCY_KEY_LENGTH) throw new ValidationError("Idempotency-Key is too long")
+    if (idempotencyPolicy.mode === "required" && !supplied) throw new RequiredHeaderMissingError("Idempotency-Key")
+    return supplied
+  }
+  /** Rooted in the request's execution scope id. For a tenant request that is the prefix the tenant-scoped idempotency port requires. */
+  const idempotencyScopeOf = (context: RequestContext): string => `${context.scopeId}:${args.moduleKey}:${args.action}:principal:${buildIdempotencyScopeIdentity(context)}`
+  /** Names one request of one caller to one operation, so nobody else's key, and no other route's, counts as this one's retry. */
+  const quotaKeyFor = (context: RequestContext, key: string): string => JSON.stringify([idempotencyScopeOf(context), args.definition.key, key])
   const spanRouteKey = args.requestNormalization.routeBindings[routeKey]!.routeKey
   const handle = async (request: Request, context: { params?: Promise<unknown> } | undefined, traceParent: SpanHandle | undefined): Promise<Response> => {
     let requestMetadata = resolveRequestMetadata(request)
@@ -350,16 +386,13 @@ export function createFrameworkWriteHandler<
         )
       }
 
-      const { validated, raw: rawClientMutation } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
+      const { validated, raw: rawClientMutation, pathParameters } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}), ...(args.contract ? { contract: args.contract } : {}) })
       // The body is read after the caller is authenticated, admitted and within the rate limit. A step the application declares
       // as reading the body is the exception: the same bounded read happens just before it.
       limitRequestBody(request, maxBodyBytes)
       let bodyText: string | undefined
       const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, maxBodyBytes)
       if (args.requestNormalization.readsRequestBody === true) await readBody()
-      const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
-        ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-        : undefined
       const { context: requestContext, bundle: abacBundle, cacheAdapter } = await admitRequest({
         deps,
         normalization: args.requestNormalization,
@@ -369,7 +402,7 @@ export function createFrameworkWriteHandler<
         capabilityKey: capabilityMode.key,
         request,
         metadata: requestMetadata,
-        pathParameters: validatedParams,
+        pathParameters,
         afterSession: async () => {
           if (!resolveCsrfRequired(args.scope)) return
           if (deps.csrfReadsRequestBody === true) await readBody()
@@ -379,11 +412,15 @@ export function createFrameworkWriteHandler<
         clearsCache: clearsCache,
         getCacheAdapter: args.getCacheAdapter,
         rateLimit: args.rateLimit,
-        getRateLimitStore: args.getRateLimitStore,
-        rateLimitName: `${args.moduleKey}:${args.action}`,
+        rateLimitName: args.rateLimitName ?? `${args.moduleKey}:crud:${args.action}`,
+        gates: args.gates,
+        quotaKey: idempotencyPolicy.mode === "derived" ? "later" : (admitted) => {
+          const key = suppliedIdempotencyKey(request)
+          return key === undefined ? undefined : quotaKeyFor(admitted, key)
+        },
       })
 
-      validated.validatedBody = await validateRequestBody(request, await readBody(), validation?.body, rawClientMutation)
+      validated.validatedBody = await validateRequestBody(request, await readBody(), bodySchema, rawClientMutation)
 
       const authorizer = createAbacAuthorizer(abacBundle)
       const enforceAbac: AbacWriteEnforcer = {
@@ -403,18 +440,7 @@ export function createFrameworkWriteHandler<
            ? { create: (persistence: PersistenceProvider) => args.outboxSinkFactory!(requestContext, persistence) }
            : undefined
 
-        const suppliedKey = request.headers.get("Idempotency-Key")?.trim() || undefined
-        // The operation's own policy decides who owns the key. A client never controls a derived key and a forbidden
-        // operation takes none, so a supplied header is refused rather than silently ignored.
-        if (idempotencyPolicy.mode !== "required" && suppliedKey !== undefined) {
-          throw new IdempotencyKeyNotAllowedError(idempotencyPolicy.mode)
-        }
-        if (suppliedKey && suppliedKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
-          throw new ValidationError("Idempotency-Key is too long")
-        }
-        if (idempotencyPolicy.mode === "required" && !suppliedKey) {
-          throw new RequiredHeaderMissingError("Idempotency-Key")
-        }
+        const suppliedKey = suppliedIdempotencyKey(request)
         let existing: Awaited<ReturnType<NonNullable<typeof args.resolveExistingRecord>>> | undefined
         let input: TInput | undefined
         let inputResolved = false
@@ -432,6 +458,7 @@ export function createFrameworkWriteHandler<
           await resolveRequestInput()
           resolveAuditReason(args.definition.audit, input as TInput)
           idempotencyKey = deriveIdempotencyKey(idempotencyPolicy.key, input as TInput)
+          await args.gates?.useQuota?.(requestContext, quotaKeyFor(requestContext, idempotencyKey))
         }
 
         const serializeBusinessResult = async (businessResult: TResult): Promise<SerializedResponse> => {
@@ -488,14 +515,13 @@ export function createFrameworkWriteHandler<
             throw new ConfigurationError(`Idempotency is not configured for "${args.moduleKey}", but its operation requires it. Fix: pass an idempotency port when composing the handler.`)
           }
           const securityContext = buildIdempotencySecurityContext(requestContext)
-          const scopeIdentity = buildIdempotencyScopeIdentity(requestContext)
            const tenantId = tenantIdFromContext(requestContext)
-           // Rooted in the request's execution scope id for every scope kind. For a tenant request this is exactly the id
-           // the tenant-scoped idempotency port requires as the scope prefix.
-           const scope = `${requestContext.scopeId}:${args.moduleKey}:${args.action}:principal:${scopeIdentity}`
+           const scope = idempotencyScopeOf(requestContext)
            const fingerprintMaterial = {
               moduleKey: args.moduleKey,
               action: args.action,
+              // Two operations may share an action, and one's answer is never a replay of the other.
+              operation: args.definition.key,
               securityContext,
               // What the client sent (raw JSON body, path params, query). Raw
               // equality implies validated equality for a deterministic schema.

@@ -1,10 +1,11 @@
-import { assertSettings, ConfigurationError, type AbacAuthorizer, type PredicateNode, type RequestContext } from "@xonava/core/domain"
-import { assertRateLimitSetting, assertReadConsistencyRoute, CACHE_SETTING_RULES, type CacheSettings, type CapabilityCheckConfig, type EntityRateLimitSetting, type EntityReadConsistencyRoute } from "@xonava/core/entity"
+import { assertSettings, ConfigurationError, resolveNumberSetting, type AbacAuthorizer, type PredicateNode, type RequestContext } from "@xonava/core/domain"
+import { assertReadConsistencyRoute, CACHE_SETTING_RULES, type CacheSettings, type EntityReadConsistencyRoute } from "@xonava/core/entity"
 import type { ReadOnlyPersistenceProvider } from "@xonava/core/persistence"
 import type { ReadConsistencyDeclaration } from "@xonava/core/query"
 import { isContentNode, type ContractNode, type ContractSchemaLike } from "../openapi/contractSchema"
-import { isRouteContract, type RouteContract, type RouteParams, type RouteQuery } from "../openapi/routeContract"
+import type { RouteContract, RouteParams, RouteQuery } from "../openapi/routeContract"
 import { assertEntityDefinition, type AnyEntityDefinition } from "./entityScopeKinds"
+import { assertKeys, assertRouteDeclaration, declaredContract, frozenRouteSettings, isObject, ROUTE_DECLARATION_KEYS, type RouteDeclaration } from "./routeDeclaration"
 import { READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER } from "./crudHandlers/readConsistency"
 
 /** How many items a list in the answer may hold when the read does not say. */
@@ -48,26 +49,17 @@ export interface ReadCacheSetting extends CacheSettings {
   readonly shareAcrossCallers?: boolean
 }
 
-export type ReadDeclaration<TContract extends RouteContract = RouteContract> = {
-  /** The route: a `GET` contract with a JSON output. */
-  readonly contract: TContract
-  /** Key of the route binding in `requestNormalization.routeBindings`. */
-  readonly routeKey: string
-  readonly moduleKey: string
-  /** The module action the caller must hold, for example `read`. */
-  readonly action: string
+export type ReadDeclaration<TContract extends RouteContract = RouteContract> = RouteDeclaration<TContract> & {
   readonly returns: ReadReturns
   readonly load: (args: ReadLoadArgs<TContract>) => Promise<unknown>
   /** The most items any list in the answer may hold. More is an error, never a shortened answer. */
   readonly maxRows?: number
-  /** Limits requests. The contract must then say `rateLimited: true`. */
-  readonly rateLimit?: EntityRateLimitSetting & { readonly key?: (request: Request, context: RequestContext) => string }
   /** Records each successful read under this resource name. */
   readonly audit?: { readonly resource: string }
   /** The consistency classes a caller may ask for, as `readConsistency.list` of an entity. The contract must declare the parameters. */
   readonly consistency?: EntityReadConsistencyRoute
   readonly cache?: ReadCacheSetting
-} & CapabilityCheckConfig
+}
 
 declare const READ: unique symbol
 /** A read declared with {@link defineRead}. */
@@ -80,19 +72,8 @@ export function isDefinedRead(value: unknown): value is DefinedRead<any> {
   return typeof value === "object" && value !== null && reads.has(value)
 }
 
-const KEYS: ReadonlySet<string> = new Set(["contract", "routeKey", "moduleKey", "action", "returns", "load", "maxRows", "rateLimit", "audit", "consistency", "cache", "skipCapabilityCheck", "customCapabilityKey"])
+const KEYS: ReadonlySet<string> = new Set([...ROUTE_DECLARATION_KEYS, "returns", "load", "maxRows", "audit", "consistency", "cache"])
 const CACHE_KEYS: ReadonlySet<string> = new Set(["ttlMs", "maxEntryBytes", "reads", "shareAcrossCallers"])
-const RATE_LIMIT_KEYS: ReadonlySet<string> = new Set(["max", "timeWindow", "algorithm", "cost", "consistency", "failureMode", "key"])
-
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
-
-function assertKeys(where: string, value: object, allowed: ReadonlySet<string>): void {
-  for (const key of Object.keys(value)) if (!allowed.has(key)) throw new ConfigurationError(`${where} has the unknown setting "${key}", which would have no effect. Fix: remove it, or use one of ${[...allowed].join(", ")}.`)
-}
-
-function assertWholeNumber(where: string, value: unknown, max = Number.MAX_SAFE_INTEGER): void {
-  if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > max) throw new ConfigurationError(`${where} is ${String(value)}, which is out of range. Fix: use a whole number from 1 to ${max}.`)
-}
 
 /** The schema of one record at `at`: an object, or the items of a list of objects. */
 export function recordSchemaAt(output: ContractSchemaLike, at: string): ContractSchemaLike | undefined {
@@ -146,35 +127,19 @@ function assertConsistency(where: string, consistency: unknown, contract: RouteC
 
 /**
  * Declares a custom read once: its route, who may call it, what it returns and how it is loaded. Everything that can be wrong with
- * the declaration is refused here, at startup. Build the handler with `createFrameworkReadHandler(runtime, read)`.
+ * the declaration is refused here, at startup. Build the handler with `createReadHandler(runtime, read)`.
  */
 export function defineRead<const TContract extends RouteContract>(declaration: ReadDeclaration<TContract>): DefinedRead<TContract> {
-  if (!isObject(declaration)) throw new ConfigurationError("defineRead() needs a declaration object. Fix: pass { contract, routeKey, moduleKey, action, returns, load }.")
-  const { contract, returns, rateLimit, audit, cache, maxRows } = declaration
-  if (!isRouteContract(contract)) throw new ConfigurationError("defineRead() needs a contract made by defineRouteContract(), because a copy or a cast was never checked. Fix: pass the object defineRouteContract() returned.")
-  const where = `Read "${contract.operationId}"`
-  assertKeys(where, declaration, KEYS)
-  if (contract.method !== "GET") throw new ConfigurationError(`${where} has a ${contract.method} contract, but a read changes nothing. Fix: use GET, or createFrameworkWriteHandler for a write.`)
+  const { contract, where } = declaredContract("defineRead", "Read", declaration, KEYS)
+  const { returns, audit, cache, maxRows } = declaration
+  if (contract.method !== "GET") throw new ConfigurationError(`${where} has a ${contract.method} contract, but a read changes nothing. Fix: use GET, or defineMutation for a write.`)
   if (contract.exposure !== "authenticated") throw new ConfigurationError(`${where} has a public contract, and a custom read always needs a signed-in caller. Fix: use an authenticated contract, or publish the entity's own list or detail with publicRead.`)
   if (isContentNode(contract.output.node)) throw new ConfigurationError(`${where} answers with ${contract.output.node.kind} content, but a read answers with JSON so that its fields can be checked. Fix: declare a JSON output.`)
   if (Object.keys(contract.responseHeaders).length > 0) throw new ConfigurationError(`${where} declares responseHeaders, which a read cannot send, so its contract would be wrong. Fix: put the values in the output.`)
-  for (const name of ["routeKey", "moduleKey", "action"] as const) {
-    if (typeof declaration[name] !== "string" || declaration[name].trim() === "") throw new ConfigurationError(`${where} has no ${name}, so it could not be reached or permitted. Fix: set ${name} to a non-empty string.`)
-  }
-  if ((declaration.skipCapabilityCheck === true) === (typeof declaration.customCapabilityKey === "string" && declaration.customCapabilityKey !== "")) {
-    throw new ConfigurationError(`${where} must say whether it needs a capability, so that none is skipped by accident. Fix: set either customCapabilityKey, or skipCapabilityCheck: true.`)
-  }
+  assertRouteDeclaration(where, declaration)
   if (typeof declaration.load !== "function") throw new ConfigurationError(`${where} has no load function, so it has nothing to answer with. Fix: add load: async ({ input, persistence }) => ...`)
-  if (maxRows !== undefined) assertWholeNumber(`${where}: maxRows`, maxRows, MAX_READ_MAX_ROWS)
+  resolveNumberSetting(`${where}: maxRows`, { default: DEFAULT_READ_MAX_ROWS, min: 1, max: MAX_READ_MAX_ROWS }, maxRows)
   assertReturns(where, returns, contract.output)
-  if ((rateLimit !== undefined) !== contract.rateLimited) {
-    throw new ConfigurationError(`${where} and its contract disagree about a rate limit, so the API document would be wrong. Fix: set rateLimit on the read and rateLimited: true on the contract, or neither.`)
-  }
-  if (rateLimit !== undefined) {
-    assertRateLimitSetting(where, contract.operationId, rateLimit)
-    assertKeys(`${where}: rateLimit`, rateLimit, RATE_LIMIT_KEYS)
-    if (rateLimit.key !== undefined && typeof rateLimit.key !== "function") throw new ConfigurationError(`${where}: rateLimit.key must be a function, because it is asked for each request. Fix: use (request, context) => string.`)
-  }
   if (audit !== undefined) {
     if (!isObject(audit) || typeof audit.resource !== "string" || audit.resource.trim() === "") throw new ConfigurationError(`${where}: audit names no resource, so its records could not be found. Fix: use audit: { resource: "orders" }.`)
     assertKeys(`${where}: audit`, audit, new Set(["resource"]))
@@ -187,7 +152,7 @@ export function defineRead<const TContract extends RouteContract>(declaration: R
   const read = Object.freeze({
     ...declaration,
     returns: returns === "plain" ? returns : Object.freeze({ ...returns }),
-    ...(rateLimit === undefined ? {} : { rateLimit: Object.freeze({ ...rateLimit }) }),
+    ...frozenRouteSettings(declaration),
     ...(audit === undefined ? {} : { audit: Object.freeze({ ...audit }) }),
     ...(declaration.consistency === undefined ? {} : { consistency: Object.freeze({ ...declaration.consistency, allow: Object.freeze([...declaration.consistency.allow]) }) }),
     ...(cache === undefined ? {} : { cache: Object.freeze({ ...cache, reads: Object.freeze([...cache.reads]) }) }),

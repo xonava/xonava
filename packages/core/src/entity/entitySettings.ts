@@ -6,6 +6,7 @@ import type { CrudRouteKey, EntityQueryLimits, EntityRateLimitConfig, EntityRate
 import { OFFSET_PAGINATION_RULES, PAGE_SIZE_RULES, type EntityPageSizeConfig, type ListPaginationSettings } from "./pagination"
 import { QUERY_LIMIT_RULES } from "./queryLimitRules"
 import { INCLUDE_LIMIT_RULES, type IncludeBudget } from "./relations"
+import { entityGateFor, type RouteFlagSetting, type RouteQuotaSetting } from "./routeGates"
 import { assertRateLimitKeys, assertRateLimitSetting } from "./validateEntity"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the settings do not depend on the entity's types
@@ -33,6 +34,9 @@ export interface EntitySettings {
   readonly cache: false | { readonly list: false | ResolvedSettings<CacheSettings>; readonly detail: false | ResolvedSettings<CacheSettings> }
   /** Enabled routes only. An `undefined` value means the route has no limit. */
   readonly rateLimit: Readonly<Partial<Record<CrudRouteKey, ResolvedSetting<EntityRateLimitSetting>>>>
+  /** Enabled routes only. Only the entity can give a flag or a quota; an `undefined` value means the route has none. */
+  readonly flag: Readonly<Partial<Record<CrudRouteKey, ResolvedSetting<RouteFlagSetting>>>>
+  readonly quota: Readonly<Partial<Record<CrudRouteKey, ResolvedSetting<RouteQuotaSetting>>>>
   /** A cursor list has page sizes only. */
   readonly pagination: ResolvedSettings<EntityPageSizeConfig> | ResolvedSettings<ListPaginationSettings>
   readonly queryLimits: ResolvedSettings<EntityQueryLimits>
@@ -63,6 +67,9 @@ export function assertEntitySettingDefaults(defaults: unknown): asserts defaults
     assertRateLimitKeys("Runtime defaults", route, config as EntityRateLimitSetting)
   }
 }
+
+/** A setting that only the entity can give. */
+const declaredOnly = <T>(value: T | undefined): ResolvedSetting<T> => Object.freeze({ value, origin: value === undefined ? "default" : "declaration" })
 
 function pickPageSizes(settings: EntityPageSizeConfig | undefined): EntityPageSizeConfig {
   return { ...(settings?.pageSize === undefined ? {} : { pageSize: settings.pageSize }), ...(settings?.maxPageSize === undefined ? {} : { maxPageSize: settings.maxPageSize }) }
@@ -102,9 +109,13 @@ export function describeSettings(compiled: AnyCompiled, runtime: { readonly defa
     })
   }
   const rateLimit: Partial<Record<CrudRouteKey, ResolvedSetting<EntityRateLimitSetting>>> = {}
+  const flag: Partial<Record<CrudRouteKey, ResolvedSetting<RouteFlagSetting>>> = {}
+  const quota: Partial<Record<CrudRouteKey, ResolvedSetting<RouteQuotaSetting>>> = {}
   for (const route of ROUTES) {
     if (!compiled.routes[route]) continue
     const own = compiled.rateLimit[route], shared = defaults?.rateLimit?.[route]
+    flag[route] = declaredOnly(entityGateFor(compiled.flag, route))
+    quota[route] = declaredOnly(entityGateFor(compiled.quota, route))
     rateLimit[route] = Object.freeze(own ? { value: own, origin: "declaration" } : shared ? { value: shared, origin: "runtime" } : { value: undefined, origin: "default" })
   }
   const queryLimits = resolveSettings<EntityQueryLimits>(`${where} queryLimits`, QUERY_LIMIT_RULES, { runtime: defaults?.queryLimits, declaration: compiled.queryLimits })
@@ -116,6 +127,8 @@ export function describeSettings(compiled: AnyCompiled, runtime: { readonly defa
     entity: compiled.entity.name,
     cache: cache === false ? false : Object.freeze({ list: cacheOf("list"), detail: cacheOf("detail") }),
     rateLimit: Object.freeze(rateLimit),
+    flag: Object.freeze(flag),
+    quota: Object.freeze(quota),
     pagination: resolvePagination(where, compiled, defaults?.pagination, runtime.pagination),
     queryLimits,
     includeLimits: resolveSettings<IncludeBudget>(`${where} includeLimits`, INCLUDE_LIMIT_RULES, { runtime: defaults?.includeLimits, declaration: compiled.includeLimits }),

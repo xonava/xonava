@@ -9,7 +9,7 @@ import { canonicalJsonString } from "@xonava/core/serialization"
 import type { FrameworkRequestNormalization } from "../server"
 import type { CrudRuntime } from "../http/crud"
 import { createCrudHandlersInternal } from "../http/createCrudHandlers"
-import { IDEMPOTENCY_IN_PROGRESS_MESSAGE, IDEMPOTENCY_REUSED_MESSAGE, IDEMPOTENCY_UNREPLAYABLE_MESSAGE } from "../http/createFrameworkWriteHandler"
+import { IDEMPOTENCY_IN_PROGRESS_MESSAGE, IDEMPOTENCY_REUSED_MESSAGE, IDEMPOTENCY_UNREPLAYABLE_MESSAGE } from "../http/writeRoute"
 import { crudOptionsFor } from "../http/crudHandlers/options"
 import type { FrameworkErrorHandlerOptions } from "../http/handleFrameworkCoreError"
 import { setRequestErrorReporter } from "../http/requestErrorReporter"
@@ -103,7 +103,7 @@ export function createBulkPorts(args: {
   const assertModuleAction = async (context: RequestContext, action: string) => {
     const bundle = await options.adapterDeps.resolveAbacBundle({ moduleKey, context })
     if (!bundle) throw new ForbiddenError("ABAC authorization bundle unavailable")
-    authorizeFrameworkModule({ deps: options.adapterDeps, moduleKey, action, context, bundle, evaluateAbacAction: true, ...(compiled.policy.customCapabilityKey === undefined ? {} : { capabilityKey: compiled.policy.customCapabilityKey }) })
+    authorizeFrameworkModule({ deps: options.adapterDeps, moduleKey, action, context, bundle, ...(compiled.policy.customCapabilityKey === undefined ? {} : { capabilityKey: compiled.policy.customCapabilityKey }) })
     return bundle
   }
 

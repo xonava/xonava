@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import { defineEntity } from "@xonava/core/entity"
-import { CRUD } from "../crud"
 import { crudOptionsFor } from "../crudHandlers/options"
 import { predicateFromFilterGroup } from "../filterInterop"
 
@@ -44,16 +43,6 @@ describe("the settings the handlers run with", () => {
     expect(given.pagination).toMatchObject({ strategy: "cursor", pageSize: 4, maxPageSize: 100 })
     expect(given.cache).toMatchObject({ list: { ttlMs: 3 } })
     expect("pagination" in options(cursor)).toBe(false)
-  })
-})
-
-describe("the runtime's rate limits without a store", () => {
-  const limit = (consistency: string) => runtime({ defaults: { rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency } } } })
-  it("are refused when they must be atomic", () => {
-    expect(() => CRUD(define({ cache: false }), limit("atomic"))).toThrow(/defaults\.rateLimit\.list is atomic, but the runtime has no rate-limit store.*Fix:/)
-    let message = ""
-    try { CRUD(define({ cache: false }), limit("best-effort")) } catch (error) { message = (error as Error).message }
-    expect(message).not.toMatch(/is atomic/)
   })
 })
 

@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
+import type { ValidationSchema } from "@xonava/core/kernel"
 import { mediaTypeAllowed, scalarFromText, validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
 import { compileContractSchema, type InferContractSchema } from "../openapi/contractSchema"
 import { isRouteContract, type ContentOutput, type RouteContract, type RouteParams, type RouteQuery } from "../openapi/routeContract"
@@ -80,6 +81,23 @@ export function readRouteParams<TContract extends RouteContract>(contract: TCont
     result[name] = value
   }
   return result as RouteParams<TContract>
+}
+
+/** The path and the query of a declared route, checked before the caller is known. `pathParameters` are the checked values as sent. */
+export function readRouteTarget<TContract extends RouteContract>(contract: TContract, request: Request, rawParams: unknown): { readonly params: RouteParams<TContract>; readonly query: RouteQuery<TContract>; readonly pathParameters: Record<string, string> } {
+  // Left out silently, a misspelled parameter would do something other than the caller asked for.
+  if ([...new URL(request.url).searchParams.keys()].some((name) => !Object.hasOwn(contract.query, name))) throw new ValidationError("The request has a query parameter this route does not take")
+  const params = readRouteParams(contract, rawParams)
+  const query = readRouteQuery(contract, request)
+  return { params, query, pathParameters: Object.fromEntries(Object.keys(contract.params).map((name) => [name, (rawParams as Record<string, string>)[name]!])) }
+}
+
+/** The JSON body of a declared route as a schema: it accepts what {@link readRouteBody} accepts. `undefined` when the route takes none. */
+export function routeBodySchema(contract: RouteContract): ValidationSchema | undefined {
+  if (contract.body === undefined) return undefined
+  const compiled = compileContractSchema(contract.body, contract.operationId, "body") as JsonSchema
+  const parse = (value: unknown): unknown => { assertMatches(compiled, value, "$"); return value }
+  return { parse, parseAsync: (value) => Promise.resolve().then(() => parse(value)) }
 }
 
 /**

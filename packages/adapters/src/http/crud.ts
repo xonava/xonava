@@ -9,16 +9,17 @@ import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
 import type { ResolveReadPersistence } from "./crudHandlers/types"
-import { crudOptionsFor } from "./crudHandlers/options"
+import type { RouteGateServices } from "./routeGates"
+import { crudOptionsFor, entityGates } from "./crudHandlers/options"
 import { describeSettings, includeBudgetOf, type EntitySettingDefaults, type ListPaginationSettings } from "@xonava/core/entity"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import { isPublicRouteBinding } from "./crudHandlers/publicRead"
-import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
+import type { CrudScopeConfig } from "./writeRoute"
 
 type SelectableRow = Record<string, unknown>
 
-export interface CrudRuntime {
+export interface CrudRuntime extends RouteGateServices {
   adapterDeps: FrameworkAdapterDeps
   requestNormalization: FrameworkRequestNormalization
   scope: CrudScopeConfig
@@ -125,8 +126,6 @@ export function CRUD<
   }
 
   const settings = describeSettings(compiled, runtime)
-  const uncounted = Object.entries(settings.rateLimit).find(([, limit]) => limit.origin === "runtime" && limit.value!.consistency === "atomic")
-  if (uncounted && !runtime.adapterDeps.getRateLimitStore) throw new ConfigurationError(`Runtime defaults.rateLimit.${uncounted[0]} is atomic, but the runtime has no rate-limit store, so requests to "${compiled.entity.name}" could not be counted. Fix: pass adapterDeps.getRateLimitStore, or use consistency "best-effort".`)
 
   const protectedFields = runtime.update?.protectedFields
   if (protectedFields !== undefined) {
@@ -152,6 +151,8 @@ export function CRUD<
   const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined), publicRoutes, includeBudgetOf(settings))
   const handlers = createCrudHandlersInternal({
     ...crudOptionsFor(compiled, runtime, protectedFields),
+    // Only the routes this entity serves: a relation or a custom read that reads it is not one of them.
+    gates: entityGates(compiled, runtime, settings),
     ...(includes ? { includes } : {}),
   })
   return withSchemaGuard(handlers, runtime.schemaGuard)

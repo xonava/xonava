@@ -3,7 +3,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import { contractSchema as s } from "../../openapi/contractSchema"
 import { defineRouteContract } from "../../openapi/routeContract"
-import { createFrameworkReadHandler } from "../createFrameworkReadHandler"
+import { createReadHandler } from "../createReadHandler"
 import { defineRead, isDefinedRead } from "../defineRead"
 import { orderContract, orderReadDeclaration, orderRead, orderRecord, withRoute } from "./customReadFixture"
 import { liveWorld, orderEntity, orderInput } from "./liveQueryFixture"
@@ -47,16 +47,20 @@ describe("defineRead", () => {
     ["a public contract", { contract: orderContract({ exposure: "public" }) }, /public contract.*publicRead/],
     ["a text answer", { contract: orderContract({ output: s.text({ mediaTypes: ["text/csv"], maxBytes: 10 }) }) }, /answers with text content/],
     ["response headers", { contract: orderContract({ responseHeaders: { "x-total": s.integer() } }) }, /declares responseHeaders/],
-    ["no route key", { routeKey: undefined }, /has no routeKey/],
+    ["the key of a binding, which the contract names", { routeKey: "titled" }, /unknown setting "routeKey"/],
+    ["a flag the contract hides", { flag: { key: "reports" } }, /answers 404 while its flag is off/],
+    ["an invalid flag", { flag: { key: "" } }, /Read "titledOrders": flag.key/],
+    ["a quota the contract hides", { quota: { name: "reads" } }, /disagree about whether requests are limited/],
+    ["an invalid quota", { contract: orderContract({ rateLimited: true }), quota: { name: "reads", amount: 0 } }, /Read "titledOrders": quota.amount/],
     ["a blank module", { moduleKey: " " }, /has no moduleKey/],
     ["an action that is not text", { action: 1 }, /has no action/],
     ["no word on capabilities", { skipCapabilityCheck: undefined }, /whether it needs a capability/],
     ["both capability settings", { customCapabilityKey: "orders.read" }, /whether it needs a capability/],
     ["an empty capability", { skipCapabilityCheck: undefined, customCapabilityKey: "" }, /whether it needs a capability/],
     ["no load", { load: undefined }, /no load function/],
-    ["a row limit of 0", { maxRows: 0 }, /maxRows is 0.*from 1 to 10000/],
-    ["a row limit above the ceiling", { maxRows: 10_001 }, /maxRows is 10001/],
-    ["a fraction as row limit", { maxRows: 1.5 }, /maxRows is 1.5/],
+    ["a row limit of 0", { maxRows: 0 }, /maxRows must be a whole number from 1 to 10000 .*Fix:/],
+    ["a row limit above the ceiling", { maxRows: 10_001 }, /maxRows must be a whole number from 1 to 10000/],
+    ["a fraction as row limit", { maxRows: 1.5 }, /maxRows must be a whole number from 1 to 10000/],
     ["no returns", { returns: undefined }, /does not say what it returns/],
     ["another word for returns", { returns: "none" }, /does not say what it returns/],
     ["a list as returns", { returns: [] }, /does not say what it returns/],
@@ -68,8 +72,8 @@ describe("defineRead", () => {
     ["an inherited name as the place", { returns: { entity: orderEntity, at: "constructor" } }, /returns.at is "constructor"/],
     ["a place that holds a number", { returns: { entity: orderEntity, at: "count" } }, /returns.at is "count"/],
     ["a record field the entity does not have", { contract: orderContract({ output: s.object({ items: s.array(s.object({ id: s.string(), profit: s.integer() })) }) }) }, /declares "profit"/],
-    ["a rate limit the contract hides", { rateLimit: { max: 1, timeWindow: 1000, consistency: "atomic" } }, /disagree about a rate limit/],
-    ["a contract with a rate limit the read lacks", { contract: orderContract({ rateLimited: true }) }, /disagree about a rate limit/],
+    ["a rate limit the contract hides", { rateLimit: { max: 1, timeWindow: 1000, consistency: "atomic" } }, /disagree about whether requests are limited/],
+    ["a contract with a rate limit the read lacks", { contract: orderContract({ rateLimited: true }) }, /disagree about whether requests are limited/],
     ["an invalid rate limit", { contract: orderContract({ rateLimited: true }), rateLimit: { max: 0, timeWindow: 1000, consistency: "atomic" } }, /Read "titledOrders" rate limit for titledOrders has an invalid max/],
     ["an unknown rate-limit setting", { contract: orderContract({ rateLimited: true }), rateLimit: { max: 1, timeWindow: 1000, consistency: "atomic", burst: 2 } }, /unknown setting "burst"/],
     ["a fixed rate-limit key", { contract: orderContract({ rateLimited: true }), rateLimit: { max: 1, timeWindow: 1000, consistency: "atomic", key: "all" } }, /rateLimit.key must be a function/],
@@ -113,47 +117,50 @@ describe("defineRead", () => {
     expect(refusal({ returns: { entity: orderEntity, at: "$" }, contract: orderContract({ output: s.array(orderRecord) }) })).toBe("accepted")
     expect(refusal({ returns: { entity: orderEntity, at: "order" }, contract: orderContract({ output: s.object({ order: orderRecord }) }) })).toBe("accepted")
     expect(refusal({ skipCapabilityCheck: undefined, customCapabilityKey: "orders.read" })).toBe("accepted")
+    expect(refusal({ flag: { key: "reports", offStatus: 403 } })).toBe("accepted")
+    expect(refusal({ flag: { key: "reports" }, contract: orderContract({ errors: { 404: ["NOT_FOUND"] } }) })).toBe("accepted")
+    expect(refusal({ quota: { name: "reads" }, contract: orderContract({ rateLimited: true }) })).toBe("accepted")
   })
 })
 
-describe("createFrameworkReadHandler refuses what cannot work, when it is built", () => {
+describe("createReadHandler refuses what cannot work, when it is built", () => {
   const runtime = liveWorld().apps.t1!.runtime
-  const routed = withRoute(runtime, "titled")
+  const routed = withRoute(runtime, orderContract())
 
   it("takes only what defineRead returned", () => {
     const read = orderRead()
     for (const forged of [{ ...read }, JSON.parse(JSON.stringify(read)), Object.create(read), undefined, null]) {
-      expect(() => createFrameworkReadHandler(routed, forged as never)).toThrow(/made by defineRead\(\)/)
+      expect(() => createReadHandler(routed, forged as never)).toThrow(/made by defineRead\(\)/)
     }
-    expect(createFrameworkReadHandler(routed, read)).toBeTypeOf("function")
+    expect(createReadHandler(routed, read)).toBeTypeOf("function")
   })
 
   const limited = { contract: orderContract({ rateLimited: true }) }
   const consistent = { contract: orderContract({ query: consistencyQuery }), consistency: { allow: ["strong"] } }
   const cases: readonly (readonly [string, Record<string, unknown>, unknown, RegExp])[] = [
-    ["no route binding", {}, runtime, /has no route binding "titled"/],
-    ["an inherited name as route key", { routeKey: "constructor" }, routed, /has no route binding "constructor"/],
-    ["a binding with another method", {}, withRoute(runtime, "titled", { method: "POST" }), /uses POST/],
-    ["a binding with another path", {}, withRoute(runtime, "titled", { pathTemplate: "/other" }), /serves "\/other"/],
-    ["a public binding", {}, withRoute(runtime, "titled", { exposure: "public" }), /is public/],
-    ["a binding in the scope of another kind", {}, withRoute(runtime, "titled", { scopeResolution: { kind: "fixed", scope: { kind: "platform", platformKey: "p" } } } as never), /returns names the entity "Order", which is tenant-scoped/],
+    ["no route binding", {}, runtime, /has no route binding "titledOrders"/],
+    ["an inherited name as operation id", { contract: orderContract({ operationId: "constructor" }) }, routed, /has no route binding "constructor"/],
+    ["a binding with another method", {}, withRoute(runtime, orderContract(), { method: "POST" }), /uses POST/],
+    ["a binding with another path", {}, withRoute(runtime, orderContract(), { pathTemplate: "/other" }), /serves "\/other"/],
+    ["a public binding", {}, withRoute(runtime, orderContract(), { exposure: "public" }), /is public/],
+    ["a binding in the scope of another kind", {}, withRoute(runtime, orderContract(), { scopeResolution: { kind: "fixed", scope: { kind: "platform", platformKey: "p" } } } as never), /returns names the entity "Order", which is tenant-scoped/],
     ["a cached entity of another scope", { returns: "plain", cache: { reads: [platformEntity] } }, routed, /cache.reads names the entity "Plan", which is platform-scoped/],
-    ["a binding that may resolve to two scopes", {}, withRoute(runtime, "titled", { scopeResolution: { kind: "resolver", resolverKey: "r", allowedTargetKinds: ["tenant", "platform"] } } as never), /tenant or platform scope/],
+    ["a binding that may resolve to two scopes", {}, withRoute(runtime, orderContract(), { scopeResolution: { kind: "resolver", resolverKey: "r", allowedTargetKinds: ["tenant", "platform"] } } as never), /tenant or platform scope/],
     ["a cache without an adapter", {}, { ...routed, getCacheAdapter: undefined }, /no getCacheAdapter/],
     ["an audit without a sink", { audit: { resource: "orders" } }, routed, /no auditSinkFactory/],
     ["consistency without routing", consistent, routed, /no resolveReadPersistence/],
     ["an atomic limit without a store", { ...limited, rateLimit: { max: 1, timeWindow: 1000, consistency: "atomic" } }, routed, /no rate-limit store/],
   ]
   for (const [name, over, given, message] of cases) {
-    it(`refuses ${name}`, () => { expect(() => createFrameworkReadHandler(given as never, orderRead(over))).toThrow(message) })
+    it(`refuses ${name}`, () => { expect(() => createReadHandler(given as never, orderRead(over))).toThrow(message) })
   }
 
   it("accepts a best-effort limit without a rate-limit store", () => {
-    expect(createFrameworkReadHandler(routed, orderRead({ ...limited, rateLimit: { max: 1, timeWindow: 1000, consistency: "best-effort" } }))).toBeTypeOf("function")
+    expect(createReadHandler(routed, orderRead({ ...limited, rateLimit: { max: 1, timeWindow: 1000, consistency: "best-effort" } }))).toBeTypeOf("function")
   })
 
   it("names the read and ends every refusal with the change that fixes it", () => {
-    expect(() => createFrameworkReadHandler(runtime, orderRead())).toThrow(/^Read "titledOrders" .* Fix: .*\.$/)
+    expect(() => createReadHandler(runtime, orderRead())).toThrow(/^Read "titledOrders" .* Fix: .*\.$/)
   })
 })
 // The type of `input` follows the contract.

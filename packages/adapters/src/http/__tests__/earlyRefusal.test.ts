@@ -5,7 +5,7 @@ import { createFetchHandler } from "../../fetch"
 import { createHonoHandler } from "../../hono"
 import { Hono } from "hono"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
-import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
+import { createWriteRoute } from "../writeRoute"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { allowUnrestricted } from "./allowUnrestricted"
 import { MODULE, testPersistence, type WriteHandlerArgs } from "./writeHandlerHarness"
@@ -44,8 +44,8 @@ function build(options: {
     ...options.deps,
   }
   const inputs: unknown[] = []
-  const handler = createFrameworkWriteHandler({
-    adapterDeps: deps,
+  const handler = createWriteRoute({
+    adapterDeps: { ...deps, getRateLimitStore: async () => ({ incrementAtomically: async () => ({ count: options.limited ? 100 : 1, resetAt: Date.now() + 1000 }) }) as never },
     requestNormalization: options.normalization ?? session(),
     scope: options.scope ?? { scope: "platform" },
     moduleKey: MODULE,
@@ -55,7 +55,7 @@ function build(options: {
     skipCapabilityCheck: true,
     createPersistence: () => testPersistence(),
     runtimeCapabilities: { deferredExecution: true, cache: true },
-    ...(options.rateLimit ? { rateLimit: options.rateLimit, getRateLimitStore: async () => ({ incrementAtomically: async () => ({ count: options.limited ? 100 : 1, resetAt: Date.now() + 1000 }) }) as never } : {}),
+    ...(options.rateLimit ? { rateLimit: options.rateLimit } : {}),
     definition: { key: `${MODULE}.create`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted, atomicity: { kind: "standard", mode: "required" }, execute } as never,
     resolveInput: async ({ validated }) => { inputs.push(validated.validatedBody); return {} },
   })
@@ -298,7 +298,7 @@ describe.each([
 
 describe("the body limit of one route", () => {
   it("is refused at startup when it would not limit anything", () => {
-    for (const maxBodyBytes of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 2 ** 30 + 1]) expect(() => build({ maxBodyBytes })).toThrow(/validation\.maxBodyBytes must be a whole number from 0 to 1073741824 \(default 1048576\).*Fix:/)
-    for (const maxBodyBytes of [0, 2 ** 30]) expect(() => build({ maxBodyBytes })).not.toThrow()
+    for (const maxBodyBytes of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1.5, 2 ** 26 + 1]) expect(() => build({ maxBodyBytes })).toThrow(/validation\.maxBodyBytes must be a whole number from 1 to 67108864 \(default 1048576\).*Fix:/)
+    for (const maxBodyBytes of [1, 2 ** 26]) expect(() => build({ maxBodyBytes })).not.toThrow()
   })
 })

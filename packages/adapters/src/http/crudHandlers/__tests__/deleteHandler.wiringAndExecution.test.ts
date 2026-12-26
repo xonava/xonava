@@ -22,9 +22,9 @@ import {
 
 const captured = vi.hoisted(() => ({ calls: [] as unknown[] }))
 
-vi.mock("../../createFrameworkWriteHandler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../createFrameworkWriteHandler")>()
-  return { ...actual, createFrameworkWriteHandler: (args: unknown) => { captured.calls.push(args); return vi.fn() } }
+vi.mock("../../writeRoute", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../writeRoute")>()
+  return { ...actual, createWriteRoute: (args: unknown) => { captured.calls.push(args); return vi.fn() } }
 })
 
 beforeEach(() => { captured.calls.length = 0 })
@@ -52,7 +52,7 @@ const run = (h: Awaited<ReturnType<typeof ready>>, over: Record<string, unknown>
 
 describe("delete handler wiring", () => {
   it("passes the configured pieces to the write handler", () => {
-    const options = baseOptions({ getRateLimitStore: async () => ({}) as never, auditSinkFactory: () => ({ write: vi.fn() }), outboxSinkFactory: () => ({ append: vi.fn() }), audit: { enabled: true, resource: "Widget" } })
+    const options = baseOptions({ auditSinkFactory: () => ({ write: vi.fn() }), outboxSinkFactory: () => ({ append: vi.fn() }), audit: { enabled: true, resource: "Widget" } })
     const capture = build(options, { invalidateTags: () => ["t"] })
     expect(capture.adapterDeps).toBe(options.adapterDeps)
     expect(capture.requestNormalization).toBe(options.requestNormalization)
@@ -61,7 +61,6 @@ describe("delete handler wiring", () => {
     expect(capture.action).toBe("delete")
     expect(capture.skipCapabilityCheck).toBe(true)
     expect(capture.getCacheAdapter).toBe(options.getCacheAdapter)
-    expect(capture.getRateLimitStore).toBe(options.getRateLimitStore)
     expect(capture.runtimeCapabilities).toEqual({ deferredExecution: true, cache: true })
     expect(capture.auditSinkFactory).toBe(options.auditSinkFactory)
     expect(capture.outboxSinkFactory).toBe(options.outboxSinkFactory)
@@ -75,7 +74,8 @@ describe("delete handler wiring", () => {
 
   it("leaves out what is not configured", () => {
     const capture = build()
-    for (const key of ["getRateLimitStore", "auditSinkFactory", "outboxSinkFactory", "invalidateTags", "rateLimit"]) expect(key in capture).toBe(false)
+    for (const key of ["auditSinkFactory", "outboxSinkFactory", "invalidateTags"]) expect(key in capture).toBe(false)
+    expect([capture.rateLimit, capture.gates]).toEqual([undefined, undefined])
     expect("before" in capture.definition).toBe(false)
     expect("afterCommit" in capture.definition).toBe(false)
     expect("audit" in capture.definition).toBe(false)
@@ -93,9 +93,9 @@ describe("delete handler wiring", () => {
 
   it("maps the delete rate limit, passing the failure mode only when set", () => {
     const withMode = build(baseOptions({ rateLimit: { delete: { max: 3, timeWindow: "1 minute", consistency: "atomic", failureMode: "fail-open" } } }))
-    expect(withMode.rateLimit).toEqual({ config: { max: 3, timeWindow: "1 minute", consistency: "atomic", failureMode: "fail-open" }, consistency: "atomic", failureMode: "fail-open" })
+    expect(withMode.rateLimit).toEqual({ config: { max: 3, timeWindow: "1 minute" }, consistency: "atomic", failureMode: "fail-open" })
     const withoutMode = build(baseOptions({ rateLimit: { delete: { max: 3, timeWindow: "1 minute", consistency: "best-effort" } } }))
-    expect(withoutMode.rateLimit).toEqual({ config: { max: 3, timeWindow: "1 minute", consistency: "best-effort" }, consistency: "best-effort" })
+    expect(withoutMode.rateLimit).toEqual({ config: { max: 3, timeWindow: "1 minute" }, consistency: "best-effort" })
     expect("failureMode" in (withoutMode.rateLimit ?? {})).toBe(false)
   })
 

@@ -13,6 +13,8 @@ export interface GuardedFeatureFlagProviderOptions {
   readonly source?: "native" | "openfeature"
 }
 
+const guarded = new WeakSet<object>()
+
 /**
  * Wraps any `FeatureFlagProvider` in the contract core enforces, in one place for every provider (native, or a bridge):
  * the flag key and the context are validated before the provider is called; the returned fact must pass
@@ -20,8 +22,10 @@ export interface GuardedFeatureFlagProviderOptions {
  * and refused as stale if it is still expired; a provider that throws is surfaced as a framework error (a framework error is
  * rethrown unchanged, anything else becomes `UnavailableError` with the original as its cause). Each evaluation emits
  * `feature_flag.evaluated` to the optional telemetry port. Feature facts never replace permission checks.
+ * A provider this function already returned is given back as it is, so an evaluation is checked and reported once.
  */
 export function createGuardedFeatureFlagProvider(provider: FeatureFlagProvider, options: GuardedFeatureFlagProviderOptions = {}): FeatureFlagProvider {
+  if (guarded.has(provider)) return provider
   const clock = options.clock ?? systemClock
   const source = options.source ?? "native"
   const evaluateOnce = async (key: string, context: FeatureFlagContext): Promise<FeatureFlagFact> => {
@@ -32,7 +36,7 @@ export function createGuardedFeatureFlagProvider(provider: FeatureFlagProvider, 
     }
     return validateFeatureFlagFact(fact, key)
   }
-  return {
+  const view: FeatureFlagProvider = {
     async evaluate(key, context) {
       const startedAt = clock.now().getTime()
       const observe = (fact: FeatureFlagFact | undefined, errorCode?: string): void => emitFeatureFlagEvaluation(options.telemetry, {
@@ -59,4 +63,6 @@ export function createGuardedFeatureFlagProvider(provider: FeatureFlagProvider, 
       }
     },
   }
+  guarded.add(view)
+  return view
 }

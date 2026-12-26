@@ -46,6 +46,22 @@ Supported peer ranges: `drizzle-orm` ^0.45.2, `pg` ^8.16.3, `mysql2` ^3.24.4, `e
 
 ## Usage
 
+### Serve a whole application
+
+`createApplication` makes the routes, the API document and the client contracts from your declarations. Its `handle` takes a `Request` and returns a `Response`. See [choose your level](https://github.com/xonava/xonava/blob/main/docs/guides/choose-your-level.md).
+
+```ts
+import { createApplication, type ApplicationRuntime } from "@xonava/adapters/http";
+import type { CompiledEntityDefinition } from "@xonava/core/entity";
+
+declare const runtime: ApplicationRuntime;
+declare const people: CompiledEntityDefinition<any, any, any>;
+
+const application = createApplication({ runtime, entities: { people: { definition: people, path: "/people" } } });
+
+export default { fetch: application.handle };
+```
+
 ### Bind compiled CRUD handlers to Hono
 
 `handlers` is the result of `CRUD(definition, runtime)` from `@xonava/adapters/http`, where `definition` is a compiled `defineEntity()` result. Fastify and Express work the same way. See the [HTTP framework guide](https://github.com/xonava/xonava/blob/main/docs/typescript/http-adapters.md) for both.
@@ -56,7 +72,7 @@ import type { HttpCrudHandlers, HttpHandler } from "@xonava/adapters/http";
 import { createHonoCrudApp, createHonoHandler } from "@xonava/adapters/hono";
 
 declare const handlers: HttpCrudHandlers; // the result of CRUD(definition, runtime) from @xonava/adapters/http
-declare const writeHandler: HttpHandler;  // for example from createFrameworkWriteHandler()
+declare const writeHandler: HttpHandler;  // for example from createMutationHandler()
 
 const app = new Hono();
 app.route("/people", createHonoCrudApp(handlers));

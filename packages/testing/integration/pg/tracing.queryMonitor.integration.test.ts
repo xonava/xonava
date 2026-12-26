@@ -11,7 +11,11 @@ import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { createJobRegistry, dispatchDueJobs } from "@xonava/core/execution"
 import { injectTraceContext } from "@xonava/core/telemetry"
 import { createFetchHandler } from "../../../adapters/src/fetch/index.js"
-import { createFrameworkWriteHandler } from "../../../adapters/src/http/createFrameworkWriteHandler.js"
+import { createMutationHandler } from "../../../adapters/src/http/createMutationHandler.js"
+import { defineMutation } from "../../../adapters/src/http/defineMutation.js"
+import { contractSchema as s } from "../../../adapters/src/openapi/contractSchema.js"
+import { defineRouteContract } from "../../../adapters/src/openapi/routeContract.js"
+import { withRoute } from "../../../adapters/src/http/__tests__/customReadFixture.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { allowUnrestricted } from "../shared/allowUnrestricted.js"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
@@ -47,19 +51,16 @@ describe("PostgreSQL: query monitor scopes with tracing on", () => {
         return { ok: true }
       },
     }
-    const write = createFrameworkWriteHandler({
+    const contract = defineRouteContract({ operationId: "createItem", method: "POST", path: "/items", body: s.object({}), output: s.object({ ok: s.boolean() }), successStatus: 200, idempotency: "forbidden" })
+    const mutation = defineMutation({ contract, moduleKey: "monitored", action: "create", skipCapabilityCheck: true, operation: definition as never, toInput: () => ({}) })
+    const write = createMutationHandler(withRoute({
       adapterDeps: { tracing, assertValidCsrf: () => undefined, resolveAbacBundle: async () => allowAllAbacBundle("monitored"), resolveModuleAuthorizationFacts: allowAllModuleFacts },
       requestNormalization: canonicalRequestNormalization(),
       scope: { scope: "platform" },
-      moduleKey: "monitored",
-      action: "create",
-      skipCapabilityCheck: true,
       runtimeCapabilities: { deferredExecution: false, cache: false },
       createPersistence: () => createDrizzlePersistenceProvider({ db, registry: { get: () => undefined } as never }),
-      definition: definition as never,
-      validation: { body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value } as never },
-      resolveInput: async () => ({}),
-    })
+      getCacheAdapter: () => Promise.reject(new Error("no cache is configured")),
+    }, contract, { operationKey: "test.create", mutation: { allowed: true } }), mutation)
     const handler = createFetchHandler(write, { runWithin: monitor.runWithin })
 
     const response = await handler(new Request("https://trace.test/items", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }), {})
