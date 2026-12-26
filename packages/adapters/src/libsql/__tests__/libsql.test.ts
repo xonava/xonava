@@ -392,7 +392,7 @@ describe("with the framework's own pieces", () => {
   it("the D1 schema migrator applies every shipped migration, and finds nothing to do the second time", async () => {
     const migrator = createD1SchemaMigrator({ database: db })
     const first = await migrator.apply()
-    expect(JSON.stringify(first)).toContain("0001_framework")
+    expect(JSON.stringify(first)).toContain("base/0001_baseline")
     expect(await count("xonava_schema_version")).toBeGreaterThan(10)
     const before = await count("xonava_schema_version")
     await createD1SchemaMigrator({ database: db }).apply()

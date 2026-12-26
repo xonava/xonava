@@ -11,7 +11,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run" | "keep-periods" | "min-rows" | "from" | "slow-ms"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run" | "keep-periods" | "min-rows" | "from" | "slow-ms" | "domains"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -54,8 +54,8 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     prune: { action: "sequence.prune", positionals: ["name"], flags: ["keep-periods", ...PRUNE_FLAGS], summary: "Delete the closed periods of a resetting sequence, keeping the last periods" },
   },
   migrate: {
-    status: { action: "schema.status", positionals: [], flags: [], summary: "List the framework's schema migrations and which are applied" },
-    apply: { action: "schema.apply", positionals: [], flags: ["yes", "dry-run"], summary: "Apply the missing framework schema migrations, in order" },
+    status: { action: "schema.status", positionals: [], flags: ["domains"], summary: "List the framework's schema migrations and which are applied" },
+    apply: { action: "schema.apply", positionals: [], flags: ["domains", "yes", "dry-run"], summary: "Create the framework tables that are missing" },
   },
 }
 
@@ -87,7 +87,7 @@ const OPTIONS = {
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
   yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "keep-periods": { type: "string" }, "min-rows": { type: "string" }, from: { type: "string" }, "slow-ms": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
-  "dry-run": { type: "boolean" }, anchors: { type: "string" }, out: { type: "string" },
+  "dry-run": { type: "boolean" }, anchors: { type: "string" }, out: { type: "string" }, domains: { type: "string" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
 
@@ -134,6 +134,7 @@ export function usage(): string {
     "  --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)",
     "  --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])",
     "  --dry-run            migrate apply and every prune: report what would run (a prune: how many rows it would delete, 10,000 or more at most) and change nothing (no --yes needed)",
+    "  --domains <names>    migrate: only these domains and the ones they need, such as jobs,audit (default: the migrator's domains, else all)",
     "",
     "Commands:",
   ]
@@ -223,10 +224,11 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   if (text("ttl") !== undefined) set("publishedTtlMs", parseDuration(text("ttl")!, "ttl"))
   if (text("keep-periods") !== undefined) set("keepPeriods", parseCount(text("keep-periods")!, "keep-periods"))
   set("reason", text("reason"))
+  set("domains", text("domains")?.split(",").map((name) => name.trim()))
   for (const [flag, key] of [["include-payload", "includePayload"], ["include-variables", "includeVariables"], ["force", "force"]] as const) if (values[flag] === true) action[key] = true
   const globals = globalsOf(values, env)
   // A dry run is a read of the status: it asks the core for nothing that changes data, so it needs no confirmation and cannot apply.
-  if (values["dry-run"] === true && spec.action === "schema.apply") return { kind: "run", globals, action: Object.freeze({ action: "schema.status" }), presentation: "dry-run" }
+  if (values["dry-run"] === true && spec.action === "schema.apply") return { kind: "run", globals, action: Object.freeze({ ...action, action: "schema.status" }), presentation: "dry-run" }
   // A prune dry run is the same action asked to change nothing: the core validates it as the real run and reports its bounds.
   if (values["dry-run"] === true) { if (values.yes === true) throw new UsageError(`${group} ${name} was given both --dry-run and --yes. A dry run changes nothing, so it takes no confirmation. Fix: pass one of them.`); action.dryRun = true; return { kind: "run", globals, action: Object.freeze(action) } }
   // Only an explicit --yes confirms; the core refuses a destructive action without it, whatever this layer passes.

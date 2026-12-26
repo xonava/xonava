@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core"
 import type { NotificationStore } from "@xonava/core/notifications"
 import { pgHoldTables } from "../drizzle-shared/holdGuard"
@@ -25,5 +26,5 @@ export function createDrizzlePgNotificationStore(database: PgDatabaseLike, table
     upsert: (table, target, values, set) => db.insert(table).values(values).onConflictDoUpdate({ target, set }),
     affected: getAffectedRows,
   })
-  return { ...store, bind: (persistence) => createDrizzlePgNotificationStore(pgRawDatabases.resolve(persistence).db, tables) }
+  return explainMissingDomain({ ...store, bind: (persistence) => createDrizzlePgNotificationStore(pgRawDatabases.resolve(persistence).db, tables) }, "postgres")
 }

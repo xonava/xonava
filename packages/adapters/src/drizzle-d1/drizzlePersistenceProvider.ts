@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_PAGE_SIZE } from "../drizzle-shared/pagination"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
@@ -859,7 +860,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   }
 
   d1Sessions.register(provider, repositoryDb)
-  return provider
+  return explainMissingDomain(provider, "d1")
 }
 
 const AUDIT_CHAIN_CONFLICT = "audit-chain-conflict"

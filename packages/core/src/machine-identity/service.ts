@@ -8,6 +8,7 @@ import type { RequestContext } from "../domain/requestContext"
 import { runComposedOperation } from "../operation/operationPipeline"
 import type { OperationDefinition } from "../operation/operationDefinition"
 import type { OperationEnvironment } from "../operation/operationRunContext"
+import { createOperationServices } from "../operation/operationServices"
 import { checkCommand, insertCommand, updateCommand, deleteCommand, type AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { SecretProvider, SecretReference } from "../secrets/secrets"
 import type { ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
@@ -42,8 +43,8 @@ export interface MachineIdentityAuthorizationRequest {
 
 export interface MachineIdentityConfig {
   readonly store: MachineIdentityStore
-  /** Everything an operation needs except persistence and the request: clock, ids, telemetry, audit settings. */
-  readonly environment: Omit<OperationEnvironment, "persistence" | "request" | "requireMutationPlan" | "strictEffectTyping">
+  /** Everything an operation needs except persistence and the request: clock, ids, telemetry, audit settings. Default: the system clock, random ids, no telemetry. */
+  readonly environment?: Omit<OperationEnvironment, "persistence" | "request" | "requireMutationPlan" | "strictEffectTyping">
   /** The application's decision for every management action. Only `true` admits; there is no default. */
   readonly authorize: (request: MachineIdentityAuthorizationRequest) => boolean | Promise<boolean>
   readonly scopes: ScopeCatalog
@@ -162,7 +163,8 @@ export function createMachineIdentity(config: MachineIdentityConfig): MachineIde
   const lastUsedInterval = config.lastUsedIntervalMs ?? DEFAULT_LAST_USED_INTERVAL_MS
   if (!Number.isSafeInteger(maxOverlap) || maxOverlap < 0 || maxOverlap > MAX_ROTATION_OVERLAP_MS) throw new ConfigurationError(`maxRotationOverlapMs must be an integer from 0 to ${MAX_ROTATION_OVERLAP_MS}.`)
   if (!Number.isSafeInteger(lastUsedInterval) || lastUsedInterval < 0) throw new ConfigurationError("lastUsedIntervalMs must be a non-negative integer.")
-  const { store, environment } = config
+  const { store } = config
+  const environment = config.environment ?? { runtimeCapabilities: { deferredExecution: false, cache: false }, services: createOperationServices() }
   const clock = environment.services.clock
 
   const one = async <T>(entity: Parameters<MachineIdentityStore["find"]>[0], filter: PredicateNode): Promise<T | null> => ((await store.find(entity, filter, 1))[0] ?? null) as T | null

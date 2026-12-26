@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { notHeld, pgHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
@@ -234,6 +235,8 @@ export class DrizzlePgIdempotencyStore<TResult>
     }).where(sql`scope = ${completion.scope} AND key = ${completion.key} AND fingerprint = ${completion.fingerprint} AND token = ${completion.token} AND status = 'business-committed'`)
     if (getAffectedRows(updated) !== 1) throw new ConflictError("Idempotency completion lost ownership of the reservation")
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 export function createDrizzlePgIdempotencyStore<TResult>(

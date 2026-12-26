@@ -176,7 +176,7 @@ describe("differential real-database store differential suites", () => {
       for (const store of ["Job", "Schedule", "Workflow"]) assert.ok(paths.includes(`packages/adapters/src/drizzle-${adapter}/drizzle${store}Store.ts`), `${adapter} ${store} store`)
     }
     for (const directory of ["postgres", "mysql", "d1"]) {
-      for (const migration of ["0001_framework.sql", "0002_workflow_signal_buffering.sql"]) assert.ok(paths.includes(`packages/testing/fixtures/${directory}/migrations/${migration}`), `${directory} ${migration}`)
+      for (const migration of ["jobs/0001_baseline.sql", "workflows/0001_baseline.sql"]) assert.ok(paths.includes(`packages/adapters/migrations/${directory}/${migration}`), `${directory} ${migration}`)
     }
   })
 })

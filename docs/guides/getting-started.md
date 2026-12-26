@@ -496,7 +496,7 @@ It is mounted already: step 6 passed `completeTask` to `createApplication` under
 
 ## 8. Run the framework migrations
 
-The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. See [apply the migrations first](upgrading.md#apply-the-migrations-first) for what each framework file adds.
+The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. The tables are split by domain, and `domains` names the ones this application uses: only idempotency, because it runs no jobs and writes no audit records. Leave `domains` out to get every table. [Choose the domains you need](persistence-setup.md#choose-the-domains-you-need) lists them.
 
 <!-- example: hono-postgres/src/migrate.ts#migrate -->
 ```ts
@@ -508,13 +508,16 @@ import type { Pool } from "pg"
 
 const appMigrations = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations")
 
+// The framework domains this application uses; the tables they need come with them. Add a name when you start to use one, such as "jobs".
+const domains = ["idempotency"] as const
+
 /**
  * Applies the framework's own migrations with its migrator (the same one `xonava migrate apply` runs), then this
- * application's. The migrator takes a lock, applies only what is missing and never touches your tables.
+ * application's. The migrator takes a lock, applies only what these domains are missing and never touches your tables.
  * `schema` is where everything lives (default `public`); the connection's `search_path` must name it for the application's table.
  */
 export async function migrate(pool: Pool, schema = "public"): Promise<void> {
-  const result = await createPgSchemaMigrator({ pool, schema }).apply()
+  const result = await createPgSchemaMigrator({ pool, schema, domains }).apply()
   if (result.failed !== undefined) throw new Error(`framework migration ${result.failed.id} failed: ${result.failed.message}`)
   if (!result.applied && result.remaining.length > 0) throw new Error(`framework schema not applied: ${result.reason ?? "refused"}`)
   const files = (await readdir(appMigrations)).filter((name) => name.endsWith(".sql")).sort()
@@ -522,9 +525,9 @@ export async function migrate(pool: Pool, schema = "public"): Promise<void> {
 }
 ```
 
-The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). Your own migrations are plain SQL files you keep under version control; apply later releases' framework migrations by running the migrator again. [Persistence setup](persistence-setup.md) and [known limitations](../KNOWN-LIMITATIONS.md) say what each release adds.
+The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). Your own migrations are plain SQL files you keep under version control; to add a domain later, or to apply the framework migrations of a later release, run the migrator again.
 
-The migrator is the same one the operations command line runs. Once you add it to an operations config as `schema: createPgSchemaMigrator({ pool })` (see the [CLI reference](../reference/cli.md#framework-schema-commands)), `xonava migrate status` shows what is applied, `xonava migrate apply --yes` applies the rest in a deployment step (add `--dry-run` first to see the plan), and `xonava doctor` checks that the wiring matches the database: the schema is current, the audit sink exists, and the persistence provider can do what your entities and operations need. `doctor` only reads. Run the CLI with a database user that may create tables, and give the application's runtime user less.
+The migrator is the same one the operations command line runs. Once you add it to an operations config as `schema: createPgSchemaMigrator({ pool, domains })` (see the [CLI reference](../reference/cli.md#framework-schema-commands)), `xonava migrate status` shows what is applied, `xonava migrate apply --yes` applies the rest in a deployment step (add `--dry-run` first to see the plan), and `xonava doctor` checks that the wiring matches the database: the schema is current, the audit sink exists, and the persistence provider can do what your entities and operations need. `doctor` only reads. Run the CLI with a database user that may create tables, and give the application's runtime user less.
 
 ## 9. Run it
 
@@ -669,7 +672,7 @@ npm test
 | Entity and provider | `@xonava/adapters/drizzle-pg` | `@xonava/adapters/drizzle-d1`, with the idempotency and mutation assertion tables (below) |
 | Writes | One interactive transaction | One atomic `batch`. The provider needs `mutationAssertionTable` (and `idempotencyAssertionTable`), or it refuses updates and deletes before any I/O |
 | Entry point | `serve({ fetch: app.fetch })` on Node | `export default { fetch(request, env) }`; the database is `env.DB` |
-| Migrations | Files applied with `pg` | The same reference files, one statement per line, with `db.exec` |
+| Migrations | Files applied with `pg` | The framework's D1 migrator, then your files, one statement per line, with `db.exec` |
 | Run | `npm start` | `npm run dev` (Miniflare with a local D1 database), or deploy the bundle with `wrangler` |
 | Test | `app.request` against PostgreSQL | The bundled Worker on Miniflare, through `dispatchFetch` |
 

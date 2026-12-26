@@ -21,7 +21,7 @@ describe("D1 tamper-evident audit chain", () => {
     if (!found) { found = createDrizzlePersistenceProvider({ db, registry: new DrizzleEntityRegistry(), auditTable: audit, ...(sealer ? { auditSealer: sealer } : {}) } as never) as never; providers.set(sealer, found) }
     return found
   }
-  beforeAll(async () => { fixture = await openShippedD1Database(); db = drizzle(fixture.db as never) })
+  beforeAll(async () => { fixture = await openShippedD1Database(["audit"]); db = drizzle(fixture.db as never) })
   afterAll(async () => { await fixture?.close() })
   const text = (statement: string) => statement.replaceAll("{audit}", "audit_records").replaceAll("{markers}", "audit_chain_markers")
   const all = async (statement: string, params: unknown[] = []) => ((await fixture.db.prepare(text(statement)).bind(...params).all()).results ?? []) as Record<string, unknown>[]

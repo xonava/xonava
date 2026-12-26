@@ -78,11 +78,11 @@ async function readAdapterBuildModule(adaptersRoot, profile) {
   }
 }
 
-/** The migration ids the adapter's reference schema ships, in apply order (`0001_framework`, ...). */
+/** The migration ids the adapter ships (`<domain>/<file>`), sorted like the ones a guarantee suite records. */
 async function shippedMigrationIds(adaptersRoot, profile) {
-  const names = (await readdir(resolve(adaptersRoot, "migrations", profile.migrations))).filter(name => name.endsWith(".sql")).sort()
+  const names = (await readdir(resolve(adaptersRoot, "migrations", profile.migrations), { recursive: true })).filter(name => name.endsWith(".sql")).map(posix)
   if (names.length === 0) fail(`${profile.packageName} ships no migrations under migrations/${profile.migrations}`)
-  return names.map(name => name.replace(/\.sql$/, ""))
+  return names.map(name => name.replace(/\.sql$/, "")).sort()
 }
 
 function validateEvidenceDocument(doc, adapter, runId) {

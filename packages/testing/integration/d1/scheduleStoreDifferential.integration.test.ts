@@ -27,7 +27,7 @@ describe("D1 schedule store differential", () => {
   let clearJobs: () => Promise<void>
 
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["schedules"])
     const d1 = fixture.db
     session = createDrizzleD1Adapter(drizzle(d1 as never) as never).repository
     const config = { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }

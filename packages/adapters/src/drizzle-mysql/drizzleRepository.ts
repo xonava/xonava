@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { getTableConfig } from "drizzle-orm/mysql-core"
 import { governedDelete, mysqlHoldTables, refuseIfHeld } from "../drizzle-shared/holdGuard"
 import { withFieldEncryption, type FieldEncryption } from "@xonava/core/encryption"
@@ -33,7 +34,7 @@ const guard=(filter:PredicateNode|undefined,operation:string)=>{if(!filter)throw
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:VersionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;memberships?:ResolvedMemberships|undefined;fieldEncryption?:FieldEncryption|undefined;readSource?:RepositoryReadSource;inTransaction?:boolean}):VersionedRepository<T,TId>
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:UnversionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;memberships?:ResolvedMemberships|undefined;fieldEncryption?:FieldEncryption|undefined;readSource?:RepositoryReadSource;inTransaction?:boolean}):UnversionedRepository<T,TId>
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;memberships?:ResolvedMemberships|undefined;fieldEncryption?:FieldEncryption|undefined;readSource?:RepositoryReadSource;inTransaction?:boolean}):InternalDynamicRepository<T,TId>{
-  return withMemberships(withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleMySqlRepository<T,TId>(args),args.entity,args.fieldEncryption),args.entity,"domain"),args.schemaGuard), { entity: args.entity, db: args.db, table: args.table, columnMap: args.columnMap, dialect: "mysql", memberships: args.memberships })
+  return explainMissingDomain(withMemberships(withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleMySqlRepository<T,TId>(args),args.entity,args.fieldEncryption),args.entity,"domain"),args.schemaGuard), { entity: args.entity, db: args.db, table: args.table, columnMap: args.columnMap, dialect: "mysql", memberships: args.memberships }), "mysql")
 }
 
 /** The value a filter requires `field` to equal: a top-level equality, or one along nested ANDs. */

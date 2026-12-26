@@ -80,7 +80,8 @@ A request made through `management.requestExport` or `requestErasure` only recor
 `createDrizzlePgGovernanceScrubber(db, tables, { auditKeyring })` removes the subject's values from audit records (the chain
 still verifies), outbox, idempotency and job payloads, temporal history, approval proposals, webhook delivery bodies and the actor columns of service accounts and API keys. An
 open proposal of the subject is closed as rejected, so it can never be applied (if your approval service has `fieldEncryption`, pass the same one to the scrubber: a sealed input can be searched only opened, and without it an erasure fails while such a proposal is open); a pending delivery that names the subject is
-skipped, so it is never sent. Pass the tables you use in `tables`; one you leave out is not scrubbed.
+skipped, so it is never sent. For `tables`, pass `pgGovernanceScrubTables(schema)` (or the MySQL or D1 one) with your framework
+schema. The scrubber reads which [domains](persistence-setup.md#choose-the-domains-you-need) the database records and scrubs exactly those; a recorded domain whose table you leave out makes the erasure fail.
 
 ## Holds
 

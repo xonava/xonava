@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type { Pool } from "pg"
 import { uuidv7 } from "uuidv7"
 import type { LeaseResourceKey } from "@xonava/core/events"
@@ -51,6 +52,8 @@ export class PgAtomicLeaseBackend implements AtomicLeaseBackend {
       return { lease: row.lease ?? null, backendNow: new Date(row.now) }
     } finally { client.release() }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 /** @param tableOrOptions a table name (optionally `schema.table`) or `{schema?, tables?: {leases?}}`. */

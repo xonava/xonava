@@ -13,7 +13,7 @@ const { jobs, jobExecutions } = createPgFrameworkSchema({ schema: SCHEMA })
 
 describe("PostgreSQL job queue statistics", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["jobs", "events"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   it("counts due retries, keeps tenant reach and stops at the limit", async () => {

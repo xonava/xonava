@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_PAGE_SIZE } from "../drizzle-shared/pagination"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
 import { discardAuditLinks, flushAuditLinks } from "../drizzle-shared/auditInline"
 import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/membership"
@@ -269,7 +270,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     }
     pgSessions.register(provider, session)
     pgRawDatabases.register(provider, { db: txDb, inTransaction })
-    return provider
+    return explainMissingDomain(provider, "postgres")
   }
 
   return createScopedProvider(args.db, false)

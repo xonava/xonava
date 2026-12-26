@@ -91,7 +91,7 @@ Inside a traced operation, each durable outbox record gets the W3C context of it
 
 The delivery stores keep the whole envelope as one JSON document, so `traceContext` needs no column there. The transactional outbox table is deployment-owned and written through your `mapRecord`; the sink passes `record.traceContext` to it, so add a nullable text/JSON column and map it (the integration tests do), then restore the field when you rebuild the record for the relay.
 
-Jobs and workflow instances keep it in a nullable `trace_context` column (migrations `0022` PostgreSQL, `0024` MySQL, `0023` D1):
+Jobs and workflow instances keep it in a nullable `trace_context` column:
 
 - A job enqueued from a traced operation takes the operation span's context, carried with the captured execution authority object. Outside an operation, pass `traceContext` on the new job; in a job handler or workflow step it is `context.traceContext`. An explicit value wins.
 - A workflow instance takes the context at `start`, the same way. Every step, one resumed by a signal included, is a child of that start context. A child workflow's parent is the step that started it.

@@ -4,6 +4,8 @@ import type { PersistenceProvider } from "../../persistence/provider"
 import { redactSensitiveText } from "./auditRedaction"
 import { ConfigurationError } from "../../domain/errors"
 
+/** What an erased text field holds; erased JSON fields hold null. */
+export const AUDIT_ERASED_TEXT = "[erased]"
 export type AuditSanitizer = (value: unknown) => unknown
 /**
  * How one audited field is kept: `omit` drops it, `mask` replaces its value, `include` leaves it to the sanitizer, and

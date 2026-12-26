@@ -1,11 +1,13 @@
 import { getTableConfig, type SQLiteTable } from "drizzle-orm/sqlite-core"
 import { createSchemaGuard, type FrameworkStartupCheck, type SchemaGuard } from "@xonava/core/bootstrap"
-import { assertAppliedFrameworkMigrations, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, requiredFrameworkMigrations, runNamedSchemaCheck, schemaCheckKey, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { assertDomainsApplied, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, runNamedSchemaCheck, schemaCheckKey, tablesOfDomains, type FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+import { resolveFrameworkDomains } from "../drizzle-shared/frameworkDomains"
 import { assertFrameworkColumnsMatch, baseSqlType, type ExpectedFrameworkTable, type LiveFrameworkColumn } from "../drizzle-shared/frameworkColumns"
-import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS, type D1FrameworkSchemaOptions } from "./schema/frameworkSchema"
+import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS, D1_FRAMEWORK_TABLES, type D1FrameworkSchemaOptions } from "./schema/frameworkSchema"
 
 export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "../drizzle-shared/frameworkSchema"
 export type { FrameworkSchemaVersionOptions } from "../drizzle-shared/frameworkSchema"
+export { FRAMEWORK_DOMAIN_DEPENDENCIES, FRAMEWORK_DOMAINS, resolveFrameworkDomains, type FrameworkDomain } from "../drizzle-shared/frameworkDomains"
 
 export interface D1FrameworkSchemaVersionOptions extends FrameworkSchemaVersionOptions {
   /** Physical table name overrides, as given to `createD1FrameworkSchema` (only used with `columns: true`). */
@@ -28,13 +30,12 @@ export async function readD1FrameworkMigrations(database: D1SchemaVersionDatabas
 }
 
 /**
- * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
- * (by default every migration in {@link D1_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
+ * Reads the framework schema version table and throws a ConfigurationError naming the domains whose migrations are not
+ * recorded (`domains`, by default every one), or saying that the table itself is missing.
  */
 export async function assertD1FrameworkSchemaVersion(database: D1SchemaVersionDatabase, options: D1FrameworkSchemaVersionOptions = {}): Promise<void> {
   const table = frameworkIdentifier("D1", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
-  const required = requiredFrameworkMigrations("D1", options.requiredMigrations, D1_FRAMEWORK_MIGRATIONS)
-  assertAppliedFrameworkMigrations("D1", table, required, await readD1FrameworkMigrations(database, options))
+  assertDomainsApplied("D1", table, D1_FRAMEWORK_MIGRATIONS, resolveFrameworkDomains(options.domains), await readD1FrameworkMigrations(database, options))
   if (options.columns === true) await assertD1FrameworkSchemaColumns(database, options)
 }
 
@@ -46,7 +47,7 @@ export async function assertD1FrameworkSchemaVersion(database: D1SchemaVersionDa
 export async function assertD1FrameworkSchemaColumns(database: D1SchemaVersionDatabase, options: D1FrameworkSchemaVersionOptions = {}): Promise<void> {
   const version = frameworkIdentifier("D1", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const shipped = createD1FrameworkSchema({ tables: { ...options.tables, schemaVersion: version } })
-  const expected = Object.values(shipped).map((table): ExpectedFrameworkTable => {
+  const expected = tablesOfDomains("d1", shipped, D1_FRAMEWORK_TABLES, resolveFrameworkDomains(options.domains)).map((table): ExpectedFrameworkTable => {
     const config = getTableConfig(table as SQLiteTable)
     const keys = new Set([...config.columns.filter((column) => column.primary), ...(config.primaryKeys[0]?.columns ?? [])].map((column) => column.name))
     return { name: config.name, columns: config.columns.map((column) => ({ name: column.name, type: column.getSQLType(), notNull: column.notNull, primaryKey: keys.has(column.name) })) }

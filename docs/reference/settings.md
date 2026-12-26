@@ -539,6 +539,7 @@ These numbers are not settings. The last column says why. The kinds are:
 | `MIN_KEY_BYTES` 32 | security bound | A shorter key makes the signed context guessable. |
 | `MAX_SUBJECT_REQUESTS` 1 000 | security bound | The requests of one person are read whole. |
 | `MAX_MEMBERSHIP_ROWS` 10 000 | security bound | With more members the field counts as unknown, so a rule on it refuses. |
+| `MAX_CAUSE_DEPTH` 6 | security bound | A chain of causes that points at itself must end. |
 | `MAX_BODY_BYTES` 65 536 (64 KiB) | security bound | The body of an action is a small form; send files as an upload. |
 | `MAX_LIST_PAGE` 1 000 000 | security bound | Pagination.maxOffset is the setting; this only refuses absurd numbers early. |
 | `MAX_BODY_BYTES` 16 384 (16 KiB) | security bound | These routes take a few short fields. |

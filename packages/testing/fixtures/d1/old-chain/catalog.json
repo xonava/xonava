@@ -1,0 +1,1113 @@
+{
+ "index api_keys_account_idx": "CREATE INDEX api_keys_account_idx ON api_keys (scope_id, account_id, id)",
+ "index api_keys_expires_idx": "CREATE INDEX api_keys_expires_idx ON api_keys (expires_at)",
+ "index api_keys_revoked_idx": "CREATE INDEX api_keys_revoked_idx ON api_keys (revoked_at)",
+ "index approval_decisions_approver_uq": "CREATE UNIQUE INDEX approval_decisions_approver_uq ON approval_decisions (approval_id, approver_id)",
+ "index approval_proposals_closed_idx": "CREATE INDEX approval_proposals_closed_idx ON approval_proposals (status, closed_at_ms)",
+ "index approval_proposals_expiry_idx": "CREATE INDEX approval_proposals_expiry_idx ON approval_proposals (status, expires_at_ms)",
+ "index approval_proposals_resource_idx": "CREATE INDEX approval_proposals_resource_idx ON approval_proposals (tenant_id, resource_type, resource_id, created_at_ms)",
+ "index approval_proposals_status_idx": "CREATE INDEX approval_proposals_status_idx ON approval_proposals (tenant_id, status, created_at_ms)",
+ "index approval_proposals_tenant_idx": "CREATE INDEX approval_proposals_tenant_idx ON approval_proposals (tenant_id, created_at_ms)",
+ "index audit_records_chain_uq": "CREATE UNIQUE INDEX audit_records_chain_uq ON audit_records (chain_scope, chain_seq)",
+ "index audit_records_created_idx": "CREATE INDEX audit_records_created_idx ON audit_records (created_at)",
+ "index audit_records_pending_idx": "CREATE INDEX audit_records_pending_idx ON audit_records (created_at, id) WHERE seal IS NOT NULL AND chain_seq IS NULL",
+ "index framework_governance_holds_active_idx": "CREATE INDEX framework_governance_holds_active_idx ON framework_governance_holds (tenant_id, id) WHERE released_at IS NULL",
+ "index framework_governance_holds_scope_idx": "CREATE INDEX framework_governance_holds_scope_idx ON framework_governance_holds (scope_id) WHERE released_at IS NULL",
+ "index framework_governance_requests_subject_idx": "CREATE INDEX framework_governance_requests_subject_idx ON framework_governance_requests (tenant_id, subject_type, subject_id)",
+ "index framework_inbox_records_due_idx": "CREATE INDEX framework_inbox_records_due_idx ON framework_inbox_records (COALESCE(json_extract(record, '$.nextAttemptAt'), ''), record_key) WHERE json_extract(record, '$.state') IN ('pending', 'retry_scheduled')",
+ "index framework_inbox_records_processed_idx": "CREATE INDEX framework_inbox_records_processed_idx ON framework_inbox_records (json_extract(record, '$.state'), json_extract(record, '$.processedAt'))",
+ "index framework_notifications_dedupe_uq": "CREATE UNIQUE INDEX framework_notifications_dedupe_uq ON framework_notifications (scope_id, recipient_id, type, dedupe_key)",
+ "index framework_notifications_expiry_idx": "CREATE INDEX framework_notifications_expiry_idx ON framework_notifications (expires_at)",
+ "index framework_notifications_folder_idx": "CREATE INDEX framework_notifications_folder_idx ON framework_notifications (scope_id, recipient_id, folder, id)",
+ "index framework_notifications_unread_idx": "CREATE INDEX framework_notifications_unread_idx ON framework_notifications (scope_id, recipient_id, folder, unread, id)",
+ "index framework_outbox_delivery_records_due_idx": "CREATE INDEX framework_outbox_delivery_records_due_idx ON framework_outbox_delivery_records (COALESCE(json_extract(record, '$.nextAttemptAt'), ''), record_key) WHERE json_extract(record, '$.state') IN ('pending', 'retry_scheduled')",
+ "index framework_outbox_delivery_records_published_idx": "CREATE INDEX framework_outbox_delivery_records_published_idx ON framework_outbox_delivery_records (json_extract(record, '$.state'), json_extract(record, '$.publishedAt'))",
+ "index framework_quota_receipts_reset_idx": "CREATE INDEX framework_quota_receipts_reset_idx ON framework_quota_receipts (reset_at_ms)",
+ "index framework_quota_windows_reset_idx": "CREATE INDEX framework_quota_windows_reset_idx ON framework_quota_windows (reset_at_ms)",
+ "index framework_records_tenant_idx": "CREATE INDEX framework_records_tenant_idx ON framework_records (tenant_id, id)",
+ "index framework_sequences_name_period_idx": "CREATE INDEX framework_sequences_name_period_idx ON framework_sequences (name, period)",
+ "index framework_temporal_revisions_time_idx": "CREATE INDEX framework_temporal_revisions_time_idx ON framework_temporal_revisions (scope_id, entity_type, entity_id, occurred_at_ms, revision)",
+ "index framework_temporal_snapshots_occurred_idx": "CREATE INDEX framework_temporal_snapshots_occurred_idx ON framework_temporal_snapshots (occurred_at_ms)",
+ "index framework_workflow_signals_closed_idx": "CREATE INDEX framework_workflow_signals_closed_idx ON framework_workflow_signals (closed_at_ms) WHERE closed_at_ms IS NOT NULL",
+ "index framework_workflow_signals_consumed_idx": "CREATE INDEX framework_workflow_signals_consumed_idx ON framework_workflow_signals (consumed_at_ms) WHERE consumed_at_ms IS NOT NULL",
+ "index framework_workflow_signals_id_idx": "CREATE INDEX framework_workflow_signals_id_idx ON framework_workflow_signals (id)",
+ "index framework_workflow_signals_pending_idx": "CREATE INDEX framework_workflow_signals_pending_idx ON framework_workflow_signals (instance_id, name, seq) WHERE consumed_at_ms IS NULL AND closed_at_ms IS NULL",
+ "index framework_workflow_signals_seq_uq": "CREATE UNIQUE INDEX framework_workflow_signals_seq_uq ON framework_workflow_signals (seq)",
+ "index framework_workflows_due_idx": "CREATE INDEX framework_workflows_due_idx ON framework_workflows (status, wake_at_ms, lease_expires_at_ms, updated_at_ms)",
+ "index framework_workflows_parent_key_uq": "CREATE UNIQUE INDEX framework_workflows_parent_key_uq ON framework_workflows (parent_id, child_key) WHERE parent_id IS NOT NULL",
+ "index framework_workflows_root_idx": "CREATE INDEX framework_workflows_root_idx ON framework_workflows (root_id) WHERE root_id IS NOT NULL",
+ "index framework_workflows_settle_idx": "CREATE INDEX framework_workflows_settle_idx ON framework_workflows (settle_pending_at_ms) WHERE settle_pending_at_ms IS NOT NULL",
+ "index framework_workflows_status_id_idx": "CREATE INDEX framework_workflows_status_id_idx ON framework_workflows (status, id)",
+ "index framework_workflows_status_updated_idx": "CREATE INDEX framework_workflows_status_updated_idx ON framework_workflows (status, updated_at_ms)",
+ "index framework_workflows_type_id_idx": "CREATE INDEX framework_workflows_type_id_idx ON framework_workflows (workflow_type, id)",
+ "index idempotency_assertions_created_idx": "CREATE INDEX idempotency_assertions_created_idx ON idempotency_assertions (created_at_ms)",
+ "index idempotency_receipts_abandoned_idx": "CREATE INDEX idempotency_receipts_abandoned_idx ON idempotency_receipts (created_at) WHERE status = 'in-progress'",
+ "index idempotency_receipts_completed_idx": "CREATE INDEX idempotency_receipts_completed_idx ON idempotency_receipts (completed_at) WHERE status = 'completed'",
+ "index idempotency_receipts_finalizer_idx": "CREATE INDEX idempotency_receipts_finalizer_idx ON idempotency_receipts (finalizer_claim_expires_at) WHERE status = 'business-committed' AND pending_invalidations IS NOT NULL",
+ "index idempotency_receipts_scope_key_uq": "CREATE UNIQUE INDEX idempotency_receipts_scope_key_uq ON idempotency_receipts (scope, key)",
+ "index job_executions_job_idx": "CREATE INDEX job_executions_job_idx ON job_executions (job_id)",
+ "index jobs_claim_idx": "CREATE INDEX jobs_claim_idx ON jobs (priority, run_at, id) WHERE status IN ('pending', 'retrying', 'running')",
+ "index jobs_completed_idx": "CREATE INDEX jobs_completed_idx ON jobs (status, completed_at)",
+ "index jobs_correlation_idx": "CREATE INDEX jobs_correlation_idx ON jobs (correlation_id, run_at)",
+ "index jobs_due_idx": "CREATE INDEX jobs_due_idx ON jobs (status, next_attempt_at, priority)",
+ "index jobs_idempotency_uq": "CREATE UNIQUE INDEX jobs_idempotency_uq ON jobs (idempotency_scope, idempotency_key)",
+ "index jobs_list_idx": "CREATE INDEX jobs_list_idx ON jobs (scope, tenant_id, id)",
+ "index jobs_list_status_idx": "CREATE INDEX jobs_list_status_idx ON jobs (scope, tenant_id, status, id)",
+ "index jobs_partition_head_idx": "CREATE INDEX jobs_partition_head_idx ON jobs (partition_key, scope, tenant_id, status) WHERE partition_key IS NOT NULL",
+ "index jobs_tenant_claim_idx": "CREATE INDEX jobs_tenant_claim_idx ON jobs (tenant_id, priority, run_at, id) WHERE status IN ('pending', 'retrying', 'running')",
+ "index jobs_waiting_idx": "CREATE INDEX jobs_waiting_idx ON jobs (COALESCE(next_attempt_at, run_at)) WHERE status IN ('pending', 'retrying')",
+ "index machine_identity_claims_target_idx": "CREATE INDEX machine_identity_claims_target_idx ON machine_identity_claims (target_id)",
+ "index outbox_events_created_idx": "CREATE INDEX outbox_events_created_idx ON outbox_events (created_at, id)",
+ "index outbox_events_scope_key_uq": "CREATE UNIQUE INDEX outbox_events_scope_key_uq ON outbox_events (idempotency_scope, idempotency_key)",
+ "index schedules_due_idx": "CREATE INDEX schedules_due_idx ON schedules (enabled, next_run_at)",
+ "index service_accounts_scope_idx": "CREATE INDEX service_accounts_scope_idx ON service_accounts (scope_id, id)",
+ "index webhook_deliveries_endpoint_idx": "CREATE INDEX webhook_deliveries_endpoint_idx ON webhook_deliveries (tenant_id, endpoint_id, id)",
+ "index webhook_deliveries_event_uq": "CREATE UNIQUE INDEX webhook_deliveries_event_uq ON webhook_deliveries (endpoint_id, event_id)",
+ "index webhook_deliveries_prune_idx": "CREATE INDEX webhook_deliveries_prune_idx ON webhook_deliveries (status, updated_at)",
+ "index webhook_endpoints_tenant_idx": "CREATE INDEX webhook_endpoints_tenant_idx ON webhook_endpoints (tenant_id, id)",
+ "table api_keys": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "account_id | TEXT | not null |  | pk0 | hidden0",
+   "secret_hash | TEXT | not null |  | pk0 | hidden0",
+   "last_four | TEXT | not null |  | pk0 | hidden0",
+   "scopes | TEXT | not null |  | pk0 | hidden0",
+   "created_by | TEXT | not null |  | pk0 | hidden0",
+   "created_at | INTEGER | not null |  | pk0 | hidden0",
+   "expires_at | INTEGER | null |  | pk0 | hidden0",
+   "revoked_at | INTEGER | null |  | pk0 | hidden0",
+   "revoked_by | TEXT | null |  | pk0 | hidden0",
+   "last_used_at | INTEGER | null |  | pk0 | hidden0",
+   "successor_key_id | TEXT | null |  | pk0 | hidden0",
+   "revision | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"api_keys_account_idx\",0,\"c\",0,[\"scope_id 0 BINARY\",\"account_id 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"api_keys_expires_idx\",0,\"c\",0,[\"expires_at 0 BINARY\"]]",
+   "[\"api_keys_revoked_idx\",0,\"c\",0,[\"revoked_at 0 BINARY\"]]"
+  ]
+ },
+ "table approval_decisions": {
+  "columns": [
+   "id | TEXT | not null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "approval_id | TEXT | not null |  | pk0 | hidden0",
+   "approver_id | TEXT | not null |  | pk0 | hidden0",
+   "approver | TEXT | not null |  | pk0 | hidden0",
+   "decision | TEXT | not null |  | pk0 | hidden0",
+   "input_digest | TEXT | not null |  | pk0 | hidden0",
+   "reason | TEXT | null |  | pk0 | hidden0",
+   "decided_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [
+   "approval_proposals approval_id id NO ACTION CASCADE"
+  ],
+  "checks": [
+   "approval_decisions_decision_chk: decision IN ('approve','reject')"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"approval_decisions_approver_uq\",1,\"c\",0,[\"approval_id 0 BINARY\",\"approver_id 0 BINARY\"]]"
+  ]
+ },
+ "table approval_proposals": {
+  "columns": [
+   "id | TEXT | not null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "operation_key | TEXT | not null |  | pk0 | hidden0",
+   "definition_version | INTEGER | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "revision | INTEGER | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "input_digest | TEXT | not null |  | pk0 | hidden0",
+   "proposer_id | TEXT | not null |  | pk0 | hidden0",
+   "proposer_authority | TEXT | not null |  | pk0 | hidden0",
+   "resource_type | TEXT | not null |  | pk0 | hidden0",
+   "resource_id | TEXT | not null |  | pk0 | hidden0",
+   "resource_version | TEXT | not null |  | pk0 | hidden0",
+   "required_approvals | INTEGER | not null |  | pk0 | hidden0",
+   "created_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "expires_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "closed_at_ms | INTEGER | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   "approval_proposals_required_chk: required_approvals BETWEEN 1 AND 10",
+   "approval_proposals_status_chk: status IN ('pending','approved','rejected','withdrawn','applied') AND (closed_at_ms IS NULL) = (status IN ('pending','approved'))"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"approval_proposals_closed_idx\",0,\"c\",0,[\"status 0 BINARY\",\"closed_at_ms 0 BINARY\"]]",
+   "[\"approval_proposals_expiry_idx\",0,\"c\",0,[\"status 0 BINARY\",\"expires_at_ms 0 BINARY\"]]",
+   "[\"approval_proposals_resource_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"resource_type 0 BINARY\",\"resource_id 0 BINARY\",\"created_at_ms 0 BINARY\"]]",
+   "[\"approval_proposals_status_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"status 0 BINARY\",\"created_at_ms 0 BINARY\"]]",
+   "[\"approval_proposals_tenant_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"created_at_ms 0 BINARY\"]]"
+  ]
+ },
+ "table audit_chain_markers": {
+  "columns": [
+   "scope | TEXT | not null |  | pk1 | hidden0",
+   "through_seq | INTEGER | not null |  | pk2 | hidden0",
+   "through_mac | TEXT | not null |  | pk0 | hidden0",
+   "at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "kid | TEXT | not null |  | pk0 | hidden0",
+   "mac | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope 0 BINARY\",\"through_seq 0 BINARY\"]]"
+  ]
+ },
+ "table audit_records": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "created_at | INTEGER | not null |  | pk0 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "action | TEXT | not null |  | pk0 | hidden0",
+   "resource_type | TEXT | not null |  | pk0 | hidden0",
+   "resource_id | TEXT | not null |  | pk0 | hidden0",
+   "actor_id | TEXT | not null |  | pk0 | hidden0",
+   "actor_type | TEXT | not null |  | pk0 | hidden0",
+   "old_value | TEXT | null |  | pk0 | hidden0",
+   "new_value | TEXT | null |  | pk0 | hidden0",
+   "metadata | TEXT | null |  | pk0 | hidden0",
+   "seal | TEXT | null |  | pk0 | hidden0",
+   "seal_kid | TEXT | null |  | pk0 | hidden0",
+   "field_digests | TEXT | null |  | pk0 | hidden0",
+   "erased | TEXT | null |  | pk0 | hidden0",
+   "chain_scope | TEXT | null |  | pk0 | hidden0",
+   "chain_seq | INTEGER | null |  | pk0 | hidden0",
+   "chain_prev | TEXT | null |  | pk0 | hidden0",
+   "chain_mac | TEXT | null |  | pk0 | hidden0",
+   "chain_kid | TEXT | null |  | pk0 | hidden0",
+   "reason | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"audit_records_chain_uq\",1,\"c\",0,[\"chain_scope 0 BINARY\",\"chain_seq 0 BINARY\"]]",
+   "[\"audit_records_created_idx\",0,\"c\",0,[\"created_at 0 BINARY\"]]",
+   "[\"audit_records_pending_idx\",0,\"c\",1,[\"created_at 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_audit": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "record_id | TEXT | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "created_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_cache_generations": {
+  "columns": [
+   "scope | TEXT | null |  | pk1 | hidden0",
+   "generation | INTEGER | not null | 0 | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope 0 BINARY\"]]"
+  ]
+ },
+ "table framework_ev1_business_effects": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "value | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_finalizers": {
+  "columns": [
+   "finalizer_key | TEXT | null |  | pk1 | hidden0",
+   "owner | TEXT | not null |  | pk0 | hidden0",
+   "fence | INTEGER | not null |  | pk0 | hidden0",
+   "state | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"finalizer_key 0 BINARY\"]]"
+  ]
+ },
+ "table framework_governance_holds": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "kind | TEXT | not null |  | pk0 | hidden0",
+   "target_type | TEXT | null |  | pk0 | hidden0",
+   "target_id | TEXT | null |  | pk0 | hidden0",
+   "reason | TEXT | not null |  | pk0 | hidden0",
+   "placed_by | TEXT | not null |  | pk0 | hidden0",
+   "placed_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "released_at | INTEGER | null |  | pk0 | hidden0",
+   "released_by | TEXT | null |  | pk0 | hidden0",
+   "release_reason | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": kind IN ('tenant','entity','resource','subject')"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_governance_holds_active_idx\",0,\"c\",1,[\"tenant_id 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"framework_governance_holds_scope_idx\",0,\"c\",1,[\"scope_id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_governance_requests": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "kind | TEXT | not null |  | pk0 | hidden0",
+   "subject_type | TEXT | not null |  | pk0 | hidden0",
+   "subject_id | TEXT | not null |  | pk0 | hidden0",
+   "state | TEXT | not null |  | pk0 | hidden0",
+   "revision | INTEGER | not null |  | pk0 | hidden0",
+   "reason | TEXT | not null |  | pk0 | hidden0",
+   "requested_by | TEXT | not null |  | pk0 | hidden0",
+   "progress | TEXT | not null |  | pk0 | hidden0",
+   "created_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "updated_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "expires_at | INTEGER | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_governance_requests_subject_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"subject_type 0 BINARY\",\"subject_id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_governance_subject_keys": {
+  "columns": [
+   "tenant_id | TEXT | not null |  | pk1 | hidden0",
+   "subject_type | TEXT | not null |  | pk2 | hidden0",
+   "subject_id | TEXT | not null |  | pk3 | hidden0",
+   "wrapped_by | TEXT | null |  | pk0 | hidden0",
+   "wrapped | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"tenant_id 0 BINARY\",\"subject_type 0 BINARY\",\"subject_id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_idempotency": {
+  "columns": [
+   "scope | TEXT | not null |  | pk1 | hidden0",
+   "key | TEXT | not null |  | pk2 | hidden0",
+   "fingerprint | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "response | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope 0 BINARY\",\"key 0 BINARY\"]]"
+  ]
+ },
+ "table framework_inbox_records": {
+  "columns": [
+   "record_key | TEXT | null |  | pk1 | hidden0",
+   "record | TEXT | not null |  | pk0 | hidden0",
+   "revision | INTEGER | not null | 0 | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"record_key 0 BINARY\"]]",
+   "[\"framework_inbox_records_due_idx\",0,\"c\",1,[\" 0 BINARY\",\"record_key 0 BINARY\"]]",
+   "[\"framework_inbox_records_processed_idx\",0,\"c\",0,[\" 0 BINARY\",\" 0 BINARY\"]]"
+  ]
+ },
+ "table framework_j1_jobs": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "worker_id | TEXT | not null |  | pk0 | hidden0",
+   "claim_token | TEXT | not null |  | pk0 | hidden0",
+   "attempt | INTEGER | not null |  | pk0 | hidden0",
+   "lease_expires_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_job_progress": {
+  "columns": [
+   "job_id | TEXT | null |  | pk1 | hidden0",
+   "attempt | INTEGER | not null |  | pk0 | hidden0",
+   "sequence | INTEGER | not null |  | pk0 | hidden0",
+   "percent | REAL | null |  | pk0 | hidden0",
+   "checkpoint | TEXT | null |  | pk0 | hidden0",
+   "updated_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [
+   "framework_j1_jobs job_id id NO ACTION CASCADE"
+  ],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"job_id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_lease_records": {
+  "columns": [
+   "resource_key | TEXT | null |  | pk1 | hidden0",
+   "lease | TEXT | null |  | pk0 | hidden0",
+   "revision | INTEGER | not null | 0 | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"resource_key 0 BINARY\"]]"
+  ]
+ },
+ "table framework_leases": {
+  "columns": [
+   "lease_key | TEXT | null |  | pk1 | hidden0",
+   "owner | TEXT | not null |  | pk0 | hidden0",
+   "fence | INTEGER | not null |  | pk0 | hidden0",
+   "expires_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"lease_key 0 BINARY\"]]"
+  ]
+ },
+ "table framework_notification_preferences": {
+  "columns": [
+   "scope_id | TEXT | not null |  | pk1 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "recipient_id | TEXT | not null |  | pk2 | hidden0",
+   "type | TEXT | not null |  | pk3 | hidden0",
+   "channel | TEXT | not null |  | pk4 | hidden0",
+   "enabled | INTEGER | not null |  | pk0 | hidden0",
+   "updated_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope_id 0 BINARY\",\"recipient_id 0 BINARY\",\"type 0 BINARY\",\"channel 0 BINARY\"]]"
+  ]
+ },
+ "table framework_notifications": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "recipient_id | TEXT | not null |  | pk0 | hidden0",
+   "type | TEXT | not null |  | pk0 | hidden0",
+   "payload_version | INTEGER | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "subject_type | TEXT | null |  | pk0 | hidden0",
+   "subject_id | TEXT | null |  | pk0 | hidden0",
+   "dedupe_key | TEXT | not null |  | pk0 | hidden0",
+   "folder | TEXT | not null |  | pk0 | hidden0",
+   "unread | INTEGER | not null |  | pk0 | hidden0",
+   "created_at | TEXT | not null |  | pk0 | hidden0",
+   "read_at | TEXT | null |  | pk0 | hidden0",
+   "expires_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_notifications_dedupe_uq\",1,\"c\",0,[\"scope_id 0 BINARY\",\"recipient_id 0 BINARY\",\"type 0 BINARY\",\"dedupe_key 0 BINARY\"]]",
+   "[\"framework_notifications_expiry_idx\",0,\"c\",0,[\"expires_at 0 BINARY\"]]",
+   "[\"framework_notifications_folder_idx\",0,\"c\",0,[\"scope_id 0 BINARY\",\"recipient_id 0 BINARY\",\"folder 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"framework_notifications_unread_idx\",0,\"c\",0,[\"scope_id 0 BINARY\",\"recipient_id 0 BINARY\",\"folder 0 BINARY\",\"unread 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_outbox": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "created_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_outbox_delivery_records": {
+  "columns": [
+   "record_key | TEXT | null |  | pk1 | hidden0",
+   "record | TEXT | not null |  | pk0 | hidden0",
+   "revision | INTEGER | not null | 0 | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"record_key 0 BINARY\"]]",
+   "[\"framework_outbox_delivery_records_due_idx\",0,\"c\",1,[\" 0 BINARY\",\"record_key 0 BINARY\"]]",
+   "[\"framework_outbox_delivery_records_published_idx\",0,\"c\",0,[\" 0 BINARY\",\" 0 BINARY\"]]"
+  ]
+ },
+ "table framework_quota_receipts": {
+  "columns": [
+   "receipt_key | TEXT | null |  | pk1 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "bucket | TEXT | not null |  | pk0 | hidden0",
+   "amount | INTEGER | not null |  | pk0 | hidden0",
+   "quota_limit | INTEGER | not null |  | pk0 | hidden0",
+   "used | INTEGER | not null |  | pk0 | hidden0",
+   "reset_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "released | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"receipt_key 0 BINARY\"]]",
+   "[\"framework_quota_receipts_reset_idx\",0,\"c\",0,[\"reset_at_ms 0 BINARY\"]]"
+  ]
+ },
+ "table framework_quota_windows": {
+  "columns": [
+   "bucket | TEXT | null |  | pk1 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "quota_key | TEXT | not null |  | pk0 | hidden0",
+   "used | INTEGER | not null |  | pk0 | hidden0",
+   "reset_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   "framework_quota_windows_used_check: used >= 0"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"bucket 0 BINARY\"]]",
+   "[\"framework_quota_windows_reset_idx\",0,\"c\",0,[\"reset_at_ms 0 BINARY\"]]"
+  ]
+ },
+ "table framework_records": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "value | TEXT | not null |  | pk0 | hidden0",
+   "version | INTEGER | not null | 1 | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_records_tenant_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_sequences": {
+  "columns": [
+   "scope_id | TEXT | not null |  | pk1 | hidden0",
+   "name | TEXT | not null |  | pk2 | hidden0",
+   "period | TEXT | not null |  | pk3 | hidden0",
+   "value | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": value > 0"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope_id 0 BINARY\",\"name 0 BINARY\",\"period 0 BINARY\"]]",
+   "[\"framework_sequences_name_period_idx\",0,\"c\",0,[\"name 0 BINARY\",\"period 0 BINARY\"]]"
+  ]
+ },
+ "table framework_temporal_heads": {
+  "columns": [
+   "scope_id | TEXT | not null |  | pk1 | hidden0",
+   "entity_type | TEXT | not null |  | pk2 | hidden0",
+   "entity_id | TEXT | not null |  | pk3 | hidden0",
+   "revision | INTEGER | not null |  | pk0 | hidden0",
+   "occurred_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "kind | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": kind IN ('created','updated','deleted','restored')",
+   ": revision > 0"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope_id 0 BINARY\",\"entity_type 0 BINARY\",\"entity_id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_temporal_revisions": {
+  "columns": [
+   "scope_id | TEXT | not null |  | pk1 | hidden0",
+   "entity_type | TEXT | not null |  | pk2 | hidden0",
+   "entity_id | TEXT | not null |  | pk3 | hidden0",
+   "revision | INTEGER | not null |  | pk4 | hidden0",
+   "occurred_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "kind | TEXT | not null |  | pk0 | hidden0",
+   "state | TEXT | null |  | pk0 | hidden0",
+   "entity_version | INTEGER | null |  | pk0 | hidden0",
+   "event_id | TEXT | null |  | pk0 | hidden0",
+   "audit_id | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": (kind = 'deleted' AND state IS NULL) OR (kind <> 'deleted' AND state IS NOT NULL)",
+   ": kind IN ('created','updated','deleted','restored')",
+   ": revision > 0"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope_id 0 BINARY\",\"entity_type 0 BINARY\",\"entity_id 0 BINARY\",\"revision 0 BINARY\"]]",
+   "[\"framework_temporal_revisions_time_idx\",0,\"c\",0,[\"scope_id 0 BINARY\",\"entity_type 0 BINARY\",\"entity_id 0 BINARY\",\"occurred_at_ms 0 BINARY\",\"revision 0 BINARY\"]]"
+  ]
+ },
+ "table framework_temporal_snapshots": {
+  "columns": [
+   "scope_id | TEXT | not null |  | pk1 | hidden0",
+   "entity_type | TEXT | not null |  | pk2 | hidden0",
+   "entity_id | TEXT | not null |  | pk3 | hidden0",
+   "revision | INTEGER | not null |  | pk4 | hidden0",
+   "occurred_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "state | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": revision >= 0"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"scope_id 0 BINARY\",\"entity_type 0 BINARY\",\"entity_id 0 BINARY\",\"revision 0 BINARY\"]]",
+   "[\"framework_temporal_snapshots_occurred_idx\",0,\"c\",0,[\"occurred_at_ms 0 BINARY\"]]"
+  ]
+ },
+ "table framework_workflow_signals": {
+  "columns": [
+   "id | TEXT | not null |  | pk2 | hidden0",
+   "instance_id | TEXT | not null |  | pk1 | hidden0",
+   "name | TEXT | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "delivered_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "seq | INTEGER | null |  | pk0 | hidden0",
+   "consumed_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "consumed_revision | INTEGER | null |  | pk0 | hidden0",
+   "closed_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "closed_reason | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [
+   "framework_workflows instance_id id NO ACTION CASCADE"
+  ],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"instance_id 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"framework_workflow_signals_closed_idx\",0,\"c\",1,[\"closed_at_ms 0 BINARY\"]]",
+   "[\"framework_workflow_signals_consumed_idx\",0,\"c\",1,[\"consumed_at_ms 0 BINARY\"]]",
+   "[\"framework_workflow_signals_id_idx\",0,\"c\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_workflow_signals_pending_idx\",0,\"c\",1,[\"instance_id 0 BINARY\",\"name 0 BINARY\",\"seq 0 BINARY\"]]",
+   "[\"framework_workflow_signals_seq_uq\",1,\"c\",0,[\"seq 0 BINARY\"]]"
+  ]
+ },
+ "table framework_workflow_signals_before_0008": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "instance_id | TEXT | not null |  | pk0 | hidden0",
+   "name | TEXT | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "delivered_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "seq | INTEGER | null |  | pk0 | hidden0",
+   "consumed_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "consumed_revision | INTEGER | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [
+   "framework_workflows instance_id id NO ACTION CASCADE"
+  ],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]"
+  ]
+ },
+ "table framework_workflows": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "workflow_type | TEXT | not null |  | pk0 | hidden0",
+   "workflow_version | INTEGER | not null |  | pk0 | hidden0",
+   "execution_scope | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "current_step | TEXT | not null |  | pk0 | hidden0",
+   "variables | TEXT | not null |  | pk0 | hidden0",
+   "step_attempt | INTEGER | not null | 0 | pk0 | hidden0",
+   "compensation_stack | TEXT | not null | '[]' | pk0 | hidden0",
+   "waiting_signal | TEXT | null |  | pk0 | hidden0",
+   "wake_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "outcome | TEXT | null |  | pk0 | hidden0",
+   "failure | TEXT | null |  | pk0 | hidden0",
+   "revision | INTEGER | not null | 0 | pk0 | hidden0",
+   "lease_owner | TEXT | null |  | pk0 | hidden0",
+   "claim_token | TEXT | null |  | pk0 | hidden0",
+   "lease_expires_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "created_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "updated_at_ms | INTEGER | not null |  | pk0 | hidden0",
+   "resume_signal_id | TEXT | null |  | pk0 | hidden0",
+   "authority | TEXT | null |  | pk0 | hidden0",
+   "parent_id | TEXT | null |  | pk0 | hidden0",
+   "child_key | TEXT | null |  | pk0 | hidden0",
+   "depth | INTEGER | not null | 0 | pk0 | hidden0",
+   "settle_pending_at_ms | INTEGER | null |  | pk0 | hidden0",
+   "root_id | TEXT | null |  | pk0 | hidden0",
+   "trace_context | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"framework_workflows_due_idx\",0,\"c\",0,[\"status 0 BINARY\",\"wake_at_ms 0 BINARY\",\"lease_expires_at_ms 0 BINARY\",\"updated_at_ms 0 BINARY\"]]",
+   "[\"framework_workflows_parent_key_uq\",1,\"c\",1,[\"parent_id 0 BINARY\",\"child_key 0 BINARY\"]]",
+   "[\"framework_workflows_root_idx\",0,\"c\",1,[\"root_id 0 BINARY\"]]",
+   "[\"framework_workflows_settle_idx\",0,\"c\",1,[\"settle_pending_at_ms 0 BINARY\"]]",
+   "[\"framework_workflows_status_id_idx\",0,\"c\",0,[\"status 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"framework_workflows_status_updated_idx\",0,\"c\",0,[\"status 0 BINARY\",\"updated_at_ms 0 BINARY\"]]",
+   "[\"framework_workflows_type_id_idx\",0,\"c\",0,[\"workflow_type 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table idempotency_assertions": {
+  "columns": [
+   "scope | TEXT | null |  | pk0 | hidden0",
+   "key | TEXT | null |  | pk0 | hidden0",
+   "fingerprint | TEXT | null |  | pk0 | hidden0",
+   "token | TEXT | null |  | pk0 | hidden0",
+   "expected_affected_rows | INTEGER | null |  | pk0 | hidden0",
+   "actual_affected_rows | INTEGER | null |  | pk0 | hidden0",
+   "created_at_ms | INTEGER | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   ": expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"idempotency_assertions_created_idx\",0,\"c\",0,[\"created_at_ms 0 BINARY\"]]"
+  ]
+ },
+ "table idempotency_receipts": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "scope | TEXT | not null |  | pk0 | hidden0",
+   "key | TEXT | not null |  | pk0 | hidden0",
+   "fingerprint | TEXT | not null |  | pk0 | hidden0",
+   "token | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "result | TEXT | null |  | pk0 | hidden0",
+   "resource_entity | TEXT | null |  | pk0 | hidden0",
+   "resource_id | TEXT | null |  | pk0 | hidden0",
+   "resource_version | TEXT | null |  | pk0 | hidden0",
+   "pending_invalidations | TEXT | null |  | pk0 | hidden0",
+   "finalizer_claim_owner | TEXT | null |  | pk0 | hidden0",
+   "finalizer_claim_token | TEXT | null |  | pk0 | hidden0",
+   "finalizer_claim_expires_at | INTEGER | null |  | pk0 | hidden0",
+   "created_at | INTEGER | not null |  | pk0 | hidden0",
+   "completed_at | INTEGER | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"idempotency_receipts_abandoned_idx\",0,\"c\",1,[\"created_at 0 BINARY\"]]",
+   "[\"idempotency_receipts_completed_idx\",0,\"c\",1,[\"completed_at 0 BINARY\"]]",
+   "[\"idempotency_receipts_finalizer_idx\",0,\"c\",1,[\"finalizer_claim_expires_at 0 BINARY\"]]",
+   "[\"idempotency_receipts_scope_key_uq\",1,\"c\",0,[\"scope 0 BINARY\",\"key 0 BINARY\"]]"
+  ]
+ },
+ "table job_executions": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "job_id | TEXT | not null |  | pk0 | hidden0",
+   "attempt | INTEGER | not null |  | pk0 | hidden0",
+   "worker_id | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "error_message | TEXT | null |  | pk0 | hidden0",
+   "started_at | INTEGER | not null |  | pk0 | hidden0",
+   "finished_at | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"job_executions_job_idx\",0,\"c\",0,[\"job_id 0 BINARY\"]]"
+  ]
+ },
+ "table job_progress": {
+  "columns": [
+   "job_id | TEXT | null |  | pk1 | hidden0",
+   "attempt | INTEGER | not null |  | pk0 | hidden0",
+   "sequence | INTEGER | not null |  | pk0 | hidden0",
+   "percent | REAL | null |  | pk0 | hidden0",
+   "checkpoint | TEXT | null |  | pk0 | hidden0",
+   "updated_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"job_id 0 BINARY\"]]"
+  ]
+ },
+ "table jobs": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "job_type | TEXT | not null |  | pk0 | hidden0",
+   "job_version | INTEGER | not null |  | pk0 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "scope | TEXT | not null |  | pk0 | hidden0",
+   "scope_key | TEXT | null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "priority | INTEGER | not null | 0 | pk0 | hidden0",
+   "attempts | INTEGER | not null | 0 | pk0 | hidden0",
+   "max_attempts | INTEGER | not null | 3 | pk0 | hidden0",
+   "run_at | INTEGER | not null |  | pk0 | hidden0",
+   "next_attempt_at | INTEGER | null |  | pk0 | hidden0",
+   "lease_owner | TEXT | null |  | pk0 | hidden0",
+   "lease_expires_at | INTEGER | null |  | pk0 | hidden0",
+   "claim_token | TEXT | null |  | pk0 | hidden0",
+   "idempotency_key | TEXT | null |  | pk0 | hidden0",
+   "idempotency_scope | TEXT | not null |  | pk0 | hidden0",
+   "fingerprint | TEXT | not null |  | pk0 | hidden0",
+   "correlation_id | TEXT | null |  | pk0 | hidden0",
+   "last_error | TEXT | null |  | pk0 | hidden0",
+   "result_payload | TEXT | null |  | pk0 | hidden0",
+   "metadata | TEXT | null |  | pk0 | hidden0",
+   "partition_key | TEXT | null |  | pk0 | hidden0",
+   "authority | TEXT | null |  | pk0 | hidden0",
+   "created_at | INTEGER | not null |  | pk0 | hidden0",
+   "started_at | INTEGER | null |  | pk0 | hidden0",
+   "completed_at | INTEGER | null |  | pk0 | hidden0",
+   "trace_context | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"jobs_claim_idx\",0,\"c\",1,[\"priority 0 BINARY\",\"run_at 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"jobs_completed_idx\",0,\"c\",0,[\"status 0 BINARY\",\"completed_at 0 BINARY\"]]",
+   "[\"jobs_correlation_idx\",0,\"c\",0,[\"correlation_id 0 BINARY\",\"run_at 0 BINARY\"]]",
+   "[\"jobs_due_idx\",0,\"c\",0,[\"status 0 BINARY\",\"next_attempt_at 0 BINARY\",\"priority 0 BINARY\"]]",
+   "[\"jobs_idempotency_uq\",1,\"c\",0,[\"idempotency_scope 0 BINARY\",\"idempotency_key 0 BINARY\"]]",
+   "[\"jobs_list_idx\",0,\"c\",0,[\"scope 0 BINARY\",\"tenant_id 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"jobs_list_status_idx\",0,\"c\",0,[\"scope 0 BINARY\",\"tenant_id 0 BINARY\",\"status 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"jobs_partition_head_idx\",0,\"c\",1,[\"partition_key 0 BINARY\",\"scope 0 BINARY\",\"tenant_id 0 BINARY\",\"status 0 BINARY\"]]",
+   "[\"jobs_tenant_claim_idx\",0,\"c\",1,[\"tenant_id 0 BINARY\",\"priority 0 BINARY\",\"run_at 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"jobs_waiting_idx\",0,\"c\",1,[\" 0 BINARY\"]]"
+  ]
+ },
+ "table machine_identity_claims": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "fingerprint | TEXT | not null |  | pk0 | hidden0",
+   "target_id | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"machine_identity_claims_target_idx\",0,\"c\",0,[\"target_id 0 BINARY\"]]"
+  ]
+ },
+ "table outbox_events": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "idempotency_scope | TEXT | not null |  | pk0 | hidden0",
+   "idempotency_key | TEXT | not null |  | pk0 | hidden0",
+   "event_fingerprint | TEXT | not null |  | pk0 | hidden0",
+   "event_type | TEXT | not null |  | pk0 | hidden0",
+   "event_version | INTEGER | not null |  | pk0 | hidden0",
+   "aggregate_type | TEXT | not null |  | pk0 | hidden0",
+   "aggregate_id | TEXT | not null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "provenance | TEXT | null |  | pk0 | hidden0",
+   "occurred_at | INTEGER | not null |  | pk0 | hidden0",
+   "created_at | INTEGER | not null | CAST(unixepoch('subsec')*1000 AS INTEGER) | pk0 | hidden0",
+   "seal | TEXT | null |  | pk0 | hidden0",
+   "seal_kid | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"outbox_events_created_idx\",0,\"c\",0,[\"created_at 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"outbox_events_scope_key_uq\",1,\"c\",0,[\"idempotency_scope 0 BINARY\",\"idempotency_key 0 BINARY\"]]"
+  ]
+ },
+ "table schedules": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "scope | TEXT | not null |  | pk0 | hidden0",
+   "scope_key | TEXT | null |  | pk0 | hidden0",
+   "job_type | TEXT | not null |  | pk0 | hidden0",
+   "job_version | INTEGER | not null |  | pk0 | hidden0",
+   "tenant_id | TEXT | null |  | pk0 | hidden0",
+   "payload | TEXT | not null |  | pk0 | hidden0",
+   "cron_expression | TEXT | not null |  | pk0 | hidden0",
+   "timezone | TEXT | not null |  | pk0 | hidden0",
+   "enabled | INTEGER | not null | 1 | pk0 | hidden0",
+   "overlap_policy | TEXT | not null |  | pk0 | hidden0",
+   "misfire_policy | TEXT | not null |  | pk0 | hidden0",
+   "next_run_at | INTEGER | null |  | pk0 | hidden0",
+   "last_run_at | INTEGER | null |  | pk0 | hidden0",
+   "last_status | TEXT | null |  | pk0 | hidden0",
+   "last_error | TEXT | null |  | pk0 | hidden0",
+   "lease_owner | TEXT | null |  | pk0 | hidden0",
+   "lease_expires_at | INTEGER | null |  | pk0 | hidden0",
+   "claim_token | TEXT | null |  | pk0 | hidden0",
+   "paused | INTEGER | not null | 0 | pk0 | hidden0",
+   "effective_from | INTEGER | null |  | pk0 | hidden0",
+   "effective_until | INTEGER | null |  | pk0 | hidden0",
+   "remaining_occurrences | INTEGER | null |  | pk0 | hidden0",
+   "calendar_exclusion_key | TEXT | null |  | pk0 | hidden0",
+   "owner | TEXT | null |  | pk0 | hidden0",
+   "description | TEXT | null |  | pk0 | hidden0",
+   "failure_count | INTEGER | not null | 0 | pk0 | hidden0",
+   "authority | TEXT | null |  | pk0 | hidden0",
+   "quarantined_at | INTEGER | null |  | pk0 | hidden0",
+   "quarantine_reason | TEXT | null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"schedules_due_idx\",0,\"c\",0,[\"enabled 0 BINARY\",\"next_run_at 0 BINARY\"]]"
+  ]
+ },
+ "table service_accounts": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "scope_id | TEXT | not null |  | pk0 | hidden0",
+   "name | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "owner | TEXT | not null |  | pk0 | hidden0",
+   "attributes | TEXT | not null |  | pk0 | hidden0",
+   "created_by | TEXT | not null |  | pk0 | hidden0",
+   "created_at | INTEGER | not null |  | pk0 | hidden0",
+   "updated_at | INTEGER | not null |  | pk0 | hidden0",
+   "revision | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [
+   "service_accounts_status_check: status IN ('active','disabled')"
+  ],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"service_accounts_scope_idx\",0,\"c\",0,[\"scope_id 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table tag_generations": {
+  "columns": [
+   "tag | TEXT | null |  | pk1 | hidden0",
+   "generation | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"tag 0 BINARY\"]]"
+  ]
+ },
+ "table webhook_deliveries": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "endpoint_id | TEXT | not null |  | pk0 | hidden0",
+   "event_id | TEXT | not null |  | pk0 | hidden0",
+   "event_type | TEXT | not null |  | pk0 | hidden0",
+   "body | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "attempts | INTEGER | not null |  | pk0 | hidden0",
+   "generation | INTEGER | not null |  | pk0 | hidden0",
+   "history | TEXT | not null |  | pk0 | hidden0",
+   "created_at | TEXT | not null |  | pk0 | hidden0",
+   "updated_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"webhook_deliveries_endpoint_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"endpoint_id 0 BINARY\",\"id 0 BINARY\"]]",
+   "[\"webhook_deliveries_event_uq\",1,\"c\",0,[\"endpoint_id 0 BINARY\",\"event_id 0 BINARY\"]]",
+   "[\"webhook_deliveries_prune_idx\",0,\"c\",0,[\"status 0 BINARY\",\"updated_at 0 BINARY\"]]"
+  ]
+ },
+ "table webhook_endpoints": {
+  "columns": [
+   "id | TEXT | null |  | pk1 | hidden0",
+   "tenant_id | TEXT | not null |  | pk0 | hidden0",
+   "url | TEXT | not null |  | pk0 | hidden0",
+   "description | TEXT | not null |  | pk0 | hidden0",
+   "event_types | TEXT | not null |  | pk0 | hidden0",
+   "status | TEXT | not null |  | pk0 | hidden0",
+   "status_reason | TEXT | null |  | pk0 | hidden0",
+   "secrets | TEXT | not null |  | pk0 | hidden0",
+   "consecutive_failures | INTEGER | not null | 0 | pk0 | hidden0",
+   "version | INTEGER | not null |  | pk0 | hidden0",
+   "created_at | TEXT | not null |  | pk0 | hidden0",
+   "updated_at | TEXT | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"id 0 BINARY\"]]",
+   "[\"webhook_endpoints_tenant_idx\",0,\"c\",0,[\"tenant_id 0 BINARY\",\"id 0 BINARY\"]]"
+  ]
+ },
+ "table xonava_schema_version": {
+  "columns": [
+   "migration_id | TEXT | not null |  | pk1 | hidden0",
+   "applied_at_ms | INTEGER | not null |  | pk0 | hidden0"
+  ],
+  "foreignKeys": [],
+  "checks": [],
+  "autoincrement": false,
+  "withoutRowid": false,
+  "strict": false,
+  "indexes": [
+   "[\"(automatic)\",1,\"pk\",0,[\"migration_id 0 BINARY\"]]"
+  ]
+ },
+ "trigger framework_temporal_heads_initial": "CREATE TRIGGER framework_temporal_heads_initial BEFORE INSERT ON framework_temporal_heads WHEN NEW.kind <> 'created' AND NOT EXISTS (SELECT 1 FROM framework_temporal_heads WHERE scope_id=NEW.scope_id AND entity_type=NEW.entity_type AND entity_id=NEW.entity_id) BEGIN SELECT RAISE(ABORT, 'temporal revision stream must begin with creation'); END",
+ "trigger framework_temporal_heads_transition": "CREATE TRIGGER framework_temporal_heads_transition BEFORE UPDATE ON framework_temporal_heads WHEN NEW.occurred_at_ms < OLD.occurred_at_ms OR (OLD.kind = 'deleted' AND NEW.kind <> 'restored') OR (OLD.kind <> 'deleted' AND NEW.kind NOT IN ('updated','deleted')) BEGIN SELECT RAISE(ABORT, 'invalid temporal revision transition'); END",
+ "trigger idempotency_assertions_ownership_fence": "CREATE TRIGGER idempotency_assertions_ownership_fence BEFORE INSERT ON idempotency_assertions WHEN NEW.expected_affected_rows IS NULL AND NOT EXISTS (SELECT 1 FROM idempotency_receipts WHERE scope = NEW.scope AND key = NEW.key AND fingerprint = NEW.fingerprint AND token = NEW.token AND status = 'in-progress') BEGIN SELECT RAISE(ABORT, 'idempotency ownership lost'); END"
+}

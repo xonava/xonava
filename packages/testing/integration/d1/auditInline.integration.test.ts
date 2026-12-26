@@ -13,7 +13,7 @@ describe("D1 audit linking in the batch", () => {
   let provider: SemanticAtomicBatchProvider
   let chain: ReturnType<typeof createDrizzleD1AuditChain>
   beforeAll(async () => {
-    fixture = await openShippedD1Database()
+    fixture = await openShippedD1Database(["audit"])
     const db = drizzle(fixture.db as never)
     provider = createDrizzlePersistenceProvider({ db, registry: new DrizzleEntityRegistry(), auditTable: audit, auditSealer: inlineSealer, auditInline: { keyring: inlineKeyring, markers } } as never) as never
     chain = createDrizzleD1AuditChain({ db, table: audit, markers, keyring: inlineKeyring })

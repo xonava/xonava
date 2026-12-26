@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { perRowClaimToken } from "../drizzle-shared/claimTokens"
 import { and, asc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, or, sql, type AnyColumn } from "drizzle-orm"
@@ -228,6 +229,8 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     ))
     return getAffectedRows(result) > 0
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 export function createDrizzleScheduleStore(db: DrizzleSessionLike, config: DrizzleScheduleStoreConfig, platformTimezone?: string): DrizzleScheduleStore {

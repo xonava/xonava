@@ -3,7 +3,7 @@ import type { TraceContext } from "../telemetry/tracing"
  * Endpoint management as operations: each action is validated, authorized by the application, audited and scoped to the
  * tenant of the request. A secret appears only in the result of `endpoints.create` and `endpoints.rotate-secret`.
  */
-import { AUDIT_ERASED_TEXT } from "../events/durability/auditChain"
+import { AUDIT_ERASED_TEXT } from "../events/durability/audit"
 import { LegalHoldError } from "../governance/holds"
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../domain/errors"
 import type { RequestContext } from "../domain/requestContext"

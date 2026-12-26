@@ -1,8 +1,9 @@
-import { sql } from "drizzle-orm"
+import { is, sql } from "drizzle-orm"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import type { AnyPgTable, PgDatabase, PgTransaction } from "drizzle-orm/pg-core"
+import { PgTable, type AnyPgTable, type PgDatabase, type PgTransaction } from "drizzle-orm/pg-core"
 import { CacheAdapterError } from "@xonava/core/cache"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 
 /**
  * A single shared atomic counter table in the application DB (D1 or
@@ -60,7 +61,9 @@ export class DbTagGenerationStore implements TagGenerationStore {
   constructor(
     private readonly db: AnyDrizzleDatabase,
     private readonly table: AnySQLiteTable | AnyPgTable,
-  ) {}
+  ) {
+    explainMissingDomain(this, is(table, PgTable) ? "postgres" : "d1")
+  }
 
   async getTagGeneration(tag: string): Promise<string> {
     const rows = await (this.db as unknown as LooseDrizzleDb)

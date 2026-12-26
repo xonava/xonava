@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { withoutNul } from "../drizzle-shared/withoutNul"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext, encodeStoredTraceContext } from "@xonava/core/telemetry"
@@ -437,7 +438,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   private async claimFairDue(args: ClaimDueJobsArgs): Promise<StoredJob[]> {
     const fairness = validateJobClaimFairness(args.fairness, args.requester)
     if (typeof this.db.updateReturning !== "function") {
-      throw new ConfigurationError("A fair claim needs a session with updateReturning (createD1Session provides it), so that one statement claims a tenant's share and counts its limit. Fix: build the job store over a D1 session from the adapter.")
+      throw new ConfigurationError("A fair claim needs a session with updateReturning (createDrizzleSession provides it), so that one statement claims a tenant's share and counts its limit. Fix: build the job store over a D1 session from the adapter.")
     }
     const j = this.jobs
     const now = args.now ?? new Date()
@@ -744,6 +745,8 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       return result.applied ? { applied: true, transitionToken: args.token } : { applied: false, reason: FENCED_OUT }
     } catch (error) { return { applied: false, reason: "HISTORY_FAILED", historyError: historyFailure(error) } }
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 export function createDrizzleJobStore(db: DrizzleSessionLike, config: DrizzleJobStoreConfig): DrizzleJobStore {

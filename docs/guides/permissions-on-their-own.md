@@ -4,6 +4,10 @@
 
 ABAC means **attribute-based access control**: a decision can look at the user (role, branch) and at the record (owner, status), not only at the role.
 
+```sh
+npm install @xonava/core
+```
+
 ## The smallest example
 
 ```ts

@@ -131,7 +131,8 @@ export interface PostCommitContext {
 
 export interface CreateOperationContextArgs {
   persistence: PersistenceProvider
-  runtimeCapabilities: RuntimeCapabilities
+  /** What the platform offers. Default: nothing, so work that needs a capability is refused. */
+  runtimeCapabilities?: RuntimeCapabilities
   request?: RequestContext
   auditSink?: AuditSink
   auditSanitizer?: (value: unknown) => unknown
@@ -180,6 +181,8 @@ export interface CreateOperationContextArgs {
   runWithin?: import("../execution/runWithin").RunWithin
 }
 
+const NO_RUNTIME_CAPABILITIES: RuntimeCapabilities = Object.freeze({ deferredExecution: false, cache: false })
+
 /** Create reusable services and persistence configuration. Effects are run-scoped only. */
 export function createOperationContext<TPersistence extends PersistenceProvider>(
   args: CreateOperationContextArgs & { persistence: TPersistence },
@@ -203,7 +206,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
   const executionBudget = validateExecutionBudget(args.executionBudget ?? DEFAULT_EXECUTION_BUDGET)
   return {
     persistence: args.persistence,
-    runtimeCapabilities: args.runtimeCapabilities,
+    runtimeCapabilities: args.runtimeCapabilities ?? NO_RUNTIME_CAPABILITIES,
     ...(args.request !== undefined ? { request: args.request } : {}),
     services,
     ...(args.traceParent !== undefined ? { traceParent: args.traceParent } : {}),

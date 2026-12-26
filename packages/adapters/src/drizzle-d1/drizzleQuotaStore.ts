@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import {
   quotaReceiptId, quotaRefusal, quotaState, replayQuotaReceipt, validateQuotaPrune,
@@ -92,6 +93,8 @@ export class DrizzleD1QuotaStore implements Required<QuotaPort>, Required<QuotaR
     const row = await this.db.prepare(`SELECT count(*) AS n FROM (${selected(RECEIPTS)} UNION ALL ${selected(WINDOWS)})`).bind(olderThanMs, request.cap, olderThanMs, request.cap).first<{ n: number }>()
     return pruneCountOf(Number(row?.n), request.cap)
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }
 
 /** DDL for this store, as the reference migration `0026_quotas` creates it (one statement per line). */

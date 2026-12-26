@@ -27,7 +27,7 @@ describe("PostgreSQL audit linking in the transaction", () => {
   const chain = createDrizzlePgAuditChain({ db, table: audit, markers, heads, keyring: inlineKeyring })
   const text = (statement: string) => { let n = 0; return statement.replaceAll("{audit}", `${SCHEMA}.audit_records`).replace(/\?/g, () => `$${++n}`) }
   const reset = async () => { await pool.query(`TRUNCATE ${SCHEMA}.audit_records, ${SCHEMA}.audit_chain_markers, ${SCHEMA}.audit_chain_heads`) }
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA); await pool.query(`CREATE TABLE ${SCHEMA}.items (id text PRIMARY KEY)`) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["audit"]); await pool.query(`CREATE TABLE ${SCHEMA}.items (id text PRIMARY KEY)`) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
   defineAuditInlineScenarios({

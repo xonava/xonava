@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sealedOutboxColumns } from "../drizzle-shared/outboxSeal"
 import type { OutboxSealer } from "@xonava/core/events"
 import { getTableConfig } from "drizzle-orm/pg-core"
@@ -114,6 +115,8 @@ export class DrizzleOutboxSink implements OutboxSink {
       await assertOutboxFingerprintMatches(existing?.eventFingerprint ?? existing?.event_fingerprint, entry.fingerprint, record)
     }
   }
+
+  static { explainMissingDomain(this.prototype, "postgres") }
 }
 
 const batchKey = (scope: unknown, key: unknown): string => JSON.stringify([scope ?? null, key])
@@ -134,7 +137,7 @@ export function createDrizzleOutboxSinkFactory(
 
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleOutboxSink} writes; see OutboxTableRetention. */
 export function createDrizzlePgOutboxTableRetention(db: DrizzleSessionLike, table: AnyPgTable, options: OutboxTableRetentionOptions): OutboxTableRetentionPort {
-  return new OutboxTableRetention(db as never, table, PG_OUTBOX_RETENTION_DIALECT, options)
+  return explainMissingDomain(new OutboxTableRetention(db as never, table, PG_OUTBOX_RETENTION_DIALECT, options), "postgres")
 }
 
 const PG_OUTBOX_RETENTION_DIALECT = {

@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import type {Pool,RowDataPacket,ResultSetHeader} from "mysql2/promise"
 import {sql} from "drizzle-orm"
 import { CacheAdapterError } from "@xonava/core/cache"
@@ -42,6 +43,8 @@ export class MySqlTagGenerationStore implements TagGenerationStore{
    * counterpart of PostgreSQL's `createDbTagGenerationStore({ db: tx })`.
    */
   joinTransaction(persistence:PersistenceProvider):TagGenerationStore{return new JoinedMySqlTagGenerationStore(mySqlSessions.resolve(persistence),this.table)}
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }
 
 /** Runs on a business transaction's session. Errors propagate: the caller's transaction then rolls back. */

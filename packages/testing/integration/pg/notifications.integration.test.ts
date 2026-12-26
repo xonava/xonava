@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import { WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { getTableColumns } from "drizzle-orm"
-import { createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, createDrizzlePgNotificationStore, createDrizzlePgOutboxStore, DrizzleEntityRegistry, PgAtomicRecordBackend, registerNotificationEntities } from "@xonava/adapters/drizzle-pg"
+import { createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider, createDrizzlePgGovernanceScrubber, pgGovernanceScrubTables, createDrizzlePgNotificationStore, createDrizzlePgOutboxStore, DrizzleEntityRegistry, PgAtomicRecordBackend, registerNotificationEntities } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
@@ -20,7 +20,7 @@ describe("PostgreSQL notifications", () => {
   registerNotificationEntities(registry as never, schema as never)
   const persistence = createDrizzlePersistenceProvider({ db, registry, outboxTable: schema.outboxEvents, mapOutboxRecord: mapNotificationOutboxRecord, auditTable: schema.auditRecords } as never)
   const delivery = createDrizzlePgOutboxStore(new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
-  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
+  beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA, ["notifications", "events", "webhooks"]) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
   defineNotificationScenarios({
     label: "postgres",
@@ -28,7 +28,7 @@ describe("PostgreSQL notifications", () => {
     transaction: () => ({ persistence, outboxSinkFactory: createDrizzleOutboxSinkFactory(schema.outboxEvents, mapNotificationOutboxRecord) }),
     batch: () => persistence,
     delivery: () => delivery,
-    scrubber: () => createDrizzlePgGovernanceScrubber(db, { notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }),
+    scrubber: () => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(schema)),
     outboxRows: async (id) => (await pool.query(`SELECT id, payload FROM ${SCHEMA}.outbox_events WHERE aggregate_id = $1`, [id])).rows,
   })
 })

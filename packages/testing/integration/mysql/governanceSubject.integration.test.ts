@@ -4,7 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, mysqlTable, text, varchar } from "drizzle-orm/mysql-core"
 import {
-  createDrizzleMySqlAuditChain, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlGovernanceScrubber, registerMySqlGovernanceEntities, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, createDrizzleMySqlSubjectKeyStore, DrizzleMySqlEntityRegistry,
+  createDrizzleMySqlAuditChain, createDrizzleMySqlGovernanceRequestStore, createDrizzleMySqlGovernanceScrubber, mysqlGovernanceScrubTables, registerMySqlGovernanceEntities, createDrizzleMySqlLegalHoldStore, createDrizzleMySqlPersistenceProvider, createDrizzleMySqlSubjectKeyStore, DrizzleMySqlEntityRegistry,
 } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
@@ -43,7 +43,7 @@ describe("MySQL subject export, erasure and retention", () => {
       holds: createDrizzleMySqlLegalHoldStore(db, tables.governanceHolds),
       requests: createDrizzleMySqlGovernanceRequestStore(db, tables.governanceRequests),
       keys: createDrizzleMySqlSubjectKeyStore(db, tables.governanceSubjectKeys),
-      scrubber: (auditKeyring) => createDrizzleMySqlGovernanceScrubber(db, { audit: tables.audit, outbox: tables.outbox, idempotency: tables.idempotency, jobs: tables.jobs, temporalHeads: tables.temporalHeads, temporalRevisions: tables.temporalRevisions, temporalSnapshots: tables.temporalSnapshots }, { auditKeyring }),
+      scrubber: (auditKeyring) => createDrizzleMySqlGovernanceScrubber(db, mysqlGovernanceScrubTables(tables), { auditKeyring }),
       chain: (keyring) => createDrizzleMySqlAuditChain({ db: db as never, table: tables.audit, markers: tables.auditChainMarkers, keyring }),
       insert: async (table, row) => { await db.insert(inserts[table]).values(row as never) },
       dump: async () => JSON.stringify(await Promise.all((await names()).map(async (name) => (await pool.query(`SELECT * FROM ${name}`))[0]))),

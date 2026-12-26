@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { assertQueueStatsLimit, summarizeQueue, type QueueStats } from "@xonava/core/execution"
 import { decodeStoredTraceContext,encodeStoredTraceContext } from "@xonava/core/telemetry"
 import { notHeld, mysqlHoldTables } from "../drizzle-shared/holdGuard"
@@ -363,4 +364,6 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   /** One compare-and-set on status and scope: a job a worker holds (running) or any non-failed job is never touched. See JobAdminPort. */
   async requeue(args:RequeueJobArgs):Promise<JobTransitionResult>{const auth=requester(args.requester);const statuses=REQUEUEABLE_JOB_STATUSES.map((status)=>`'${status}'`).join(",");const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='pending',attempt=0,next_attempt_at=UTC_TIMESTAMP(3),started_at=NULL,completed_at=NULL,result_payload=NULL,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND ${auth.sql} AND status IN (${statuses})`,[args.jobId,...auth.params]);return changed.affectedRows>0?{applied:true}:{applied:false,reason:"INVALID_STATE"}}
   async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(args.limit??DEFAULT_LIST_LIMIT);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
+
+  static { explainMissingDomain(this.prototype, "mysql") }
 }

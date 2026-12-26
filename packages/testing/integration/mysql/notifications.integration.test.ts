@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql2"
 import { WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
-import { createDrizzleMySqlGovernanceScrubber, createDrizzleMySqlNotificationStore, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore, DrizzleMySqlEntityRegistry, registerNotificationEntities } from "@xonava/adapters/drizzle-mysql"
+import { createDrizzleMySqlGovernanceScrubber, mysqlGovernanceScrubTables, createDrizzleMySqlNotificationStore, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore, DrizzleMySqlEntityRegistry, registerNotificationEntities } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
@@ -21,7 +21,7 @@ describe("MySQL notifications", () => {
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
     pool = mysqlPoolFor(DATABASE)
-    await applyShippedMySqlMigrations(pool)
+    await applyShippedMySqlMigrations(pool, ["notifications", "events", "webhooks"])
     await pool.query("CREATE TABLE notification_delivery_records (record_key VARCHAR(512) PRIMARY KEY, record JSON NULL, revision BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB")
     const registry = new DrizzleMySqlEntityRegistry().register(WEBHOOK_ENDPOINT_ENTITY as never, schema.webhookEndpoints, getTableColumns(schema.webhookEndpoints) as never)
     registerNotificationEntities(registry as never, schema as never)
@@ -34,7 +34,7 @@ describe("MySQL notifications", () => {
     transaction: () => ({ persistence, outboxSinkFactory: createDrizzleMySqlOutboxSinkFactory(schema.outbox, mapNotificationOutboxRecord) }),
     batch: () => persistence,
     delivery: () => createMySqlOutboxStore(pool, "notification_delivery_records"),
-    scrubber: () => createDrizzleMySqlGovernanceScrubber(drizzle(pool) as never, { notifications: schema.notifications, notificationPreferences: schema.notificationPreferences }),
+    scrubber: () => createDrizzleMySqlGovernanceScrubber(drizzle(pool) as never, mysqlGovernanceScrubTables(schema)),
     outboxRows: async (id) => (await pool.query<RowDataPacket[]>("SELECT id, payload FROM outbox WHERE aggregate_id = ?", [id]))[0] as { id: string; payload: unknown }[],
   })
 })

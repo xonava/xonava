@@ -221,7 +221,7 @@ export function createAnnouncementHandlers(
 
 // --8<-- jobs
 // Jobs and schedules run under the same scope kinds. The stores keep the platformKey or systemKey
-// in the scope_key column (migration 0005_job_scope_key), so the key reads back exactly as enqueued.
+// in the scope_key column, so the key reads back exactly as enqueued.
 export const jobs = createJobRegistry()
 jobs.register({
   type: "announcements.expire",

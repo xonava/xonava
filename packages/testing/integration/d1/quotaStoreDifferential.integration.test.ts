@@ -9,7 +9,7 @@ describe("D1 quota store", () => {
   const db = () => fixture.db
   const store = () => new DrizzleD1QuotaStore(db() as never)
   const all = async (sql: string) => ((await db().prepare(sql).all()).results ?? []) as Record<string, unknown>[]
-  beforeAll(async () => { fixture = await openShippedD1Database() })
+  beforeAll(async () => { fixture = await openShippedD1Database(["quotas"]) })
   afterAll(async () => { await fixture?.close() })
 
   runQuotaStoreContractTests({ name: "d1", create: store, parallel: 60 })

@@ -9,7 +9,7 @@ A multi-tenant task list on Hono and PostgreSQL. Members create tasks and see, c
 | `src/session.ts` | The trusted session: who the caller is, in which tenant |
 | `src/completeTask.ts` | The `complete` mutation: its route, its permission and its work |
 | `src/app.ts` | Persistence and routes as a Hono app |
-| `src/migrate.ts`, `migrations/` | The framework's migrator (`@xonava/adapters/migrate`), then the application's own migrations |
+| `src/migrate.ts`, `migrations/` | The framework's migrator (`@xonava/adapters/migrate`) for the domains the application uses, then the application's own migrations |
 | `src/server.ts` | Starts the app on Node, with demo bearer tokens |
 | `test/tasks.test.ts` | Tests against a real database, with `@xonava/testing` for the policy |
 

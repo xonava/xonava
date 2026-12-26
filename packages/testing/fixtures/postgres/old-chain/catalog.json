@@ -1,0 +1,1372 @@
+{
+ "S workflow_signals_seq_seq": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [],
+  "constraints": [],
+  "indexes": [],
+  "triggers": [],
+  "policies": []
+ },
+ "r api_keys": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "account_id | text | not null |  |  |  | default",
+   "secret_hash | text | not null |  |  |  | default",
+   "last_four | text | not null |  |  |  | default",
+   "scopes | jsonb | not null |  |  |  | ",
+   "created_by | text | not null |  |  |  | default",
+   "created_at | timestamp with time zone | not null |  |  |  | ",
+   "expires_at | timestamp with time zone | null |  |  |  | ",
+   "revoked_at | timestamp with time zone | null |  |  |  | ",
+   "revoked_by | text | null |  |  |  | default",
+   "last_used_at | timestamp with time zone | null |  |  |  | ",
+   "successor_key_id | text | null |  |  |  | default",
+   "revision | integer | not null |  |  |  | "
+  ],
+  "constraints": [
+   "api_keys_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX api_keys_account_idx ON SCHEMA.api_keys USING btree (scope_id, account_id, id)",
+   "CREATE INDEX api_keys_expires_idx ON SCHEMA.api_keys USING btree (expires_at)",
+   "CREATE UNIQUE INDEX api_keys_pkey ON SCHEMA.api_keys USING btree (id)",
+   "CREATE INDEX api_keys_revoked_idx ON SCHEMA.api_keys USING btree (revoked_at)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r approval_decisions": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "approval_id | text | not null |  |  |  | default",
+   "approver_id | text | not null |  |  |  | default",
+   "approver | text | not null |  |  |  | default",
+   "decision | text | not null |  |  |  | default",
+   "input_digest | text | not null |  |  |  | default",
+   "reason | text | null |  |  |  | default",
+   "decided_at_ms | bigint | not null |  |  |  | "
+  ],
+  "constraints": [
+   "approval_decisions_approval_fkey: FOREIGN KEY (approval_id) REFERENCES SCHEMA.approval_proposals(id) ON DELETE CASCADE",
+   "approval_decisions_decision_chk: CHECK ((decision = ANY (ARRAY['approve'::text, 'reject'::text])))",
+   "approval_decisions_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX approval_decisions_approver_uq ON SCHEMA.approval_decisions USING btree (approval_id, approver_id)",
+   "CREATE UNIQUE INDEX approval_decisions_pkey ON SCHEMA.approval_decisions USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r approval_proposals": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "operation_key | text | not null |  |  |  | default",
+   "definition_version | integer | not null |  |  |  | ",
+   "status | text | not null |  |  |  | default",
+   "revision | integer | not null |  |  |  | ",
+   "payload | text | not null |  |  |  | default",
+   "input_digest | text | not null |  |  |  | default",
+   "proposer_id | text | not null |  |  |  | default",
+   "proposer_authority | text | not null |  |  |  | default",
+   "resource_type | text | not null |  |  |  | default",
+   "resource_id | text | not null |  |  |  | default",
+   "resource_version | text | not null |  |  |  | default",
+   "required_approvals | integer | not null |  |  |  | ",
+   "created_at_ms | bigint | not null |  |  |  | ",
+   "expires_at_ms | bigint | not null |  |  |  | ",
+   "closed_at_ms | bigint | null |  |  |  | "
+  ],
+  "constraints": [
+   "approval_proposals_pkey: PRIMARY KEY (id)",
+   "approval_proposals_required_chk: CHECK (((required_approvals >= 1) AND (required_approvals <= 10)))",
+   "approval_proposals_status_chk: CHECK (((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text, 'applied'::text])) AND ((closed_at_ms IS NULL) = (status = ANY (ARRAY['pending'::text, 'approved'::text])))))"
+  ],
+  "indexes": [
+   "CREATE INDEX approval_proposals_closed_idx ON SCHEMA.approval_proposals USING btree (status, closed_at_ms)",
+   "CREATE INDEX approval_proposals_expiry_idx ON SCHEMA.approval_proposals USING btree (status, expires_at_ms)",
+   "CREATE UNIQUE INDEX approval_proposals_pkey ON SCHEMA.approval_proposals USING btree (id)",
+   "CREATE INDEX approval_proposals_resource_idx ON SCHEMA.approval_proposals USING btree (tenant_id, resource_type, resource_id, created_at_ms)",
+   "CREATE INDEX approval_proposals_status_idx ON SCHEMA.approval_proposals USING btree (tenant_id, status, created_at_ms)",
+   "CREATE INDEX approval_proposals_tenant_idx ON SCHEMA.approval_proposals USING btree (tenant_id, created_at_ms)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r audit": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "record_id | text | not null |  |  |  | default",
+   "payload | jsonb | not null |  |  |  | ",
+   "created_at | timestamp with time zone | not null | now() |  |  | "
+  ],
+  "constraints": [
+   "audit_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX audit_pkey ON SCHEMA.audit USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r audit_chain_heads": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope | text | not null |  |  |  | default",
+   "seq | bigint | not null |  |  |  | ",
+   "mac | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "audit_chain_heads_pkey: PRIMARY KEY (scope)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX audit_chain_heads_pkey ON SCHEMA.audit_chain_heads USING btree (scope)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r audit_chain_markers": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope | text | not null |  |  |  | default",
+   "through_seq | bigint | not null |  |  |  | ",
+   "through_mac | text | not null |  |  |  | default",
+   "at_ms | bigint | not null |  |  |  | ",
+   "kid | text | not null |  |  |  | default",
+   "mac | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "audit_chain_markers_pkey: PRIMARY KEY (scope, through_seq)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX audit_chain_markers_pkey ON SCHEMA.audit_chain_markers USING btree (scope, through_seq)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r audit_records": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "created_at | timestamp with time zone | not null |  |  |  | ",
+   "tenant_id | text | null |  |  |  | default",
+   "action | text | not null |  |  |  | default",
+   "resource_type | text | not null |  |  |  | default",
+   "resource_id | text | not null |  |  |  | default",
+   "actor_id | text | not null |  |  |  | default",
+   "actor_type | text | not null |  |  |  | default",
+   "old_value | text | null |  |  |  | default",
+   "new_value | text | null |  |  |  | default",
+   "metadata | text | null |  |  |  | default",
+   "seal | text | null |  |  |  | default",
+   "seal_kid | text | null |  |  |  | default",
+   "field_digests | text | null |  |  |  | default",
+   "erased | text | null |  |  |  | default",
+   "chain_scope | text | null |  |  |  | default",
+   "chain_seq | bigint | null |  |  |  | ",
+   "chain_prev | text | null |  |  |  | default",
+   "chain_mac | text | null |  |  |  | default",
+   "chain_kid | text | null |  |  |  | default",
+   "reason | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "audit_records_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX audit_records_chain_uq ON SCHEMA.audit_records USING btree (chain_scope, chain_seq)",
+   "CREATE INDEX audit_records_created_idx ON SCHEMA.audit_records USING btree (created_at)",
+   "CREATE INDEX audit_records_pending_idx ON SCHEMA.audit_records USING btree (created_at, id) WHERE ((seal IS NOT NULL) AND (chain_seq IS NULL))",
+   "CREATE UNIQUE INDEX audit_records_pkey ON SCHEMA.audit_records USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r cache_generations": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope | text | not null |  |  |  | default",
+   "generation | bigint | not null | 0 |  |  | "
+  ],
+  "constraints": [
+   "cache_generations_pkey: PRIMARY KEY (scope)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX cache_generations_pkey ON SCHEMA.cache_generations USING btree (scope)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r ev1_business_effects": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "value | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "ev1_business_effects_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX ev1_business_effects_pkey ON SCHEMA.ev1_business_effects USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r finalizers": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "finalizer_key | text | not null |  |  |  | default",
+   "owner | text | not null |  |  |  | default",
+   "fence | bigint | not null |  |  |  | ",
+   "state | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "finalizers_pkey: PRIMARY KEY (finalizer_key)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX finalizers_pkey ON SCHEMA.finalizers USING btree (finalizer_key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r framework_notification_preferences": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope_id | text | not null |  |  |  | default",
+   "tenant_id | text | null |  |  |  | default",
+   "recipient_id | text | not null |  |  |  | default",
+   "type | text | not null |  |  |  | default",
+   "channel | text | not null |  |  |  | default",
+   "enabled | integer | not null |  |  |  | ",
+   "updated_at | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "framework_notification_preferences_pkey: PRIMARY KEY (scope_id, recipient_id, type, channel)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX framework_notification_preferences_pkey ON SCHEMA.framework_notification_preferences USING btree (scope_id, recipient_id, type, channel)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r framework_notifications": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "tenant_id | text | null |  |  |  | default",
+   "recipient_id | text | not null |  |  |  | default",
+   "type | text | not null |  |  |  | default",
+   "payload_version | integer | not null |  |  |  | ",
+   "payload | text | not null |  |  |  | default",
+   "subject_type | text | null |  |  |  | default",
+   "subject_id | text | null |  |  |  | default",
+   "dedupe_key | text | not null |  |  |  | default",
+   "folder | text | not null |  |  |  | default",
+   "unread | integer | not null |  |  |  | ",
+   "created_at | text | not null |  |  |  | default",
+   "read_at | text | null |  |  |  | default",
+   "expires_at | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "framework_notifications_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX framework_notifications_dedupe_uq ON SCHEMA.framework_notifications USING btree (scope_id, recipient_id, type, dedupe_key)",
+   "CREATE INDEX framework_notifications_expiry_idx ON SCHEMA.framework_notifications USING btree (expires_at)",
+   "CREATE INDEX framework_notifications_folder_idx ON SCHEMA.framework_notifications USING btree (scope_id, recipient_id, folder, id)",
+   "CREATE UNIQUE INDEX framework_notifications_pkey ON SCHEMA.framework_notifications USING btree (id)",
+   "CREATE INDEX framework_notifications_unread_idx ON SCHEMA.framework_notifications USING btree (scope_id, recipient_id, folder, unread, id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r governance_gate": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | integer | not null |  |  |  | "
+  ],
+  "constraints": [
+   "governance_gate_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX governance_gate_pkey ON SCHEMA.governance_gate USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r governance_holds": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "kind | text | not null |  |  |  | default",
+   "target_type | text | null |  |  |  | default",
+   "target_id | text | null |  |  |  | default",
+   "reason | text | not null |  |  |  | default",
+   "placed_by | text | not null |  |  |  | default",
+   "placed_at | timestamp with time zone | not null |  |  |  | ",
+   "released_at | timestamp with time zone | null |  |  |  | ",
+   "released_by | text | null |  |  |  | default",
+   "release_reason | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "governance_holds_kind_check: CHECK ((kind = ANY (ARRAY['tenant'::text, 'entity'::text, 'resource'::text, 'subject'::text])))",
+   "governance_holds_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX governance_holds_active_idx ON SCHEMA.governance_holds USING btree (tenant_id, id) WHERE (released_at IS NULL)",
+   "CREATE UNIQUE INDEX governance_holds_pkey ON SCHEMA.governance_holds USING btree (id)",
+   "CREATE INDEX governance_holds_scope_idx ON SCHEMA.governance_holds USING btree (scope_id) WHERE (released_at IS NULL)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r governance_requests": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "kind | text | not null |  |  |  | default",
+   "subject_type | text | not null |  |  |  | default",
+   "subject_id | text | not null |  |  |  | default",
+   "state | text | not null |  |  |  | default",
+   "revision | integer | not null |  |  |  | ",
+   "reason | text | not null |  |  |  | default",
+   "requested_by | text | not null |  |  |  | default",
+   "progress | text | not null |  |  |  | default",
+   "created_at | timestamp with time zone | not null |  |  |  | ",
+   "updated_at | timestamp with time zone | not null |  |  |  | ",
+   "expires_at | timestamp with time zone | null |  |  |  | "
+  ],
+  "constraints": [
+   "governance_requests_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX governance_requests_pkey ON SCHEMA.governance_requests USING btree (id)",
+   "CREATE INDEX governance_requests_subject_idx ON SCHEMA.governance_requests USING btree (tenant_id, subject_type, subject_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r governance_subject_keys": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "tenant_id | text | not null |  |  |  | default",
+   "subject_type | text | not null |  |  |  | default",
+   "subject_id | text | not null |  |  |  | default",
+   "wrapped_by | text | null |  |  |  | default",
+   "wrapped | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "governance_subject_keys_pkey: PRIMARY KEY (tenant_id, subject_type, subject_id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX governance_subject_keys_pkey ON SCHEMA.governance_subject_keys USING btree (tenant_id, subject_type, subject_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r idempotency": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope | text | not null |  |  |  | default",
+   "key | text | not null |  |  |  | default",
+   "fingerprint | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "response | jsonb | null |  |  |  | "
+  ],
+  "constraints": [
+   "idempotency_pkey: PRIMARY KEY (scope, key)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX idempotency_pkey ON SCHEMA.idempotency USING btree (scope, key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r idempotency_receipts": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "scope | text | not null |  |  |  | default",
+   "key | text | not null |  |  |  | default",
+   "fingerprint | text | not null |  |  |  | default",
+   "token | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "result | text | null |  |  |  | default",
+   "resource_entity | text | null |  |  |  | default",
+   "resource_id | text | null |  |  |  | default",
+   "resource_version | text | null |  |  |  | default",
+   "pending_invalidations | text | null |  |  |  | default",
+   "finalizer_claim_owner | text | null |  |  |  | default",
+   "finalizer_claim_token | text | null |  |  |  | default",
+   "finalizer_claim_expires_at | timestamp with time zone | null |  |  |  | ",
+   "created_at | timestamp with time zone | not null | now() |  |  | ",
+   "completed_at | timestamp with time zone | null |  |  |  | "
+  ],
+  "constraints": [
+   "idempotency_receipts_id_uq: UNIQUE (id)",
+   "idempotency_receipts_pkey: PRIMARY KEY (scope, key)"
+  ],
+  "indexes": [
+   "CREATE INDEX idempotency_receipts_abandoned_idx ON SCHEMA.idempotency_receipts USING btree (created_at) WHERE (status = 'in-progress'::text)",
+   "CREATE INDEX idempotency_receipts_completed_idx ON SCHEMA.idempotency_receipts USING btree (completed_at) WHERE (status = 'completed'::text)",
+   "CREATE INDEX idempotency_receipts_finalizer_idx ON SCHEMA.idempotency_receipts USING btree (finalizer_claim_expires_at) WHERE ((status = 'business-committed'::text) AND (pending_invalidations IS NOT NULL))",
+   "CREATE UNIQUE INDEX idempotency_receipts_id_uq ON SCHEMA.idempotency_receipts USING btree (id)",
+   "CREATE UNIQUE INDEX idempotency_receipts_pkey ON SCHEMA.idempotency_receipts USING btree (scope, key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r inbox_records": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "record_key | text | not null |  |  |  | default",
+   "record | jsonb | not null |  |  |  | ",
+   "revision | bigint | not null | 0 |  |  | "
+  ],
+  "constraints": [
+   "inbox_records_pkey: PRIMARY KEY (record_key)"
+  ],
+  "indexes": [
+   "CREATE INDEX inbox_records_due_idx ON SCHEMA.inbox_records USING btree (COALESCE((record ->> 'nextAttemptAt'::text), ''::text), record_key) WHERE ((record ->> 'state'::text) = ANY (ARRAY['pending'::text, 'retry_scheduled'::text]))",
+   "CREATE UNIQUE INDEX inbox_records_pkey ON SCHEMA.inbox_records USING btree (record_key)",
+   "CREATE INDEX inbox_records_processed_idx ON SCHEMA.inbox_records USING btree (((record ->> 'state'::text)), ((record ->> 'processedAt'::text)))"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r j1_jobs": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "worker_id | text | not null |  |  |  | default",
+   "claim_token | text | not null |  |  |  | default",
+   "attempt | integer | not null |  |  |  | ",
+   "lease_expires_at | timestamp with time zone | not null |  |  |  | "
+  ],
+  "constraints": [
+   "j1_jobs_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX j1_jobs_pkey ON SCHEMA.j1_jobs USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r job_executions": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "job_id | text | not null |  |  |  | default",
+   "attempt | integer | not null |  |  |  | ",
+   "worker_id | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "error_message | text | null |  |  |  | default",
+   "started_at | timestamp with time zone | not null |  |  |  | ",
+   "finished_at | timestamp with time zone | not null |  |  |  | "
+  ],
+  "constraints": [
+   "job_executions_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX job_executions_job_idx ON SCHEMA.job_executions USING btree (job_id)",
+   "CREATE UNIQUE INDEX job_executions_pkey ON SCHEMA.job_executions USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r job_progress": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "job_id | text | not null |  |  |  | default",
+   "attempt | integer | not null |  |  |  | ",
+   "sequence | bigint | not null |  |  |  | ",
+   "percent | double precision | null |  |  |  | ",
+   "checkpoint | jsonb | null |  |  |  | ",
+   "updated_at | timestamp with time zone | not null |  |  |  | "
+  ],
+  "constraints": [
+   "job_progress_pkey: PRIMARY KEY (job_id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX job_progress_pkey ON SCHEMA.job_progress USING btree (job_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r jobs": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "job_type | text | not null |  |  |  | default",
+   "job_version | integer | not null |  |  |  | ",
+   "tenant_id | text | null |  |  |  | default",
+   "scope | text | not null |  |  |  | default",
+   "scope_key | text | null |  |  |  | default",
+   "payload | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "priority | integer | not null | 0 |  |  | ",
+   "attempts | integer | not null | 0 |  |  | ",
+   "max_attempts | integer | not null | 3 |  |  | ",
+   "run_at | timestamp with time zone | not null |  |  |  | ",
+   "next_attempt_at | timestamp with time zone | null |  |  |  | ",
+   "lease_owner | text | null |  |  |  | default",
+   "lease_expires_at | timestamp with time zone | null |  |  |  | ",
+   "claim_token | text | null |  |  |  | default",
+   "idempotency_key | text | null |  |  |  | default",
+   "idempotency_scope | text | not null |  |  |  | default",
+   "fingerprint | text | not null |  |  |  | default",
+   "correlation_id | text | null |  |  |  | default",
+   "last_error | text | null |  |  |  | default",
+   "result_payload | text | null |  |  |  | default",
+   "metadata | text | null |  |  |  | default",
+   "partition_key | text | null |  |  |  | default",
+   "authority | text | null |  |  |  | default",
+   "created_at | timestamp with time zone | not null | clock_timestamp() |  |  | ",
+   "started_at | timestamp with time zone | null |  |  |  | ",
+   "completed_at | timestamp with time zone | null |  |  |  | ",
+   "trace_context | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "jobs_idempotency_uq: UNIQUE (idempotency_scope, idempotency_key)",
+   "jobs_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX jobs_claim_idx ON SCHEMA.jobs USING btree (priority, run_at, id) WHERE (status = ANY (ARRAY['pending'::text, 'retrying'::text, 'running'::text]))",
+   "CREATE INDEX jobs_completed_idx ON SCHEMA.jobs USING btree (status, completed_at)",
+   "CREATE INDEX jobs_correlation_idx ON SCHEMA.jobs USING btree (correlation_id, run_at)",
+   "CREATE INDEX jobs_due_idx ON SCHEMA.jobs USING btree (status, next_attempt_at, priority)",
+   "CREATE UNIQUE INDEX jobs_idempotency_uq ON SCHEMA.jobs USING btree (idempotency_scope, idempotency_key)",
+   "CREATE INDEX jobs_list_idx ON SCHEMA.jobs USING btree (scope, tenant_id, id)",
+   "CREATE INDEX jobs_list_status_idx ON SCHEMA.jobs USING btree (scope, tenant_id, status, id)",
+   "CREATE INDEX jobs_partition_head_idx ON SCHEMA.jobs USING btree (partition_key, scope, tenant_id, status) WHERE (partition_key IS NOT NULL)",
+   "CREATE UNIQUE INDEX jobs_pkey ON SCHEMA.jobs USING btree (id)",
+   "CREATE INDEX jobs_tenant_claim_idx ON SCHEMA.jobs USING btree (tenant_id, priority, run_at, id) WHERE (status = ANY (ARRAY['pending'::text, 'retrying'::text, 'running'::text]))",
+   "CREATE INDEX jobs_waiting_idx ON SCHEMA.jobs USING btree (COALESCE(next_attempt_at, run_at)) WHERE (status = ANY (ARRAY['pending'::text, 'retrying'::text]))"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r lease_records": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "resource_key | text | not null |  |  |  | default",
+   "lease | jsonb | null |  |  |  | ",
+   "revision | bigint | not null | 0 |  |  | "
+  ],
+  "constraints": [
+   "lease_records_pkey: PRIMARY KEY (resource_key)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX lease_records_pkey ON SCHEMA.lease_records USING btree (resource_key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r leases": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "lease_key | text | not null |  |  |  | default",
+   "owner | text | not null |  |  |  | default",
+   "fence | bigint | not null |  |  |  | ",
+   "expires_at_ms | bigint | not null |  |  |  | "
+  ],
+  "constraints": [
+   "leases_pkey: PRIMARY KEY (lease_key)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX leases_pkey ON SCHEMA.leases USING btree (lease_key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r machine_identity_claims": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "fingerprint | text | not null |  |  |  | default",
+   "target_id | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "machine_identity_claims_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX machine_identity_claims_pkey ON SCHEMA.machine_identity_claims USING btree (id)",
+   "CREATE INDEX machine_identity_claims_target_idx ON SCHEMA.machine_identity_claims USING btree (target_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r outbox": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "payload | jsonb | not null |  |  |  | ",
+   "created_at | timestamp with time zone | not null | now() |  |  | "
+  ],
+  "constraints": [
+   "outbox_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX outbox_pkey ON SCHEMA.outbox USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r outbox_delivery_records": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "record_key | text | not null |  |  |  | default",
+   "record | jsonb | not null |  |  |  | ",
+   "revision | bigint | not null | 0 |  |  | "
+  ],
+  "constraints": [
+   "outbox_delivery_records_pkey: PRIMARY KEY (record_key)"
+  ],
+  "indexes": [
+   "CREATE INDEX outbox_delivery_records_due_idx ON SCHEMA.outbox_delivery_records USING btree (COALESCE((record ->> 'nextAttemptAt'::text), ''::text), record_key) WHERE ((record ->> 'state'::text) = ANY (ARRAY['pending'::text, 'retry_scheduled'::text]))",
+   "CREATE UNIQUE INDEX outbox_delivery_records_pkey ON SCHEMA.outbox_delivery_records USING btree (record_key)",
+   "CREATE INDEX outbox_delivery_records_published_idx ON SCHEMA.outbox_delivery_records USING btree (((record ->> 'state'::text)), ((record ->> 'publishedAt'::text)))"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r outbox_events": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | null |  |  |  | default",
+   "idempotency_scope | text | not null |  |  |  | default",
+   "idempotency_key | text | not null |  |  |  | default",
+   "event_fingerprint | text | not null |  |  |  | default",
+   "event_type | text | not null |  |  |  | default",
+   "event_version | integer | not null |  |  |  | ",
+   "aggregate_type | text | not null |  |  |  | default",
+   "aggregate_id | text | not null |  |  |  | default",
+   "payload | jsonb | not null |  |  |  | ",
+   "provenance | jsonb | null |  |  |  | ",
+   "occurred_at | timestamp with time zone | not null |  |  |  | ",
+   "created_at | timestamp with time zone | not null | now() |  |  | ",
+   "seal | text | null |  |  |  | default",
+   "seal_kid | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "outbox_events_pkey: PRIMARY KEY (id)",
+   "outbox_events_scope_key_uq: UNIQUE (idempotency_scope, idempotency_key)"
+  ],
+  "indexes": [
+   "CREATE INDEX outbox_events_created_idx ON SCHEMA.outbox_events USING btree (created_at, id)",
+   "CREATE UNIQUE INDEX outbox_events_pkey ON SCHEMA.outbox_events USING btree (id)",
+   "CREATE UNIQUE INDEX outbox_events_scope_key_uq ON SCHEMA.outbox_events USING btree (idempotency_scope, idempotency_key)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r quota_receipts": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "receipt_key | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "bucket | text | not null |  |  |  | default",
+   "amount | bigint | not null |  |  |  | ",
+   "quota_limit | bigint | not null |  |  |  | ",
+   "used | bigint | not null |  |  |  | ",
+   "reset_at_ms | bigint | not null |  |  |  | ",
+   "released | integer | not null |  |  |  | "
+  ],
+  "constraints": [
+   "quota_receipts_pkey: PRIMARY KEY (receipt_key)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX quota_receipts_pkey ON SCHEMA.quota_receipts USING btree (receipt_key)",
+   "CREATE INDEX quota_receipts_reset_idx ON SCHEMA.quota_receipts USING btree (reset_at_ms)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r quota_windows": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "bucket | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "quota_key | text | not null |  |  |  | default",
+   "used | bigint | not null |  |  |  | ",
+   "reset_at_ms | bigint | not null |  |  |  | "
+  ],
+  "constraints": [
+   "quota_windows_pkey: PRIMARY KEY (bucket)",
+   "quota_windows_used_check: CHECK ((used >= 0))"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX quota_windows_pkey ON SCHEMA.quota_windows USING btree (bucket)",
+   "CREATE INDEX quota_windows_reset_idx ON SCHEMA.quota_windows USING btree (reset_at_ms)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r records": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "value | jsonb | not null |  |  |  | ",
+   "version | integer | not null | 1 |  |  | "
+  ],
+  "constraints": [
+   "records_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX records_pkey ON SCHEMA.records USING btree (id)",
+   "CREATE INDEX records_tenant_idx ON SCHEMA.records USING btree (tenant_id, id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r schedules": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "scope | text | not null |  |  |  | default",
+   "scope_key | text | null |  |  |  | default",
+   "job_type | text | not null |  |  |  | default",
+   "job_version | integer | not null |  |  |  | ",
+   "tenant_id | text | null |  |  |  | default",
+   "payload | text | not null |  |  |  | default",
+   "cron_expression | text | not null |  |  |  | default",
+   "timezone | text | not null |  |  |  | default",
+   "enabled | boolean | not null | true |  |  | ",
+   "overlap_policy | text | not null |  |  |  | default",
+   "misfire_policy | text | not null |  |  |  | default",
+   "next_run_at | timestamp with time zone | null |  |  |  | ",
+   "last_run_at | timestamp with time zone | null |  |  |  | ",
+   "last_status | text | null |  |  |  | default",
+   "last_error | text | null |  |  |  | default",
+   "lease_owner | text | null |  |  |  | default",
+   "lease_expires_at | timestamp with time zone | null |  |  |  | ",
+   "claim_token | text | null |  |  |  | default",
+   "paused | boolean | not null | false |  |  | ",
+   "effective_from | timestamp with time zone | null |  |  |  | ",
+   "effective_until | timestamp with time zone | null |  |  |  | ",
+   "remaining_occurrences | integer | null |  |  |  | ",
+   "calendar_exclusion_key | text | null |  |  |  | default",
+   "owner | text | null |  |  |  | default",
+   "description | text | null |  |  |  | default",
+   "failure_count | integer | not null | 0 |  |  | ",
+   "authority | text | null |  |  |  | default",
+   "quarantined_at | timestamp with time zone | null |  |  |  | ",
+   "quarantine_reason | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "schedules_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX schedules_due_idx ON SCHEMA.schedules USING btree (enabled, next_run_at)",
+   "CREATE UNIQUE INDEX schedules_pkey ON SCHEMA.schedules USING btree (id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r sequences": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope_id | text | not null |  |  |  | default",
+   "name | text | not null |  |  |  | default",
+   "period | text | not null |  |  |  | default",
+   "value | bigint | not null |  |  |  | "
+  ],
+  "constraints": [
+   "sequences_pkey: PRIMARY KEY (scope_id, name, period)",
+   "sequences_value_check: CHECK ((value > 0))"
+  ],
+  "indexes": [
+   "CREATE INDEX sequences_name_period_idx ON SCHEMA.sequences USING btree (name, period)",
+   "CREATE UNIQUE INDEX sequences_pkey ON SCHEMA.sequences USING btree (scope_id, name, period)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r service_accounts": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "scope_id | text | not null |  |  |  | default",
+   "name | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "owner | text | not null |  |  |  | default",
+   "attributes | jsonb | not null |  |  |  | ",
+   "created_by | text | not null |  |  |  | default",
+   "created_at | timestamp with time zone | not null |  |  |  | ",
+   "updated_at | timestamp with time zone | not null |  |  |  | ",
+   "revision | integer | not null |  |  |  | "
+  ],
+  "constraints": [
+   "service_accounts_pkey: PRIMARY KEY (id)",
+   "service_accounts_status_check: CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX service_accounts_pkey ON SCHEMA.service_accounts USING btree (id)",
+   "CREATE INDEX service_accounts_scope_idx ON SCHEMA.service_accounts USING btree (scope_id, id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r tag_generations": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "tag | text | not null |  |  |  | default",
+   "generation | integer | not null |  |  |  | "
+  ],
+  "constraints": [
+   "tag_generations_pkey: PRIMARY KEY (tag)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX tag_generations_pkey ON SCHEMA.tag_generations USING btree (tag)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r temporal_heads": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope_id | text | not null |  |  |  | default",
+   "entity_type | text | not null |  |  |  | default",
+   "entity_id | text | not null |  |  |  | default",
+   "revision | bigint | not null |  |  |  | ",
+   "occurred_at | timestamp with time zone | not null |  |  |  | ",
+   "kind | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "temporal_heads_check: CHECK (((revision > 1) OR (kind = 'created'::text)))",
+   "temporal_heads_kind_check: CHECK ((kind = ANY (ARRAY['created'::text, 'updated'::text, 'deleted'::text, 'restored'::text])))",
+   "temporal_heads_pkey: PRIMARY KEY (scope_id, entity_type, entity_id)",
+   "temporal_heads_revision_check: CHECK ((revision > 0))"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX temporal_heads_pkey ON SCHEMA.temporal_heads USING btree (scope_id, entity_type, entity_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r temporal_revisions": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope_id | text | not null |  |  |  | default",
+   "entity_type | text | not null |  |  |  | default",
+   "entity_id | text | not null |  |  |  | default",
+   "revision | bigint | not null |  |  |  | ",
+   "occurred_at | timestamp with time zone | not null |  |  |  | ",
+   "kind | text | not null |  |  |  | default",
+   "state | jsonb | null |  |  |  | ",
+   "entity_version | bigint | null |  |  |  | ",
+   "event_id | text | null |  |  |  | default",
+   "audit_id | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "temporal_revisions_check: CHECK ((((kind = 'deleted'::text) AND (state IS NULL)) OR ((kind <> 'deleted'::text) AND (state IS NOT NULL))))",
+   "temporal_revisions_kind_check: CHECK ((kind = ANY (ARRAY['created'::text, 'updated'::text, 'deleted'::text, 'restored'::text])))",
+   "temporal_revisions_pkey: PRIMARY KEY (scope_id, entity_type, entity_id, revision)",
+   "temporal_revisions_revision_check: CHECK ((revision > 0))"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX temporal_revisions_pkey ON SCHEMA.temporal_revisions USING btree (scope_id, entity_type, entity_id, revision)",
+   "CREATE INDEX temporal_revisions_time_idx ON SCHEMA.temporal_revisions USING btree (scope_id, entity_type, entity_id, occurred_at, revision)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r temporal_snapshots": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "scope_id | text | not null |  |  |  | default",
+   "entity_type | text | not null |  |  |  | default",
+   "entity_id | text | not null |  |  |  | default",
+   "revision | bigint | not null |  |  |  | ",
+   "occurred_at | timestamp with time zone | not null |  |  |  | ",
+   "state | jsonb | null |  |  |  | "
+  ],
+  "constraints": [
+   "temporal_snapshots_pkey: PRIMARY KEY (scope_id, entity_type, entity_id, revision)",
+   "temporal_snapshots_revision_check: CHECK ((revision >= 0))"
+  ],
+  "indexes": [
+   "CREATE INDEX temporal_snapshots_occurred_idx ON SCHEMA.temporal_snapshots USING btree (occurred_at)",
+   "CREATE UNIQUE INDEX temporal_snapshots_pkey ON SCHEMA.temporal_snapshots USING btree (scope_id, entity_type, entity_id, revision)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r webhook_deliveries": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "endpoint_id | text | not null |  |  |  | default",
+   "event_id | text | not null |  |  |  | default",
+   "event_type | text | not null |  |  |  | default",
+   "body | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "attempts | integer | not null |  |  |  | ",
+   "generation | integer | not null |  |  |  | ",
+   "history | text | not null |  |  |  | default",
+   "created_at | text | not null |  |  |  | default",
+   "updated_at | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "webhook_deliveries_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX webhook_deliveries_endpoint_idx ON SCHEMA.webhook_deliveries USING btree (tenant_id, endpoint_id, id)",
+   "CREATE UNIQUE INDEX webhook_deliveries_event_uq ON SCHEMA.webhook_deliveries USING btree (endpoint_id, event_id)",
+   "CREATE UNIQUE INDEX webhook_deliveries_pkey ON SCHEMA.webhook_deliveries USING btree (id)",
+   "CREATE INDEX webhook_deliveries_prune_idx ON SCHEMA.webhook_deliveries USING btree (status, updated_at)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r webhook_endpoints": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "tenant_id | text | not null |  |  |  | default",
+   "url | text | not null |  |  |  | default",
+   "description | text | not null |  |  |  | default",
+   "event_types | text | not null |  |  |  | default",
+   "status | text | not null |  |  |  | default",
+   "status_reason | text | null |  |  |  | default",
+   "secrets | text | not null |  |  |  | default",
+   "consecutive_failures | integer | not null | 0 |  |  | ",
+   "version | integer | not null |  |  |  | ",
+   "created_at | text | not null |  |  |  | default",
+   "updated_at | text | not null |  |  |  | default"
+  ],
+  "constraints": [
+   "webhook_endpoints_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX webhook_endpoints_pkey ON SCHEMA.webhook_endpoints USING btree (id)",
+   "CREATE INDEX webhook_endpoints_tenant_idx ON SCHEMA.webhook_endpoints USING btree (tenant_id, id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r workflow_signals": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "instance_id | text | not null |  |  |  | default",
+   "name | text | not null |  |  |  | default",
+   "payload | jsonb | not null |  |  |  | ",
+   "delivered_at | timestamp with time zone | not null | clock_timestamp() |  |  | ",
+   "seq | bigint | not null |  | a |  | ",
+   "consumed_at | timestamp with time zone | null |  |  |  | ",
+   "consumed_revision | bigint | null |  |  |  | ",
+   "closed_at | timestamp with time zone | null |  |  |  | ",
+   "closed_reason | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "workflow_signals_closed_chk: CHECK ((((closed_at IS NULL) AND (closed_reason IS NULL)) OR ((closed_at IS NOT NULL) AND (closed_reason = ANY (ARRAY['terminal'::text, 'cancelled'::text])) AND (consumed_at IS NULL))))",
+   "workflow_signals_instance_id_fkey: FOREIGN KEY (instance_id) REFERENCES SCHEMA.workflows(id) ON DELETE CASCADE",
+   "workflow_signals_pkey: PRIMARY KEY (instance_id, id)",
+   "workflow_signals_seq_uq: UNIQUE (seq)"
+  ],
+  "indexes": [
+   "CREATE INDEX workflow_signals_closed_idx ON SCHEMA.workflow_signals USING btree (closed_at) WHERE (closed_at IS NOT NULL)",
+   "CREATE INDEX workflow_signals_consumed_idx ON SCHEMA.workflow_signals USING btree (consumed_at) WHERE (consumed_at IS NOT NULL)",
+   "CREATE INDEX workflow_signals_id_idx ON SCHEMA.workflow_signals USING btree (id)",
+   "CREATE INDEX workflow_signals_pending_idx ON SCHEMA.workflow_signals USING btree (instance_id, name, seq) WHERE ((consumed_at IS NULL) AND (closed_at IS NULL))",
+   "CREATE UNIQUE INDEX workflow_signals_pkey ON SCHEMA.workflow_signals USING btree (instance_id, id)",
+   "CREATE UNIQUE INDEX workflow_signals_seq_uq ON SCHEMA.workflow_signals USING btree (seq)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r workflows": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "id | text | not null |  |  |  | default",
+   "workflow_type | text | not null |  |  |  | default",
+   "workflow_version | integer | not null |  |  |  | ",
+   "execution_scope | jsonb | not null |  |  |  | ",
+   "status | text | not null |  |  |  | default",
+   "current_step | text | not null |  |  |  | default",
+   "variables | jsonb | not null |  |  |  | ",
+   "step_attempt | integer | not null | 0 |  |  | ",
+   "compensation_stack | jsonb | not null | '[]'::jsonb |  |  | ",
+   "waiting_signal | text | null |  |  |  | default",
+   "wake_at | timestamp with time zone | null |  |  |  | ",
+   "outcome | text | null |  |  |  | default",
+   "failure | jsonb | null |  |  |  | ",
+   "revision | bigint | not null | 0 |  |  | ",
+   "lease_owner | text | null |  |  |  | default",
+   "claim_token | text | null |  |  |  | default",
+   "lease_expires_at | timestamp with time zone | null |  |  |  | ",
+   "created_at | timestamp with time zone | not null | clock_timestamp() |  |  | ",
+   "updated_at | timestamp with time zone | not null | clock_timestamp() |  |  | ",
+   "resume_signal_id | text | null |  |  |  | default",
+   "authority | text | null |  |  |  | default",
+   "parent_id | text | null |  |  |  | default",
+   "child_key | text | null |  |  |  | default",
+   "depth | integer | not null | 0 |  |  | ",
+   "settle_pending_at | timestamp with time zone | null |  |  |  | ",
+   "root_id | text | null |  |  |  | default",
+   "trace_context | text | null |  |  |  | default"
+  ],
+  "constraints": [
+   "workflows_child_chk: CHECK ((((parent_id IS NULL) AND (child_key IS NULL) AND (root_id IS NULL) AND (settle_pending_at IS NULL) AND (depth = 0)) OR ((parent_id IS NOT NULL) AND (child_key IS NOT NULL) AND (root_id IS NOT NULL) AND (depth >= 1))))",
+   "workflows_pkey: PRIMARY KEY (id)"
+  ],
+  "indexes": [
+   "CREATE INDEX workflows_due_idx ON SCHEMA.workflows USING btree (status, wake_at, lease_expires_at, updated_at)",
+   "CREATE UNIQUE INDEX workflows_parent_key_uq ON SCHEMA.workflows USING btree (parent_id, child_key) WHERE (parent_id IS NOT NULL)",
+   "CREATE UNIQUE INDEX workflows_pkey ON SCHEMA.workflows USING btree (id)",
+   "CREATE INDEX workflows_root_idx ON SCHEMA.workflows USING btree (root_id) WHERE (root_id IS NOT NULL)",
+   "CREATE INDEX workflows_settle_idx ON SCHEMA.workflows USING btree (settle_pending_at) WHERE (settle_pending_at IS NOT NULL)",
+   "CREATE INDEX workflows_status_id_idx ON SCHEMA.workflows USING btree (status, id)",
+   "CREATE INDEX workflows_status_updated_idx ON SCHEMA.workflows USING btree (status, updated_at)",
+   "CREATE INDEX workflows_type_id_idx ON SCHEMA.workflows USING btree (workflow_type, id)"
+  ],
+  "triggers": [],
+  "policies": []
+ },
+ "r xonava_schema_version": {
+  "persistence": "p",
+  "rowSecurity": [
+   false,
+   false
+  ],
+  "options": null,
+  "comment": null,
+  "view": null,
+  "columns": [
+   "migration_id | text | not null |  |  |  | default",
+   "applied_at | timestamp with time zone | not null | now() |  |  | "
+  ],
+  "constraints": [
+   "xonava_schema_version_pkey: PRIMARY KEY (migration_id)"
+  ],
+  "indexes": [
+   "CREATE UNIQUE INDEX xonava_schema_version_pkey ON SCHEMA.xonava_schema_version USING btree (migration_id)"
+  ],
+  "triggers": [],
+  "policies": []
+ }
+}

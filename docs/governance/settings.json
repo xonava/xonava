@@ -900,6 +900,9 @@
     },
     "packages/adapters/src/http/writeRoute.ts": {
       "IDEMPOTENCY_LEASE_MS": "format: algorithm; renewed at a third of it while the write runs, so a long write keeps its key"
+    },
+    "packages/adapters/src/drizzle-shared/missingDomain.ts": {
+      "MAX_CAUSE_DEPTH": "format: security bound; a chain of causes that points at itself must end"
     }
   },
   "rules": {

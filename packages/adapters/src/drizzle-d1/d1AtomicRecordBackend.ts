@@ -1,4 +1,5 @@
 import { resolveNumberSetting } from "@xonava/core/domain"
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { D1_HOLD_TABLES, notHeld } from "../drizzle-shared/holdGuard"
 import { uuidv7 } from "uuidv7"
 import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
@@ -8,7 +9,7 @@ const DEFAULT_MAX_RETRIES = 16
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
 export interface D1Statement { bind(...values: unknown[]): D1Statement; first<T>(): Promise<T | null>; all?<T>(): Promise<{ readonly results?: readonly T[] }>; run(): Promise<D1Result> }
-export interface D1AtomicDatabase { prepare(sql: string): D1Statement; batch<T = D1Result>(statements: readonly D1Statement[]): Promise<T[]> }
+export interface D1AtomicDatabase { prepare(sql: string): D1Statement; batch(statements: readonly D1Statement[]): Promise<D1Result[]> }
 
 export interface D1AtomicRecordBackendConfig<TKey> {
   readonly database: D1AtomicDatabase
@@ -89,7 +90,7 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
       const statement = row
         ? this.config.database.prepare(`UPDATE ${this.table} SET record = ?, revision = revision + 1 WHERE record_key = ? AND revision = ?`).bind(JSON.stringify(outcome.record), recordKey, row.revision)
         : this.config.database.prepare(`INSERT OR IGNORE INTO ${this.table} (record_key, record, revision) VALUES (?, ?, 1)`).bind(recordKey, JSON.stringify(outcome.record))
-      const [result] = await this.config.database.batch<D1Result>([statement])
+      const [result] = await this.config.database.batch([statement])
       if ((result?.meta?.changes ?? 0) === 1) return outcome.result as TResult
     }
     throw new Error("D1 atomic-record transition exceeded retry budget")
@@ -124,4 +125,6 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     }
     throw new Error("D1 atomic-record batch exceeded retry budget")
   }
+
+  static { explainMissingDomain(this.prototype, "d1") }
 }

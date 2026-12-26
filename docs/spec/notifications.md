@@ -13,9 +13,12 @@
 
 ## Notify
 
-- `notify` MUST run inside a mutation. On an interactive transaction the rows are written by it; in a semantic batch they are
-  commands of that batch, added after the authorization plan has limited the application's own. Any other context is refused.
-- The scope comes from the operation's request and is not an input. The application supplies the recipients and answers for
+- To commit with other work, `notify` MUST run inside a mutation. On an interactive transaction the rows are written by it; in a semantic batch they are
+  commands of that batch, added after the authorization plan has limited the application's own. Any other operation is refused.
+- A caller without other work passes a request context (`createCallerContext`) instead of an operation: the rows are written at
+  once. A type with a channel other than the inbox is refused there, because its delivery needs the outbox. An API key needs the
+  scope `operation:xonava.notifications.notify`. A failed live signal is reported and does not fail the call.
+- The scope comes from the request and is not an input. The application supplies the recipients and answers for
   their belonging to the scope. A call has at most 100 recipients. In a batch, one row for each recipient and one event for each
   recipient and external channel count towards `maxBatchItems`.
 - A notification is unique by scope, recipient, type and `dedupeKey`. A repeat changes nothing and does not fail, also when

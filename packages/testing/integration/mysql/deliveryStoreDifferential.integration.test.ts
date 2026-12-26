@@ -1,12 +1,8 @@
-import { readFile } from "node:fs/promises"
-import { governanceTablesStatements } from "../shared/governanceTables.js"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
-import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
+import { applyShippedMySqlMigrations } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
 import { defineDeliveryDifferential, defineDeliveryDueScenarios, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
@@ -57,16 +53,8 @@ describe("MySQL delivery store differential", () => {
     await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
     await admin.query(`CREATE DATABASE \`${DATABASE}\``)
     await admin.end()
-    const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
-    for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
-      if (/^CREATE TABLE (?:IF NOT EXISTS )?atomic_records\b/.test(statement)) await pool.query(statement)
-    }
-    // The delivery prune and discovery read the generated columns that 0015 and 0016 add to atomic_records.
-    for (const file of ["0015_indexes_and_retention.sql", "0016_dispatch_indexes.sql"] as const) {
-      for (const statement of await readMySqlMigrationStatements(file)) if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
-    }
+    await applyShippedMySqlMigrations(pool, ["events"])
     await pool.query("CREATE TABLE df_effects (id VARCHAR(100) PRIMARY KEY) ENGINE=InnoDB")
-    for (const statement of await governanceTablesStatements("mysql")) await pool.query(statement)
   })
   afterAll(async () => {
     printCoverage("mysql")

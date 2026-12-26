@@ -25,7 +25,7 @@ When nothing is left, `consume` throws `QuotaExceededError`. In a Xonava route t
 ## Keep the counts in your database
 
 The in-memory store is for tests and for one process. Several processes need a shared store. First apply the quota migration
-(`xonava migrate apply`, or the file: PostgreSQL `0025_quotas.sql`, MySQL `0027_quotas.sql`, D1 and libSQL `0026_quotas.sql`).
+(`xonava migrate apply --domains quotas --yes`; without `--domains` you get every domain).
 
 ```ts
 import { createQuota } from "@xonava/core/quota"

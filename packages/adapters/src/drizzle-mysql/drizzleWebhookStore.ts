@@ -1,3 +1,4 @@
+import { explainMissingDomain } from "../drizzle-shared/missingDomain"
 import { sql, type SQL } from "drizzle-orm"
 import { mysqlHoldTables } from "../drizzle-shared/holdGuard"
 import { getTableConfig, type AnyMySqlTable } from "drizzle-orm/mysql-core"
@@ -34,5 +35,5 @@ export function createDrizzleMySqlWebhookStore(database: MySqlDatabaseLike, tabl
     },
     atomically: (statements) => db.transaction(async (tx: unknown) => { for (const statement of statements(tx)) await statement }),
   })
-  return { ...store, bind: (persistence) => createDrizzleMySqlWebhookStore(mySqlSessions.resolve(persistence), tables) }
+  return explainMissingDomain({ ...store, bind: (persistence) => createDrizzleMySqlWebhookStore(mySqlSessions.resolve(persistence), tables) }, "mysql")
 }

@@ -1,6 +1,7 @@
 import { ConfigurationError } from "@xonava/core/domain"
 import { describe, expect, it } from "vitest"
-import { assertAppliedFrameworkMigrations, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, requiredFrameworkMigrations, resolveFrameworkTableNames } from "../frameworkSchema"
+import { assertDomainsApplied, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTableNames, tablesOfDomains } from "../frameworkSchema"
+import { FRAMEWORK_DOMAINS, resolveFrameworkDomains } from "../frameworkDomains"
 
 const configurationError = (run: () => unknown, message: string) => {
   let caught: unknown
@@ -44,20 +45,17 @@ describe("framework schema helpers", () => {
     configurationError(() => resolveFrameworkTableNames("MySQL", defaults, { one: "bad name" }), "Unsafe MySQL table name")
   })
 
-  it("defaults the required migrations and validates an explicit list", () => {
-    const defaults = ["0001_a"]
-    expect(requiredFrameworkMigrations("D1", undefined, defaults)).toBe(defaults)
-    expect(requiredFrameworkMigrations("D1", ["0001_a", "0002_b"], defaults)).toEqual(["0001_a", "0002_b"])
-    for (const value of [null, "0001_a", [], [""], [" "], ["0001_a", 2], ["0001_a", "0001_a"]]) {
-      configurationError(() => requiredFrameworkMigrations("D1", value, defaults), "D1 required framework migrations must be a non-empty list of distinct migration ids")
-    }
+  it("names the missing table, the missing domains with the command that adds them, or passes", () => {
+    const shipped = ["base/0001_baseline", "legal-holds/0001_baseline", "cache/0001_baseline", "jobs/0001_baseline", "jobs/0002_more"]
+    const domains = resolveFrameworkDomains(["jobs", "cache"])
+    configurationError(() => assertDomainsApplied("PostgreSQL", "public.v", shipped, domains, null), "PostgreSQL framework schema version table public.v is missing, so this database holds no framework schema (needed: base, legal-holds, cache, jobs). Fix: run `xonava migrate apply --domains base,legal-holds,cache,jobs --yes`, or name in `domains` only the domains this application uses.")
+    configurationError(() => assertDomainsApplied("D1", "v", shipped, domains, ["base/0001_baseline", "legal-holds/0001_baseline", "cache/0001_baseline", "jobs", "jobs/0001_baseline"]), "D1 framework schema is missing the domains jobs (not recorded in v: jobs/0002_more). Fix: run `xonava migrate apply --domains jobs --yes`")
+    configurationError(() => assertDomainsApplied("D1", "v", shipped, FRAMEWORK_DOMAINS, []), "Fix: run `xonava migrate apply --yes`")
+    expect(() => assertDomainsApplied("D1", "v", shipped, domains, [...shipped, "0001_framework", "jobs/0009_later"])).not.toThrow()
   })
 
-  it("names the missing table, the missing migrations, or passes", () => {
-    const required = ["0001_a", "0002_b", "0003_c"]
-    configurationError(() => assertAppliedFrameworkMigrations("PostgreSQL", "public.xonava_schema_version", required, null), "PostgreSQL framework schema version table public.xonava_schema_version is missing, so the schema version cannot be verified (missing: 0001_a, 0002_b, 0003_c). Fix: apply the reference migrations.")
-    configurationError(() => assertAppliedFrameworkMigrations("MySQL", "xonava_schema_version", required, ["0001_a"]), "MySQL framework schema is missing reference migrations: 0002_b, 0003_c (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
-    configurationError(() => assertAppliedFrameworkMigrations("D1", "v", required, []), "D1 framework schema is missing reference migrations: 0001_a, 0002_b, 0003_c (not recorded in v). Fix: apply the reference migrations.")
-    expect(() => assertAppliedFrameworkMigrations("D1", "v", required, ["0003_c", "9999_later", "0001_a", "0002_b"])).not.toThrow()
+  it("picks the tables of the selected domains", () => {
+    const names = { jobs: "jobs", jobProgress: "job_progress", schedules: "schedules" }
+    expect(tablesOfDomains("postgres", { jobs: 1, jobProgress: 2, schedules: 3 }, names, ["base", "jobs"])).toEqual([1, 2])
   })
 })

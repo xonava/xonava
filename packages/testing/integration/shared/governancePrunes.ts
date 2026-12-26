@@ -2,7 +2,8 @@
  * Every prune of the framework against a real database, with a legal hold in place and after its release. Rows are written
  * through the shipped drizzle schema, so one seeding serves PostgreSQL, MySQL and D1.
  */
-import { expect, it } from "vitest"
+import { describe, expect, it } from "vitest"
+import { getTableName, type Table } from "drizzle-orm"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { Predicate } from "@xonava/core/domain"
 import { createFieldEncryption } from "@xonava/core/encryption"
@@ -38,6 +39,8 @@ export interface GovernancePruneHarness {
   readonly holds: LegalHoldStore
   readonly prunes: PruneStores
   reset(): Promise<void>
+  /** Runs one statement; `{schema}` is the prefix of the framework tables. */
+  exec(statement: string): Promise<unknown>
   webhooks: WebhookStore
   /** Has the webhook tables registered, so a delete goes through the guard of a semantic batch. */
   persistence: SemanticAtomicBatchProvider
@@ -211,4 +214,43 @@ export function registerGovernancePruneTests(harness: () => GovernancePruneHarne
     const rows = await (db as Db).select().from(tables.approvalDecisions!) as { approverId: string; reason: string | null }[]
     expect(rows.filter((row) => row.approverId === "c1" || row.reason !== null)).toEqual([])
   }, 60_000)
+}
+
+/**
+ * What every store answers on a database that was given the legal holds alone: the domain that is missing and the command that adds it.
+ * Runs last, because it takes the other tables away.
+ */
+export function registerMissingDomainTests(harness: () => GovernancePruneHarness): void {
+  describe("on a database without the domain", () => {
+    const domains: Record<keyof PruneStores, string> = {
+      jobs: "jobs", jobProgress: "jobs", idempotency: "idempotency", audit: "audit", outboxTable: "events", inbox: "events", workflowSignals: "workflows", workflowInstances: "workflows", temporal: "temporal",
+      sequence: "sequences", quota: "quotas", quotaReceipts: "quotas", approvals: "approvals", apiKeys: "machine-identity", webhookDeliveries: "webhooks", notifications: "notifications",
+    }
+    const missing = (domain: string) => new RegExp(`the domain ${domain} was not applied to this database\\. Fix: run \`xonava migrate apply --domains ${domain} --yes\``)
+
+    it("the erasure scrubs what is recorded and leaves the rest out", async () => {
+      const { exec, scrubber, tables } = harness()
+      const kept = ["schemaVersion", "governanceHolds", "governanceGate", "idempotencyAssertions"]
+      const names = Object.entries(tables).filter(([key]) => !kept.includes(key)).map(([, table]) => `{schema}${getTableName(table as Table)}`)
+      // SQLite drops one table a statement; the others refuse to drop a table that another one still refers to.
+      for (const list of harness().dialect === "d1" ? names : [names.join(", ")]) await exec(`DROP TABLE ${list}`)
+      const request = { tenantId: "t1", resources: [], terms: ["c1"] }
+      // Still recorded: the tables are gone, not deselected, so the erasure fails instead of passing over them.
+      await expect(scrubber.scrub(request)).rejects.toThrow(/does not exist/)
+      await exec("DELETE FROM {schema}xonava_schema_version WHERE migration_id NOT IN ('base', 'base/0001_baseline', 'legal-holds', 'legal-holds/0001_baseline')")
+      expect(await scrubber.scrub(request)).toEqual({})
+    })
+
+    it.each(Object.keys(domains) as (keyof PruneStores)[])("the %s prune names it", async (name) => {
+      await expect(harness().prunes[name]()).rejects.toThrow(missing(domains[name]))
+    })
+
+    it("a read and an atomic batch name it, and legal holds still work", async () => {
+      const { webhooks, persistence, holds } = harness()
+      await expect(webhooks.getDelivery("t1", "whd_1")).rejects.toThrow(missing("webhooks"))
+      await expect(persistence.executeSemanticAtomicBatch([deleteCommand({ entity: WEBHOOK_ENDPOINT_ENTITY, id: "whe_1", condition: Predicate.eq("tenantId", "t1") })])).rejects.toThrow(missing("webhooks"))
+      const hold = newLegalHold({ tenantId: "t1", target: { kind: "tenant" }, reason: "case 1", actorId: "u1" }, 0, { id: "hold-alone", at: new Date() })
+      await expect(holds.place(hold)).resolves.not.toThrow()
+    })
+  })
 }
