@@ -154,7 +154,7 @@ xonava openapi diff openapi.released.json openapi.json || echo "breaking API cha
 `xonava init` and `xonava generate entity` create files rather than act on a running application, so they take no `--config` and need no database.
 
 ```sh
-npx xonava init shop --database pg          # or mysql, or d1
+npx -p @xonava/adapters xonava init shop --database pg          # or mysql, or d1
 xonava generate entity invoices --field title:string --field paid:boolean --field amountCents:integer --dir shop
 ```
 
