@@ -214,7 +214,8 @@ describe("per-bundle memoisation does not change a decision", () => {
         expect(expected.allowed).toBe(evaluatePredicateTruth(record, buildActionScope({ bundle: warm, action: "read" }).filter) === true)
       }
     }
-  })
+  // Many generated cases: a second alone, longer when every package tests at once.
+  }, 60_000)
 
   it("computes a verified bundle's action policies and scope once, and never shares them across bundles or actions", async () => {
     const make = () => createAbacBundle({ provider: { resolve: async () => [policy("p1", "allow", 1, "status", "open")] }, mode: "tenant", moduleKey: "tenant.patients", context, catalog })
