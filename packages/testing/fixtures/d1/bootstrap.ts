@@ -1,5 +1,5 @@
 import type { FrameworkDomain } from "@xonava/adapters/migrate"
-import { readShippedMigrations } from "../domainFiles.js"
+import { readShippedMigrations, readSuiteTables } from "../domainFiles.js"
 import type { D1FixtureDatabase } from "./schema.js"
 
 /** The statements of one file, one per line (the D1 `exec` contract), without comments. */
@@ -10,4 +10,8 @@ export async function applyShippedD1Migrations(database: D1FixtureDatabase, doma
   for (const file of await readShippedMigrations("d1", domains)) for (const statement of d1MigrationStatements(file.sql)) await database.exec(statement)
 }
 
-export async function bootstrapD1Fixture(database: D1FixtureDatabase): Promise<void> { await applyShippedD1Migrations(database) }
+/** Every shipped table, and the tables of the suites. */
+export async function bootstrapD1Fixture(database: D1FixtureDatabase): Promise<void> {
+  await applyShippedD1Migrations(database)
+  for (const statement of d1MigrationStatements(await readSuiteTables("d1"))) await database.exec(statement)
+}

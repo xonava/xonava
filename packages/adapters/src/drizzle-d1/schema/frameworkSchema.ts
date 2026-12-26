@@ -7,18 +7,14 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The migrations of D1 (`migrations/d1/<domain>/<file>.sql`), as `<domain>/<file>`, in the order they are applied. Each file
  * records the domain first and its own id last. See `resolveFrameworkDomains` for choosing domains.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline", "reference/0001_baseline"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
  * lease, temporal and sequence stores use their names in their own SQL; the job, schedule, idempotency, audit, outbox and tag
  * generation stores take the `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and
- * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map). The reference migrations' fixture-only
- * tables (`framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`,
- * `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`) are not part of the framework schema.
- * The job progress table is `job_progress` (migration `0011`): the progress store fences its writes on the live claim of the `jobs` table.
- * The reference migration 0001 still creates the fixture tables `framework_j1_jobs` and `framework_job_progress` (a published migration never
- * drops a table); no store reads them any more, so the schema does not declare them.
+ * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map).
+ * The job progress table is `job_progress` (the `jobs` domain): the progress store fences its writes on the live claim of the `jobs` table.
  */
 export const D1_FRAMEWORK_TABLES = Object.freeze({
   workflows: "framework_workflows",
@@ -76,7 +72,7 @@ const KINDS = sql.raw("kind IN ('created','updated','deleted','restored')")
  * Drizzle definitions of the D1 framework tables, matching the reference migrations column for column (names, types, nullability,
  * defaults, keys, indexes, foreign keys and checks). Include the tables in your drizzle-kit schema to have drizzle-kit manage them.
  * Drizzle cannot declare triggers: the `framework_temporal_heads_initial` and `framework_temporal_heads_transition` triggers of
- * reference migration `0001` must be added with a custom drizzle-kit migration (copy them from the file).
+ * the `temporal` migration and the ownership trigger of the `idempotency` one must be added with a custom drizzle-kit migration (copy them from the file).
  */
 export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) {
   const names = resolveFrameworkTableNames("D1", D1_FRAMEWORK_TABLES, options.tables)

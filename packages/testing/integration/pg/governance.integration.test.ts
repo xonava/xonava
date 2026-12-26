@@ -14,16 +14,26 @@ import { createDrizzlePgNotificationStore, createDrizzlePgWebhookStore, register
 import { createMachineIdentity, createMachineIdentityStore } from "@xonava/core/machine-identity"
 import { WEBHOOK_DELIVERY_ENTITY, WEBHOOK_ENDPOINT_ENTITY } from "@xonava/core/webhooks"
 import { approvalRetentionPrune } from "@xonava/core/approval"
+import { createDrizzlePgAuditChain, createDrizzleScheduleStore, createPgLeaseStore } from "@xonava/adapters/drizzle-pg"
+import { createDbTagGenerationStore } from "@xonava/adapters/cache"
+import { registerTableUseTests, type TableUseStores } from "../shared/tableUses.js"
+import { inlineKeyring, inlineRecord, inlineSealer } from "../shared/auditInline.js"
+import { auditCommand, type SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { DAY, registerGovernancePruneTests, registerMissingDomainTests, type GovernancePruneHarness, type Tables } from "../shared/governancePrunes.js"
 
 const SCHEMA = "df_governance"
 const tables = createPgFrameworkSchema({ schema: SCHEMA })
+
+const LEASE_SCOPE = encodeExecutionScopeId({ kind: "tenant", tenantId: "t1" })
 
 describe("PostgreSQL legal holds", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 8 })
   const db = drizzle(pool)
   const session = createPgSession(db as never)
   let harness: GovernancePruneHarness
+  let stores: TableUseStores
+  let records = 0
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
     await applyShippedPgMigrations(pool, SCHEMA)
@@ -41,6 +51,21 @@ describe("PostgreSQL legal holds", () => {
     for (const [entity, table] of [[WEBHOOK_DELIVERY_ENTITY, tables.webhookDeliveries], [WEBHOOK_ENDPOINT_ENTITY, tables.webhookEndpoints]] as const) (registry as { register(...args: unknown[]): unknown }).register(entity, table, getTableColumns(table))
     const persistence = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never })
     const holdStore = createDrizzlePgLegalHoldStore(db as never, tables.governanceHolds)
+    const inline = createDrizzlePersistenceProvider({ db: db as never, registry: registry as never, auditTable: tables.auditRecords, auditSealer: inlineSealer, auditInline: { keyring: inlineKeyring, markers: tables.auditChainMarkers, heads: tables.auditChainHeads } } as never)
+    const deliveries = new PgAtomicRecordBackend<string, never>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => key })
+    const schedules = createDrizzleScheduleStore(session, { schedulesTable: tables.schedules, columnMap: { schedules: getTableColumns(tables.schedules) as never } })
+    stores = {
+      requests: createDrizzlePgGovernanceRequestStore(db as never, tables.governanceRequests), keys: createDrizzlePgSubjectKeyStore(db as never, tables.governanceSubjectKeys),
+      notifications: createDrizzlePgNotificationStore(db as never, tables), temporal: new DrizzlePgTemporalHistoryStore(pool, SCHEMA),
+      own: {
+        audit_chain_heads: () => (inline as unknown as SemanticAtomicBatchProvider).executeSemanticAtomicBatch([auditCommand(inlineRecord(`use-${++records}`, "t1"))]),
+        audit_chain_markers: () => createDrizzlePgAuditChain({ db, table: tables.auditRecords, markers: tables.auditChainMarkers, heads: tables.auditChainHeads, keyring: inlineKeyring }).verify(),
+        outbox_delivery_records: () => deliveries.prune({ state: "published", timeField: "publishedAt", ttlMs: DAY, limit: 1 }),
+        tag_generations: () => createDbTagGenerationStore({ db: db as never, table: tables.tagGenerations }).getTagGeneration("t"),
+        lease_records: () => createPgLeaseStore(pool, `${SCHEMA}.lease_records`).acquire({ scopeId: LEASE_SCOPE, namespace: "jobs", resourceId: `r${++records}` }, "w1", 1_000),
+        schedules: () => schedules.claimDueSchedules({ workerId: "w1", limit: 1, leaseDurationMs: 1_000 }),
+      },
+    }
     harness = {
       scrubber: createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(tables)),
       sealedScrubber: (fieldEncryption) => createDrizzlePgGovernanceScrubber(db, pgGovernanceScrubTables(tables), { fieldEncryption }),
@@ -74,5 +99,6 @@ describe("PostgreSQL legal holds", () => {
     beforeAll(async () => { await harness.reset() })
     registerGovernanceStoreContract(() => ({ holds: harness.holds, requests: createDrizzlePgGovernanceRequestStore(harness.db, tables.governanceRequests), keys: createDrizzlePgSubjectKeyStore(harness.db, tables.governanceSubjectKeys) }))
   })
+  registerTableUseTests(() => harness, () => stores)
   registerMissingDomainTests(() => harness)
 })

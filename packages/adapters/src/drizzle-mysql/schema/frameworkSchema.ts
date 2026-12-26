@@ -7,11 +7,11 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The migrations of MySQL (`migrations/mysql/<domain>/<file>.sql`), as `<domain>/<file>`, in the order they are applied. Each file
  * records the domain first and its own id last. See `resolveFrameworkDomains` for choosing domains.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline", "reference/0001_baseline"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
- * `tables` options). The reference migrations' sample `records` table is not part of the framework schema.
+ * `tables` options).
  */
 export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   temporalHeads: "temporal_heads",

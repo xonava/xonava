@@ -6,15 +6,13 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The migrations of PostgreSQL (`migrations/postgres/<domain>/<file>.sql`), as `<domain>/<file>`, in the order they are applied. Each file
  * records the domain first and its own id last. See `resolveFrameworkDomains` for choosing domains.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline", "reference/0001_baseline"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["base/0001_baseline", "legal-holds/0001_baseline", "governance/0001_baseline", "audit/0001_baseline", "idempotency/0001_baseline", "events/0001_baseline", "cache/0001_baseline", "leases/0001_baseline", "jobs/0001_baseline", "schedules/0001_baseline", "workflows/0001_baseline", "temporal/0001_baseline", "sequences/0001_baseline", "quotas/0001_baseline", "approvals/0001_baseline", "machine-identity/0001_baseline", "webhooks/0001_baseline", "notifications/0001_baseline"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
  * write with their own SQL use the names of the workflow, progress, record, lease, temporal and sequence tables; the job, schedule,
  * idempotency, audit, outbox and tag generation stores take these tables as Drizzle objects (`getTableColumns(table)` is their column
- * map). The reference migrations' fixture-only tables (`records`, `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
- * `finalizers`, `ev1_business_effects`, `j1_jobs`) are not part of the framework schema; the framework tables of the same purpose
- * (`idempotency_receipts`, `outbox_events`, `audit_records`, `tag_generations`) have other names so the two sets never collide.
+ * map).
  */
 export const PG_FRAMEWORK_TABLES = Object.freeze({
   workflows: "workflows",

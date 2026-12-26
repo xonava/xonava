@@ -128,11 +128,9 @@ Integration tests check them against the shipped migrations on every database. L
   (on D1 also `idempotency_assertions`, the table of the idempotency commit batch item; D1 job progress is the
   table `job_progress`, fenced on the live claim of `jobs`). The job, schedule, idempotency, audit, outbox and tag generation
   stores take these tables as Drizzle objects, so map them with `getTableColumns(xonavaJobs)` and so on; the
-  physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. The reference files'
-  fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
-  `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out; the framework tables of the same
-  purpose have other names on PostgreSQL and D1 (`idempotency_receipts`, `audit_records`, `outbox_events`,
-  `tag_generations`), so the two sets never collide. MySQL covers every table except the sample `records`.
+  physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. A database from 0.14 also has
+  tables that nothing uses any more; drizzle-kit would offer to drop them, so read
+  [Old tables you can drop](#old-tables-you-can-drop) first.
 - **The outbox table of every database has a `created_at` column** that the outbox table retention ages
   (`outbox_events` on PostgreSQL and D1, `outbox` on MySQL since `0012`), so retention targets the shipped table on all three.
 - **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
@@ -213,6 +211,26 @@ What else changed:
 | Scrub tables without the version table | `schemaVersion` is required; use `pgGovernanceScrubTables(schema)`, `mysqlGovernanceScrubTables(schema)` or `d1GovernanceScrubTables(schema)` |
 
 If you run the SQL files with your own tool, do the adoption with the migrator once, then point your tool at the new files.
+
+#### Old tables you can drop
+
+The files of 0.14 and older also created a few tables for the framework's own tests. The framework no longer uses them, and 0.15 no
+longer creates them. In an upgraded database they stay as they are, with their rows. `xonava migrate` does not check or
+report them. You can keep them. To remove them:
+
+1. Check that your own code does not use the table. The names are common ones, so be careful.
+2. Check that it is empty: `SELECT COUNT(*) FROM records;` must return `0`. If it has rows, they came from your code: keep the table.
+3. Drop it: `DROP TABLE records;`. This cannot be undone. Never add `CASCADE`.
+
+| Database | Tables that nothing uses |
+|---|---|
+| PostgreSQL | `records`, `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` |
+| MySQL | `records` |
+| D1 and libSQL | `framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`, `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`, `framework_job_progress`, `framework_j1_jobs`, `framework_workflow_signals_before_0008` |
+
+Only drop the names of **your** database. On MySQL the framework does use `idempotency`, `outbox`, `audit`, `cache_generations` and
+`leases`. On D1, drop `framework_job_progress` before `framework_j1_jobs`, and read
+[After upgrading past D1 0008](#after-upgrading-past-d1-0008) before you drop the old signal table; it can have rows.
 
 Then change what 0.15.0 breaks:
 

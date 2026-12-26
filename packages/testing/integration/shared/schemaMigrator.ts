@@ -29,6 +29,19 @@ export interface MigratorScenarioFixture {
 }
 
 const oldChain = (dialect: string, file: string): Promise<string> => readFile(fileURLToPath(new URL(`../../fixtures/${dialect}/old-chain/${file}`, import.meta.url)), "utf8")
+/**
+ * Tables the old chain created and no shipped store ever used. No domain creates them. A database of 0.14 keeps them, with their rows;
+ * the framework neither manages nor reports them.
+ */
+const RETIRED = {
+  postgres: ["audit", "cache_generations", "ev1_business_effects", "finalizers", "idempotency", "j1_jobs", "leases", "outbox", "records"],
+  mysql: ["records"],
+  d1: ["framework_audit", "framework_cache_generations", "framework_ev1_business_effects", "framework_finalizers", "framework_idempotency", "framework_j1_jobs", "framework_job_progress", "framework_leases", "framework_outbox", "framework_records", "framework_workflow_signals_before_0008"],
+} as const
+const RETIRED_KIND = { postgres: "r", mysql: "BASE TABLE", d1: "table" } as const
+/** The catalog entries of the retired tables. PostgreSQL and MySQL list an index with its table; SQLite lists it on its own. */
+const retiredEntries = (dialect: keyof typeof RETIRED): string[] =>
+  [...RETIRED[dialect].map((name) => `${RETIRED_KIND[dialect]} ${name}`), ...(dialect === "d1" ? ["index framework_records_tenant_idx"] : [])].sort()
 const QUOTA_RECORD = { postgres: "0025_quotas", mysql: "0027_quotas", d1: "0026_quotas" } as const
 const QUOTA_MIGRATION = "quotas/0001_baseline"
 
@@ -45,6 +58,9 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
   const pg = (f: MigratorScenarioFixture) => (f.dialect === "postgres" ? "framework_test." : "")
   const table = (f: MigratorScenarioFixture, name: string) => `${pg(f)}${f.dialect === "d1" ? "framework_" : ""}${name}`
   const recorded = async (f: MigratorScenarioFixture) => (await f.rows(`SELECT migration_id FROM ${pg(f)}xonava_schema_version`)).map((row) => String(row.migration_id)).sort()
+  const oldCatalog = async (f: MigratorScenarioFixture) => JSON.parse(await oldChain(f.dialect, "catalog.json")) as SchemaCatalog
+  /** What every domain together must create: the old chain's schema without the retired tables. */
+  const expectedCatalog = async (f: MigratorScenarioFixture): Promise<SchemaCatalog> => Object.fromEntries(Object.entries(await oldCatalog(f)).filter(([name]) => !retiredEntries(f.dialect).includes(name)))
   const idsOf = (f: MigratorScenarioFixture, domains: readonly string[]) => f.shipped.filter((id) => domains.includes(id.split("/")[0]!))
   /** Rows of 0.14 in the tables an application cannot lose, each with the columns that have no default. */
   const oldRows = (f: MigratorScenarioFixture): readonly (readonly [table: string, columns: string, values: string])[] => {
@@ -57,6 +73,9 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
       [`${pg(f)}${mysql ? "idempotency" : "idempotency_receipts"}`, `id, scope, ${mysql ? "`key`" : "key"}, fingerprint, token, status${d1 ? ", created_at" : ""}`, `'r1', 's1', 'k1', 'f1', 'token-1', 'completed'${d1 ? `, ${at}` : ""}`],
       [table(f, "governance_holds"), `id, tenant_id, scope_id, kind, reason, placed_by, ${d1 ? "placed_at_ms" : "placed_at"}`, `'hold-1', 't1', 's1', 'tenant', 'case 7', 'u1', ${at}`],
       [`${pg(f)}${mysql ? "audit" : "audit_records"}`, "id, created_at, action, resource_type, resource_id, actor_id, actor_type", `'a1', ${at}, 'order.create', 'order', 'o1', 'u1', 'user'`],
+      // Retired tables: nothing manages them, and their rows stay as well.
+      [table(f, "records"), `id, tenant_id, value${mysql ? ", name" : ""}`, `'old-1', 't1', '{"n":1}'${mysql ? ", 'kept'" : ""}`],
+      ...(mysql ? [] : [[table(f, "leases"), `lease_key, owner, fence, expires_at_ms`, "'l1', 'w1', 3, 5"]] as const),
       // D1 keeps the chain in the audit records alone.
       ...(d1 ? [] : [[`${pg(f)}audit_chain_heads`, "scope, seq, mac", "'t1', 9, 'mac-9'"]] as const),
     ]
@@ -74,7 +93,10 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
     expect(before).toMatchObject({ dialect: f.dialect, state: "uninitialised", canApply: true, unknown: [], pending: f.shipped })
     expect(before.domains).toEqual(FRAMEWORK_DOMAINS.map((name) => ({ name, selected: true, applied: false })))
     expect(await f.migrator().apply()).toEqual({ applied: true, state: "current", migrations: f.shipped, remaining: [] })
-    expect(await f.catalog()).toEqual(JSON.parse(await oldChain(f.dialect, "catalog.json")))
+    const catalog = await f.catalog()
+    expect(catalog).toEqual(await expectedCatalog(f))
+    // Nothing else is missing: what the old chain had and the domains do not create is the list above, word for word.
+    expect(Object.keys(await oldCatalog(f)).filter((name) => !(name in catalog)).sort()).toEqual(retiredEntries(f.dialect))
     const after = await f.migrator().status()
     expect(after).toMatchObject({ state: "current", pending: [], columns: { ok: true } })
     expect(after.domains.every((domain) => domain.applied && domain.selected)).toBe(true)
@@ -84,7 +106,7 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
 
   for (const domain of FRAMEWORK_DOMAINS) {
     scenario(`${domain} applies alone with what it needs, creates only those tables, and the full set can follow`, async (f) => {
-      const all = JSON.parse(await oldChain(f.dialect, "catalog.json")) as SchemaCatalog
+      const all = await expectedCatalog(f)
       const needed = resolveFrameworkDomains([domain])
       expect(await f.migrator([domain]).apply()).toEqual({ applied: true, state: "current", migrations: idsOf(f, needed), remaining: [] })
       const status = await f.migrator([domain]).status()
@@ -115,7 +137,7 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
       expect(Object.values(data).map((rows) => rows.length)).toEqual(oldRows(f).map(() => 1))
       const result = await f.migrator().apply()
       expect(result).toMatchObject({ applied: true, state: "current", migrations: quotas ? [] : [QUOTA_MIGRATION], remaining: [], adopted: FRAMEWORK_DOMAINS.filter((domain) => quotas || domain !== "quotas") })
-      expect(await f.catalog()).toEqual(JSON.parse(await oldChain(f.dialect, "catalog.json")))
+      expect(await f.catalog()).toEqual(await oldCatalog(f))
       expect(await dataOf(f)).toEqual(data)
       expect(await recorded(f)).toEqual([...legacy, ...FRAMEWORK_DOMAINS, ...f.shipped].sort())
       expect(await f.migrator().status()).toMatchObject({ state: "current", unknown: [], columns: { ok: true } })
@@ -129,6 +151,24 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
     expect(await f.migrator(["jobs"]).apply()).toMatchObject({ applied: true, migrations: [], adopted: FRAMEWORK_DOMAINS.filter((domain) => domain !== "quotas") })
     expect(await f.catalog()).toEqual(catalog)
     expect(await f.migrator().status()).toMatchObject({ state: "pending", pending: [QUOTA_MIGRATION] })
+  })
+
+  scenario("the retired tables of an old database are neither reported nor needed: it works the same once they are dropped", async (f) => {
+    await loadOldChain(f, false)
+    const drop = [...RETIRED[f.dialect]].sort((a, b) => Number(b === "framework_job_progress") - Number(a === "framework_job_progress")).map((name) => `DROP TABLE ${pg(f)}${name};`).join("\n")
+    const before = JSON.stringify({ ...(await f.migrator().status()), domains: [] })
+    for (const name of RETIRED[f.dialect]) expect(before).not.toContain(`"${name}"`)
+    await f.migrator().apply()
+    await f.run(drop)
+    expect(await f.migrator().status()).toMatchObject({ state: "current", unknown: [], columns: { ok: true } })
+    expect(await f.catalog()).toEqual(await expectedCatalog(f))
+  })
+
+  scenario("tables under the retired names are the application's own: they hold up nothing", async (f) => {
+    if (f.dialect === "postgres") await f.run("CREATE SCHEMA IF NOT EXISTS framework_test;")
+    for (const name of RETIRED[f.dialect]) await f.run(`CREATE TABLE ${pg(f)}${name} (mine INTEGER);`)
+    expect(await f.migrator().status()).toMatchObject({ state: "uninitialised", canApply: true })
+    expect(await f.migrator().apply()).toMatchObject({ applied: true, state: "current", migrations: f.shipped })
   })
 
   const changes: readonly (readonly [string, (f: MigratorScenarioFixture) => string, RegExp])[] = [
@@ -179,7 +219,7 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
     expect(result).toMatchObject({ applied: false, reason: "MIGRATION_FAILED", failed: { id: failing }, migrations: f.shipped.slice(0, index), remaining: f.shipped.slice(index) })
     expect(await f.migrator().status()).toMatchObject({ state: "pending", canApply: true, pending: f.shipped.slice(index) })
     expect(await f.migrator().apply()).toMatchObject({ applied: true, migrations: f.shipped.slice(index) })
-    expect(await f.catalog()).toEqual(JSON.parse(await oldChain(f.dialect, "catalog.json")))
+    expect(await f.catalog()).toEqual(await expectedCatalog(f))
   })
 
   scenario("a failure in the very first file leaves a database the next run completes", async (f) => {

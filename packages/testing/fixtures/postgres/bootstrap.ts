@@ -1,5 +1,5 @@
 import type { FrameworkDomain } from "@xonava/adapters/migrate"
-import { readShippedMigrations } from "../domainFiles.js"
+import { readShippedMigrations, readSuiteTables } from "../domainFiles.js"
 import { POSTGRES_FIXTURE_SCHEMA } from "./schema.js"
 
 export interface PgFixtureClient { query(sql: string): Promise<unknown> }
@@ -9,4 +9,8 @@ export async function applyShippedPgMigrations(client: PgFixtureClient, schema: 
   for (const file of await readShippedMigrations("postgres", domains)) await client.query(file.sql.replaceAll(POSTGRES_FIXTURE_SCHEMA, schema))
 }
 
-export async function bootstrapPostgresFixture(client: PgFixtureClient): Promise<void> { await applyShippedPgMigrations(client) }
+/** Every shipped table, and the tables of the suites. */
+export async function bootstrapPostgresFixture(client: PgFixtureClient): Promise<void> {
+  await applyShippedPgMigrations(client)
+  await client.query(await readSuiteTables("postgres"))
+}

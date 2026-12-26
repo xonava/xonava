@@ -4,8 +4,7 @@ import {createDrizzleMySqlIdempotencyStore,createDrizzleMySqlPersistenceProvider
 import {mysqlIdempotency,mysqlRecords} from "../../fixtures/mysql/schema.js"
 import {openMySqlFixture,useOnlyMySqlDomains} from "./database.js"
 
-// `reference` holds the records table these tests write their business rows to.
-useOnlyMySqlDomains(["idempotency", "reference"])
+useOnlyMySqlDomains(["idempotency"])
 
 interface RecordRow{id:string;tenantId:string;name:string;version:number;value:unknown}
 const entity:VersionedEntityDescriptor<RecordRow>={name:"records",primaryKey:"id",versionField:"version",tenantField:"tenantId",fields:{id:{type:"string"},tenantId:{type:"string"},name:{type:"string"},version:{type:"number"},value:{type:"json"}}}

@@ -24,8 +24,6 @@ const DEPENDENCIES = {
   "machine-identity": ["legal-holds"],
   webhooks: ["legal-holds"],
   notifications: ["legal-holds"],
-  /** Tables no shipped store uses (the framework's own tests and examples write to them). */
-  reference: ["workflows"],
 } as const
 
 export type FrameworkDomain = keyof typeof DEPENDENCIES
@@ -84,7 +82,6 @@ const TABLES: Readonly<Record<FrameworkDatabase, Readonly<Record<FrameworkDomain
     "machine-identity": ["api_keys", "machine_identity_claims", "service_accounts"],
     webhooks: ["webhook_deliveries", "webhook_endpoints"],
     notifications: ["framework_notification_preferences", "framework_notifications"],
-    reference: ["audit", "cache_generations", "ev1_business_effects", "finalizers", "idempotency", "j1_jobs", "leases", "outbox", "records"],
   },
   mysql: {
     base: ["xonava_schema_version"],
@@ -105,7 +102,6 @@ const TABLES: Readonly<Record<FrameworkDatabase, Readonly<Record<FrameworkDomain
     "machine-identity": ["api_keys", "machine_identity_claims", "service_accounts"],
     webhooks: ["webhook_deliveries", "webhook_endpoints"],
     notifications: ["framework_notification_preferences", "framework_notifications"],
-    reference: ["records"],
   },
   d1: {
     // Every atomic batch on D1 writes its guard rows here, whatever domain it is about.
@@ -127,7 +123,6 @@ const TABLES: Readonly<Record<FrameworkDatabase, Readonly<Record<FrameworkDomain
     "machine-identity": ["api_keys", "machine_identity_claims", "service_accounts"],
     webhooks: ["webhook_deliveries", "webhook_endpoints"],
     notifications: ["framework_notification_preferences", "framework_notifications"],
-    reference: ["framework_audit", "framework_cache_generations", "framework_ev1_business_effects", "framework_finalizers", "framework_idempotency", "framework_j1_jobs", "framework_job_progress", "framework_leases", "framework_outbox", "framework_records", "framework_workflow_signals_before_0008"],
   },
 }
 
