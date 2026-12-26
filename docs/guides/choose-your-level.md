@@ -140,6 +140,7 @@ Here you write the handler. The parts do one job each and know nothing of each o
 | `entities` | none | `name: { definition, path }` for each entity |
 | `entities.<name>.path` | required | Starts with `/`, no parameters: `/orders` |
 | `entities.<name>.publicRoutes` | none | `list`, `detail`: open to everyone. The entity must declare `publicRead` |
+| `runtime.defaults` | none | Cache, rate limit, page and query settings for all entities. An entity overrides each value. See [Settings](../reference/settings.md) |
 | `entities.<name>.update`, `.pagination` | none | As in the runtime of `CRUD()`, for this entity |
 | `entities.<name>.examples` | none | Examples for the API document |
 | `reads` | none | `name:` what `defineRead` returned |
