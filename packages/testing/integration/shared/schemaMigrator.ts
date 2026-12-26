@@ -46,11 +46,27 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
   const table = (f: MigratorScenarioFixture, name: string) => `${pg(f)}${f.dialect === "d1" ? "framework_" : ""}${name}`
   const recorded = async (f: MigratorScenarioFixture) => (await f.rows(`SELECT migration_id FROM ${pg(f)}xonava_schema_version`)).map((row) => String(row.migration_id)).sort()
   const idsOf = (f: MigratorScenarioFixture, domains: readonly string[]) => f.shipped.filter((id) => domains.includes(id.split("/")[0]!))
+  /** Rows of 0.14 in the tables an application cannot lose, each with the columns that have no default. */
+  const oldRows = (f: MigratorScenarioFixture): readonly (readonly [table: string, columns: string, values: string])[] => {
+    const d1 = f.dialect === "d1"
+    const at = d1 ? "1700000000000" : "'2026-01-02 03:04:05'"
+    const mysql = f.dialect === "mysql"
+    return [
+      [table(f, "sequences"), "scope_id, name, period, value", "'t1', 'invoice', '2026', 41"],
+      [`${pg(f)}jobs`, `id, job_type, job_version, scope, tenant_id, payload, status, run_at, idempotency_scope, ${mysql ? "`idempotency_key`" : "idempotency_key"}, fingerprint${d1 ? ", created_at" : ""}`, `'job-1', 'mail', 1, 'tenant', 't1', '{"to":1}', 'queued', ${at}, 's1', 'k1', 'f1'${d1 ? `, ${at}` : ""}`],
+      [`${pg(f)}${mysql ? "idempotency" : "idempotency_receipts"}`, `id, scope, ${mysql ? "`key`" : "key"}, fingerprint, token, status${d1 ? ", created_at" : ""}`, `'r1', 's1', 'k1', 'f1', 'token-1', 'completed'${d1 ? `, ${at}` : ""}`],
+      [table(f, "governance_holds"), `id, tenant_id, scope_id, kind, reason, placed_by, ${d1 ? "placed_at_ms" : "placed_at"}`, `'hold-1', 't1', 's1', 'tenant', 'case 7', 'u1', ${at}`],
+      [`${pg(f)}${mysql ? "audit" : "audit_records"}`, "id, created_at, action, resource_type, resource_id, actor_id, actor_type", `'a1', ${at}, 'order.create', 'order', 'o1', 'u1', 'user'`],
+      // D1 keeps the chain in the audit records alone.
+      ...(d1 ? [] : [[`${pg(f)}audit_chain_heads`, "scope, seq, mac", "'t1', 9, 'mac-9'"]] as const),
+    ]
+  }
+  const dataOf = async (f: MigratorScenarioFixture) => Object.fromEntries(await Promise.all(oldRows(f).map(async ([name]) => [name, await f.rows(`SELECT * FROM ${name}`)] as const)))
   /** The database the old chain leaves: with the quota tables of the first 0.15 builds, or without, as 0.14 did. */
   const loadOldChain = async (f: MigratorScenarioFixture, quotas: boolean) => {
     await f.run(await oldChain(f.dialect, "schema.sql"))
     if (!quotas) await f.run(`DROP TABLE ${table(f, "quota_windows")};\nDROP TABLE ${table(f, "quota_receipts")};\nDELETE FROM ${pg(f)}xonava_schema_version WHERE migration_id = '${QUOTA_RECORD[f.dialect]}';`)
-    await f.run(`INSERT INTO ${table(f, "sequences")} (scope_id, name, period, value) VALUES ('t1', 'invoice', '2026', 41);`)
+    for (const [name, columns, values] of oldRows(f)) await f.run(`INSERT INTO ${name} (${columns}) VALUES (${values});`)
   }
 
   scenario("all domains together leave exactly the schema the old migration chain left", async (f) => {
@@ -95,10 +111,12 @@ export function defineSchemaMigratorScenarios(open: () => Promise<MigratorScenar
       const before = await f.migrator().status()
       expect(before).toMatchObject({ state: "adoptable", canApply: true, unknown: [], pending: quotas ? [] : [QUOTA_MIGRATION] })
       const legacy = await recorded(f)
+      const data = await dataOf(f)
+      expect(Object.values(data).map((rows) => rows.length)).toEqual(oldRows(f).map(() => 1))
       const result = await f.migrator().apply()
       expect(result).toMatchObject({ applied: true, state: "current", migrations: quotas ? [] : [QUOTA_MIGRATION], remaining: [], adopted: FRAMEWORK_DOMAINS.filter((domain) => quotas || domain !== "quotas") })
       expect(await f.catalog()).toEqual(JSON.parse(await oldChain(f.dialect, "catalog.json")))
-      expect((await f.rows(`SELECT value FROM ${table(f, "sequences")}`)).map((row) => Number(row.value))).toEqual([41])
+      expect(await dataOf(f)).toEqual(data)
       expect(await recorded(f)).toEqual([...legacy, ...FRAMEWORK_DOMAINS, ...f.shipped].sort())
       expect(await f.migrator().status()).toMatchObject({ state: "current", unknown: [], columns: { ok: true } })
       expect(await f.migrator().apply()).toEqual({ applied: true, state: "current", migrations: [], remaining: [] })
