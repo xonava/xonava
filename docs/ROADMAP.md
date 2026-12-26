@@ -252,7 +252,7 @@ Status: 0.10 released (2026-12-22); 0.11 released (2026-12-24). Each release is 
 
 ## 0.12 to 0.14 — Complete the base, then live updates
 
-Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 released (2026-12-25); 0.14 released (2026-12-25).
+Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.13 released (2026-12-25); 0.14 released (2026-12-25); 0.15 released (2026-12-26).
 
 - **0.12, no gaps in the base.**
   - **Observability.** One trace from the HTTP request through the outbox, jobs, workflows and schedules; metrics
@@ -282,7 +282,7 @@ Status: 0.12 released (2026-12-24, [plan](plans/0.12-complete-the-base.md)); 0.1
     connection stops receiving data when the permission behind it ends. Notifications and live queries are built on it.
   - **Notifications, live queries and a libSQL adapter.**
 
-- **0.15, one structure, three ways in** ([plan](plans/0.15-one-structure-three-ways-in.md)), planned. The whole framework in one
+- **0.15, one structure, three ways in** ([plan](plans/0.15-one-structure-three-ways-in.md)), released. The whole framework in one
   call, a read and a mutation wrapper for single endpoints, or one domain alone, all over the same core rules.
 
 Decided against for the core, because they are one application's business rules: money and exchange rates, organisation

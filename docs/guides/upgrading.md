@@ -247,6 +247,22 @@ Then change what 0.15.0 breaks:
 
 The keys of the rate limits changed, so running counters start again once.
 
+**If you call the migrators or schema checks from code:**
+
+| Before | Now |
+|--------|-----|
+| `migrations/<database>/0001_framework.sql` and later files | `migrations/<database>/<domain>/0001_baseline.sql` |
+| `requiredMigrations` on a schema check | `domains` |
+| `requiredFrameworkMigrations`, `assertAppliedFrameworkMigrations` | Removed. Use the schema check of your database with `domains` |
+| `status(io?)`, `apply(io?)` | `status(request?, io?)`, `apply(request?, io?)` |
+| `D1_DEFERRED_TABLES`, `applicableD1Statements` | Removed. Every file creates what it uses |
+| Your own list of tables for erasure | `pgGovernanceScrubTables(schema)`, `mysqlGovernanceScrubTables(schema)` or `d1GovernanceScrubTables(schema)` |
+| `D1AtomicDatabase.batch<T>()` | `batch()`, which returns `D1Result[]` |
+
+**Removed because nothing needed them:** the `debug` option of `CacheService` (it did nothing), `assertEntityQueryLimits`,
+`assertOffsetPaginationSettings`, `resolveLiveSettings`, `DEFAULT_MAX_FILTER_VALUE_BYTES`, `DEFAULT_MAX_SORT_KEYS`, and the helper
+types that `createFrameworkWriteHandler` exported. `DEFAULT_WEBHOOK_TOLERANCE_SECONDS` is now `DEFAULT_WEBHOOK_TOLERANCE_MS`.
+
 **Settings have one name each.** A time ends in `Ms`, a size ends in `Bytes`, a limit starts with `max`. Rename:
 
 | Where | Before | Now |
