@@ -22,8 +22,8 @@
       "GUARANTEE_CERTIFICATE_SET_SCHEMA_VERSION": "format: wire format; readers of stored or exported data check this version"
     },
     "packages/core/src/bulk/cleanupJob.ts": {
-      "DEFAULT_MAX_ATTEMPTS": "default: BulkCleanupJobOptions.maxAttempts 1..",
-      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkCleanupJobOptions.timeoutMs 1..",
+      "DEFAULT_MAX_ATTEMPTS": "ceiling: BulkCleanupJobOptions.maxAttempts 1..1000",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkCleanupJobOptions.timeoutMs 1..2147483647",
       "BULK_CLEANUP_RECHECK_MS": "format: algorithm; files of a running job are looked at again later; the wait changes no result",
       "MAX_CLEANUP_DELAY_MS": "format: algorithm; a cleanup of a far deadline wakes up once a day and waits again",
       "DELETE_CHUNK": "format: algorithm; files deleted side by side; a larger group only makes one step longer"
@@ -41,12 +41,12 @@
       "MAX_BULK_PARTS": "format: algorithm; a checkpoint lists every part, so an export with more rows gets larger parts instead"
     },
     "packages/core/src/bulk/exportJob.ts": {
-      "DEFAULT_MAX_ATTEMPTS": "default: BulkExportJobOptions.maxAttempts 1..",
-      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkExportJobOptions.timeoutMs 1.."
+      "DEFAULT_MAX_ATTEMPTS": "ceiling: BulkExportJobOptions.maxAttempts 1..1000",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkExportJobOptions.timeoutMs 1..2147483647"
     },
     "packages/core/src/bulk/importJob.ts": {
-      "DEFAULT_MAX_ATTEMPTS": "default: BulkImportJobOptions.maxAttempts 1..",
-      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkImportJobOptions.timeoutMs 1.."
+      "DEFAULT_MAX_ATTEMPTS": "ceiling: BulkImportJobOptions.maxAttempts 1..1000",
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkImportJobOptions.timeoutMs 1..2147483647"
     },
     "packages/core/src/bulk/parse.ts": {
       "DEFAULT_BULK_PARSE_LIMITS": "format: algorithm; the defaults of the bare parser; an import passes its own maxBytes and maxRowBytes",
@@ -270,8 +270,8 @@
       "MAX_STORED_SCHEDULE_PAYLOAD_BYTES": "format: security bound; every shipped store can hold this much, and a worker reads it into memory"
     },
     "packages/core/src/execution/shutdown.ts": {
-      "DEFAULT_DRAIN_TIMEOUT_MS": "default: ShutdownOptions.drainTimeoutMs 0..",
-      "DEFAULT_STEP_TIMEOUT_MS": "default: ShutdownOptions.releaseTimeoutMs 0.., ShutdownOptions.flushTimeoutMs 0.., ShutdownOptions.closeTimeoutMs 0.."
+      "DEFAULT_DRAIN_TIMEOUT_MS": "default: ShutdownOptions.drainTimeoutMs 0..2147483647",
+      "DEFAULT_STEP_TIMEOUT_MS": "default: ShutdownOptions.releaseTimeoutMs 0..2147483647, ShutdownOptions.flushTimeoutMs 0..2147483647, ShutdownOptions.closeTimeoutMs 0..2147483647"
     },
     "packages/core/src/execution/types.ts": {
       "JOB_MAX_ATTEMPTS_FROM_DEFINITION": "format: column width; the stored mark for \"use the attempts of the job definition\"",
@@ -599,7 +599,7 @@
       "WORKFLOW_MODEL_VERSION": "format: wire format; readers of stored or exported data check this version"
     },
     "packages/adapters/src/bulk/index.ts": {
-      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkRuntime.timeoutMs 1.."
+      "DEFAULT_JOB_TIMEOUT_MS": "default: BulkRuntime.timeoutMs 1..2147483647"
     },
     "packages/adapters/src/bulk/target.ts": {
       "DEFAULT_KEYSET_PAGE_SIZE": "default: createBulkPorts().pageSize 1..100"
@@ -633,7 +633,7 @@
       "ACQUIRE_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
     },
     "packages/adapters/src/drizzle-d1/drizzleJobStore.ts": {
-      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..10000",
       "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleJobStoreConfig.deadLetterSweepLimit 1..1000"
     },
     "packages/adapters/src/drizzle-d1/drizzleOutboxSink.ts": {
@@ -657,7 +657,7 @@
       "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
     },
     "packages/adapters/src/drizzle-mysql/drizzleJobStore.ts": {
-      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..10000",
       "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleMySqlJobStoreOptions.deadLetterSweepLimit 1..1000",
       "PRUNE_DEADLOCK_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict",
       "LOCK_CONFLICT_RETRIES": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
@@ -676,14 +676,11 @@
       "MAX_RETRY_DELAY_MS": "format: algorithm; a short random wait, so transactions that collided do not start again together",
       "LOCK_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
     },
-    "packages/adapters/src/drizzle-mysql/mysqlUtils.ts": {
-      "MAX_MYSQL_TRANSACTION_TIMEOUT_MS": "format: range end; TransactionOptions.timeoutMs"
-    },
     "packages/adapters/src/drizzle-pg/drizzleIdempotencyStore.ts": {
       "ACQUIRE_ATTEMPTS": "format: algorithm; a lost race is tried again at once; more tries hide a real conflict"
     },
     "packages/adapters/src/drizzle-pg/drizzleJobStore.ts": {
-      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..",
+      "DEFAULT_LIST_LIMIT": "default: FindPendingArgs.limit 1..10000",
       "DEFAULT_DEAD_LETTER_SWEEP_LIMIT": "default: DrizzleJobStoreConfig.deadLetterSweepLimit 1..1000"
     },
     "packages/adapters/src/drizzle-pg/drizzleWorkflowStore.ts": {
@@ -745,7 +742,7 @@
       "DEFAULT_DELIVERY_CHECK_CONCURRENCY": "default: OutboxTableRetentionOptions.deliveryCheckConcurrency 1..256"
     },
     "packages/adapters/src/drizzle-shared/pagination.ts": {
-      "DEFAULT_PAGE_SIZE": "default: OffsetPaginationPlan.pageSize 1..DEFAULT_MAX_PAGE_SIZE",
+      "DEFAULT_PAGE_SIZE": "default: OffsetPaginationPlan.pageSize 1..",
       "DEFAULT_MAX_PAGE_SIZE": "default: DrizzlePersistenceProviderArgs.limits.maxPageSize 1.., PgProviderArgs.limits.maxPageSize 1.., DrizzleMySqlPersistenceProviderArgs.limits.maxPageSize 1.."
     },
     "packages/adapters/src/drizzle-shared/predicateCompiler.ts": {
@@ -838,8 +835,8 @@
       "DEFAULT_LOCK_TTL_MS": "default: D1SchemaMigratorOptions.lockTtlMs 1..86400000"
     },
     "packages/adapters/src/node/index.ts": {
-      "DEFAULT_FORCE_EXIT_MS": "default: ShutdownSignalOptions.forceExitMs 0..",
-      "DEFAULT_EXIT_AFTER_MS": "default: ShutdownSignalOptions.exitAfterMs 0.."
+      "DEFAULT_FORCE_EXIT_MS": "default: ShutdownSignalOptions.forceExitMs 0..2147483647",
+      "DEFAULT_EXIT_AFTER_MS": "default: ShutdownSignalOptions.exitAfterMs 0..2147483647"
     },
     "packages/adapters/src/node/webhookTransport.ts": {
       "MAX_HEADER_BYTES": "format: security bound; the receiver is chosen by a tenant; larger headers fail the attempt"

@@ -514,7 +514,7 @@ function oracleValid(d: PolicyDraft): boolean {
   if (p.timeoutMs !== undefined && !(posInt(p.timeoutMs) && (p.timeoutMs as number) <= MAX_BACKOFF_DELAY_MS)) return false
   if (p.retry !== undefined) {
     if (!posInt(p.retry.maxAttempts) || (p.retry.maxAttempts as number) > MAX_BACKOFF_ATTEMPTS) return false
-    if (p.retry.backoffMs !== undefined && !posInt(p.retry.backoffMs)) return false
+    if (p.retry.backoffMs !== undefined && !(posInt(p.retry.backoffMs) && (p.retry.backoffMs as number) <= MAX_BACKOFF_DELAY_MS)) return false
   }
   if (p.circuitBreaker !== undefined && !(posInt(p.circuitBreaker.failureThreshold) && posInt(p.circuitBreaker.resetAfterMs))) return false
   if (p.bulkhead !== undefined) {

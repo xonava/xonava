@@ -1,3 +1,4 @@
+import { resolveNumberSetting } from "../domain/settings"
 import type { TraceContext } from "../telemetry/tracing"
 import { JobIdempotencyConflictError, type JobDefinition, type JobExecutionScope, type JobRequester, type JobResult, type JobScope, type JobStore } from "../execution/types"
 import type { ObjectStore } from "../object-store/objectStore"
@@ -85,10 +86,10 @@ export function createBulkCleanupJob(options: BulkCleanupJobOptions): JobDefinit
     type: bulkCleanupJobType(moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+    maxAttempts: resolveNumberSetting("Bulk cleanup maxAttempts", { default: DEFAULT_MAX_ATTEMPTS, min: 1, max: 1_000 }, options.maxAttempts),
     retryDelayMs: 60_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
+    timeoutMs: resolveNumberSetting("Bulk cleanup timeoutMs", { default: DEFAULT_JOB_TIMEOUT_MS, min: 1, max: 2_147_483_647 }, options.timeoutMs),
     decodePayload(input) {
       const payload = input as BulkCleanupPayload
       if (payload?.moduleKey !== moduleKey || (payload.of !== "upload" && payload.of !== "export") || typeof payload.prefix !== "string" || !payload.prefix.startsWith("bulk/") || !Number.isSafeInteger(payload.round)) {

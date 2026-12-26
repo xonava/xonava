@@ -12,7 +12,8 @@ import { MySqlTagGenerationStore } from "../mysqlTagGenerationStore"
 import { createMySqlInboxStore, createMySqlLeaseStore, createMySqlOutboxStore, MySqlAtomicLeaseBackend, MySqlAtomicRecordBackend } from "../mysqlAtomicBackends"
 import { assertMySqlBinaryCollation } from "../mysqlPredicate"
 import { mysqlIdentifier, mysqlQualifiedTable, resolveMySqlTableNames, resolveMySqlTables } from "../mysqlIdentifiers"
-import { getMySqlAffectedRows, validateMySqlConstraintMap, validateMySqlTransactionTimeout } from "../mysqlUtils"
+import { getMySqlAffectedRows, validateMySqlConstraintMap } from "../mysqlUtils"
+import { validateTransactionTimeout } from "../../drizzle-shared/transactionOutcome"
 import { renderSql } from "../../__tests__/support/scriptedDb"
 import { fingerprintOutboxRecord } from "../../drizzle-shared/outbox"
 import { createScriptedDb } from "../../__tests__/support/scriptedDb"
@@ -540,11 +541,11 @@ describe("MySQL utilities", () => {
   })
 
   it("validates transaction timeouts at their boundaries with the exact message", () => {
-    const message = "MySQL transaction timeoutMs must be an integer from 1 to 2147483647"
-    expect(validateMySqlTransactionTimeout(1)).toBe(1)
-    expect(validateMySqlTransactionTimeout(2147483647)).toBe(2147483647)
+    const message = "Transaction timeoutMs must be an integer from 1 to 2147483647. Fix: pass whole milliseconds, or leave it out."
+    expect(validateTransactionTimeout(1)).toBe(1)
+    expect(validateTransactionTimeout(2147483647)).toBe(2147483647)
     for (const bad of [0, -1, 1.5, Number.NaN, 2147483648, 2 ** 53, "5", null, {}]) {
-      expect(() => validateMySqlTransactionTimeout(bad)).toThrow(new ConfigurationError(message))
+      expect(() => validateTransactionTimeout(bad)).toThrow(new ConfigurationError(message))
     }
   })
 

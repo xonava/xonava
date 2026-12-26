@@ -1,4 +1,4 @@
-import { FrameworkCoreError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
+import { ConfigurationError, FrameworkCoreError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
 import { assertIoActive, type IoContext } from "@xonava/core/operation"
 import { classifyPersistenceFailure, normalizeDrizzleError, type DrizzleDialect } from "./errors"
 
@@ -58,6 +58,13 @@ export function transactionTimeoutError(dialect: DrizzleDialect, providerCode: s
 
 /** Largest statement timeout accepted, in milliseconds (PostgreSQL limit is INT_MAX). */
 export const MAX_STATEMENT_TIMEOUT_MS = 2_147_483_647
+
+/** `TransactionOptions.timeoutMs`, or a refusal: a value that would be rounded or cut off is a mistake of the caller. */
+export function validateTransactionTimeout(timeoutMs: unknown): number | undefined {
+  if (timeoutMs === undefined) return undefined
+  if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_STATEMENT_TIMEOUT_MS) throw new ConfigurationError(`Transaction timeoutMs must be an integer from 1 to ${MAX_STATEMENT_TIMEOUT_MS}. Fix: pass whole milliseconds, or leave it out.`)
+  return timeoutMs
+}
 
 export function statementTimeoutMs(timeoutMs: number | undefined): number | undefined {
   if (timeoutMs === undefined) return undefined

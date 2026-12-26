@@ -18,7 +18,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import type { IoContext } from "@xonava/core/operation"
 import { sql } from "drizzle-orm"
 import { pgRawDatabases, pgSessions } from "./pgSessions"
-import { assertTransactionIoActive, classifyTransactionFailure, effectiveTransactionTimeoutMs, statementTimeoutMs } from "../drizzle-shared/transactionOutcome"
+import { assertTransactionIoActive, classifyTransactionFailure, effectiveTransactionTimeoutMs, statementTimeoutMs, validateTransactionTimeout } from "../drizzle-shared/transactionOutcome"
 import { createPgSession, type PgDatabaseLike } from "./pgSession"
 import { applySemanticCommands, validateSemanticCommands } from "../drizzle-shared/semanticBatch"
 import { createPgSemanticDialect, type PgSemanticBatchTables } from "./pgSemanticBatch"
@@ -208,7 +208,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
       // An aborted or expired io never opens a transaction. In flight the database enforces the deadline (statement_timeout);
       // node-postgres has no cheap way to cancel a running statement on a signal, so an abort is honoured at the next call.
       assertTransactionIoActive(options?.io)
-      const timeoutMs = statementTimeoutMs(effectiveTransactionTimeoutMs(options?.timeoutMs, options?.io))
+      const timeoutMs = statementTimeoutMs(effectiveTransactionTimeoutMs(validateTransactionTimeout(options?.timeoutMs), options?.io))
       let callbackCompleted = false
       try {
         return await args.db.transaction(async (tx) => {

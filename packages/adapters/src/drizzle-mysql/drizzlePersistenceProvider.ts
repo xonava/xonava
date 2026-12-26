@@ -6,7 +6,7 @@ import { resolveMemberships, type ResolvedMemberships } from "../drizzle-shared/
 import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
 import {getTableConfig} from "drizzle-orm/mysql-core"
 import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
-import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
+import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError,validateTransactionTimeout} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import {mySqlSessions,mySqlTransactionScopes} from "./mysqlSessions"
@@ -20,7 +20,7 @@ import { runDrizzleSavepoint } from "../drizzle-shared/savepoint"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
 import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
-import {validateMySqlConstraintMap,validateMySqlTransactionTimeout} from "./mysqlUtils"
+import {validateMySqlConstraintMap} from "./mysqlUtils"
 import {applySemanticCommands,validateSemanticCommands} from "../drizzle-shared/semanticBatch"
 import {createMySqlSemanticDialect,type MySqlSemanticBatchTables} from "./mysqlSemanticBatch"
 
@@ -190,7 +190,7 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
       // same KILL QUERY watchdog the deadline does; both need the watchdog, so a provider without a kill pool checks io only here.
       const io=options?.io
       assertTransactionIoActive(io)
-      const timeoutMs=effectiveTransactionTimeoutMs(validateMySqlTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
+      const timeoutMs=effectiveTransactionTimeoutMs(validateTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
       const deadlineAt=timeoutMs===undefined?undefined:Date.now()+timeoutMs
       const config={...(options?.isolationLevel?{isolationLevel:options.isolationLevel}:{}),...(options?.accessMode?{accessMode:options.accessMode}:{})}
       let callbackCompleted=false

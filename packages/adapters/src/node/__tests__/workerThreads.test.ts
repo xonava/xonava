@@ -6,6 +6,7 @@ import { createShutdownCoordinator } from "@xonava/core/execution"
 import { withTestAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
 import type { NumberSettingRule } from "@xonava/core/domain"
 import { WORKER_THREAD_POOL_RULES, createWorkerThreadPool, threadedJob, ThreadJobError, type ThreadedJobOptions, type WorkerThreadPool, type WorkerThreadPoolOptions } from "../workerThreads"
+import { respawnDelayMs } from "../respawnDelay"
 
 const MODULE = new URL("./fixtures/tasks.mjs", import.meta.url)
 const pools: WorkerThreadPool[] = []
@@ -307,6 +308,25 @@ describe("worker thread pool", () => {
     await expect(threads.run("throwUncopyable", null)).rejects.toMatchObject({ reason: "task" })
     await expect(threads.run("returnFunction", null)).rejects.toMatchObject({ reason: "output", kind: "permanent" })
   })
+
+  it("doubles the wait with each crash in a row, up to the longest", () => {
+    expect([0, 1, 2, 3, 4, 5, 6, 60].map((crashes) => respawnDelayMs(crashes, 100, 1_000))).toEqual([0, 0, 100, 200, 400, 800, 1_000, 1_000])
+  })
+
+  it("replaces a thread it ended itself at once, even after a crash loop", async () => {
+    const wait = vi.spyOn(globalThis, "setTimeout")
+    try {
+      const threads = await pool({ maxQueue: 5, baseDelayMs: 321, maxDelayMs: 321 })
+      for (let crash = 0; crash < 2; crash++) await failure(threads.run("exit", null))
+      const stop = new AbortController()
+      const running = failure(threads.run("stubborn", null, { signal: stop.signal }))
+      setTimeout(() => stop.abort(), 1_000)
+      expect((await running).reason).toBe("cancelled")
+      expect(await threads.run("echo", 1)).toBe(1)
+      // Only the second crash waited.
+      expect(wait.mock.calls.filter(([, ms]) => ms === 321)).toHaveLength(1)
+    } finally { wait.mockRestore() }
+  }, 30_000)
 
   it("backs off a crash loop and recovers", async () => {
     const threads = await pool({ maxQueue: 5 })

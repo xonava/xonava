@@ -105,7 +105,7 @@ describe("lease-bounded work timeout", () => {
   it("rejects an invalid lease", async () => {
     const { store } = outboxStore()
     for (const leaseMs of [1, 0, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      await expect(deliverOutboxMessage({ store, publisher: { publish: async () => undefined }, key, owner: "r", leaseMs })).rejects.toThrow("Delivery leaseMs must be an integer of at least 2")
+      await expect(deliverOutboxMessage({ store, publisher: { publish: async () => undefined }, key, owner: "r", leaseMs })).rejects.toThrow("Delivery leaseMs must be an integer from 2 to 900000")
     }
   })
 

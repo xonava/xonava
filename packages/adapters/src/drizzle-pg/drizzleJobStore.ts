@@ -749,7 +749,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
      const conditions = [inArray(this.jobs.status!, ["pending", "retrying"])]
      conditions.push(...this.requesterFilters(args.requester))
      if (args.jobType) conditions.push(eq(this.jobs.jobType!, args.jobType))
-     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.createdAt!)}`).limit(args.limit ?? DEFAULT_LIST_LIMIT).offset(0)
+     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.createdAt!)}`).limit(resolveNumberSetting("findPending limit", { default: DEFAULT_LIST_LIMIT, min: 1, max: 10_000 }, args.limit)).offset(0)
     return rows.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
   }
 

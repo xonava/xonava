@@ -232,12 +232,12 @@ describe("MySQL job store: exact statements", () => {
     const scripted = createScriptedMySqlPool(() => [jobRow()])
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
     await store.findPending({ requester: system })
-    await store.findPending({ requester: system, limit: 0 })
+    await store.findPending({ requester: system, limit: 1 })
     await store.findPending({ requester: tenant("t1"), jobType: "mail", limit: 5 })
     await store.findPending({ requester: system, jobType: "" })
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       [PENDING_SELECT(""), ["system", 100]],
-      [PENDING_SELECT(""), ["system", 0]],
+      [PENDING_SELECT(""), ["system", 1]],
       [PENDING_SELECT(" AND job_type=?").replace("tenant_id IS NULL", "tenant_id=?"), ["tenant", "t1", "mail", 5]],
       [PENDING_SELECT(""), ["system", 100]],
     ])

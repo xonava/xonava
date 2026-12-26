@@ -399,7 +399,7 @@ None at present.
 
 - **What `defaults` covers.** The runtime's `defaults` hold cache, rate limit, pagination, query limits and includes. Every other setting has one place. `defaults` never turn a cache on.
 - **Page size.** A page holds at most 100 rows. The setting can only lower it.
-- **What the check proves.** `verify` reads every number from the source and refuses one without a class. It compares a range with the code where the code names the default, the smallest and the largest value together. A range that is checked by hand-written conditions is copied into `docs/governance/settings.json` and covered by the tests of that part only.
+- **What the check proves.** `verify` reads every number from the source and refuses one without a class. It compares a range with the code where the code names the default, the smallest and the largest value together. A range that is checked by hand-written conditions is copied into `docs/governance/settings.json`; one test then calls the code that checks it, for every range in that file: smallest, largest, one outside each, a fraction and a value that is no number. Two things are not tried there: that every place which uses a setting goes through that check, and the numbers in the rows marked with a text instead of a range, such as `1 to claimLimit`.
 - **The CLI does not print settings.** `describeSettings()` does, because the CLI does not load the entities of an application.
 
 ### Settings (0.9)

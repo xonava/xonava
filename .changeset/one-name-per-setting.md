@@ -21,6 +21,8 @@ Breaking, old name to new name:
 
 Breaking, stricter checks: `CacheService`, `createWebhookReceiver` and `createDrizzleMySqlPersistenceProvider` refuse an unknown option, so an old name cannot silently leave the default in force; unknown rate-limit keys, unknown webhook policy and execution budget keys, and values above a new hard maximum are refused (among them live limits and timings, webhook policy and receiver, `maxBodyBytes` of the Node adapter 1 GiB, `maxNestingDepth` 64, `maxDurationMs` one day, D1 `maxRetries` 1000, full-text `maxResults` 10 000 and `maxQueryBytes` 65 536, audit `conflictRetries` 100); the webhook `backoffMultiplier` is a whole number. Too many `searchableColumns` are refused by `CRUD()` instead of `defineEntity()`, because the runtime can raise the limit. Several refusal messages have new words.
 
+Values that were ignored, cut off or failed late are now refused at once: `maxAttempts` (1 to 1000) and `timeoutMs` of the bulk jobs, `retry.backoffMs` above seven days, `findPending({ limit })` outside 1 to 10 000, `drainPendingInvalidations({ limit })` above 100, `exportAuditChain({ pageSize })` below 1, a delivery `leaseMs` above 15 minutes before the claim, and on PostgreSQL a transaction `timeoutMs` that is not a whole number from 1 to 2 147 483 647, as on MySQL.
+
 Removed option: `debug` of `CacheService`, which had no effect.
 
 Removed exports: `assertEntityQueryLimits`, `assertOffsetPaginationSettings`, `resolveLiveSettings`, `DEFAULT_MAX_FILTER_VALUE_BYTES`, `DEFAULT_MAX_SORT_KEYS`.

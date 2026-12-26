@@ -457,7 +457,8 @@ function transactionOptionsFor(provider: InteractiveTransactionProvider, operati
   const withIo = { ...options, io: mergeIoContext(options?.io, { signal: operation.signal, deadline: operation.deadline }) }
   if (provider.capabilities.transactionTimeouts !== true) return withIo
   const remaining = Math.floor(operation.deadline.expiresAt.getTime() - operation.services.clock.now().getTime())
-  const deadlineMs = Math.max(1, Number.isFinite(remaining) ? remaining : 1)
+  // Within what a database takes as a timeout: a deadline weeks ahead must not make the transaction fail.
+  const deadlineMs = Math.min(2_147_483_647, Math.max(1, Number.isFinite(remaining) ? remaining : 1))
   const timeoutMs = options?.timeoutMs !== undefined ? Math.min(options.timeoutMs, deadlineMs) : deadlineMs
   return { ...withIo, timeoutMs }
 }

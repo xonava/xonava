@@ -1,3 +1,4 @@
+import { resolveNumberSetting } from "@xonava/core/domain"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "@xonava/core/telemetry"
 import type { ClaimedPendingInvalidation, FinalizerPort as CoreFinalizerPort } from "@xonava/core/events"
 const DEFAULT_DRAIN_LIMIT=100
@@ -5,7 +6,7 @@ export type FinalizerPort = CoreFinalizerPort
 function emit(value:TelemetryPort|undefined,name:string,severity:"info"|"error",attributes:Record<string,string|number|boolean>):void{if(value)emitTelemetry(value,{name,severity,timestamp:new Date(),attributes:explicitlySafeTelemetryAttributes(attributes)})}
 
 export async function drainPendingInvalidations(args:{port:FinalizerPort;invalidate:(tags:string[])=>Promise<void>;limit?:number;claimOwner:string;leaseMs:number;telemetry?:TelemetryPort}):Promise<{drained:number;acked:number}>{
-  const effectiveLimit=Math.min(args.limit??DEFAULT_DRAIN_LIMIT,100);if(!args.claimOwner||!Number.isFinite(args.leaseMs)||args.leaseMs<=0)throw new Error("Finalizer claimOwner and positive leaseMs are required")
+  const effectiveLimit=resolveNumberSetting("drainPendingInvalidations limit",{default:DEFAULT_DRAIN_LIMIT,min:1,max:100},args.limit);if(!args.claimOwner||!Number.isFinite(args.leaseMs)||args.leaseMs<=0)throw new Error("Finalizer claimOwner and positive leaseMs are required")
   const claimed:ClaimedPendingInvalidation[]=await args.port.claimPendingInvalidations({limit:effectiveLimit,claimOwner:args.claimOwner,leaseMs:args.leaseMs});let drained=0;let acked=0
   for(const entry of claimed){try{emit(args.telemetry,"idempotency.finalizer.attempt","info",{invalidations:entry.invalidations.length});await args.invalidate(entry.invalidations);if(entry.result!==null&&entry.result!==undefined){await args.port.completeClaimedInvalidation({scope:entry.scope,key:entry.key,fingerprint:entry.fingerprint,token:entry.token,claimToken:entry.claimToken,result:entry.result,invalidations:entry.invalidations});drained++}else{await args.port.ackClaimedInvalidation({scope:entry.scope,key:entry.key,fingerprint:entry.fingerprint,token:entry.token,claimToken:entry.claimToken});acked++}}catch(error){emit(args.telemetry,"idempotency.finalizer.failure","error",{errorType:error instanceof Error?error.name:"unknown"})}}
   emit(args.telemetry,"idempotency.finalizer.drained","info",{drained,acked});return {drained,acked}

@@ -78,7 +78,7 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 | `keysPerQuery` | 100 | 1 to 100 | `includes.budget` of the entity, `defaults.includes` of the runtime | Keys in one batched lookup (the `in` list). Lowering it sends smaller statements and more of them. The ceiling is the repository's `in` limit, which is also the default. |
 | `pageSize` | 100 | 1 to 100 | `includes.budget` of the entity, `defaults.includes` of the runtime | Related rows in one page of one lookup. Lowering it reads smaller pages and more of them. The ceiling is the repository's page size, which is also the default. |
 | `maxRows` | 100 | 1 to 10 000 | `defineRead()` | The most items any list in the answer may hold. More is an error, never a shortened answer. |
-| `pageSize` | 20 | 1 to 100 | a direct call of `repository.findMany()` | Rows read at a time. |
+| `pageSize` | 20 | 1 or more | a direct call of `repository.findMany()` | Rows read at a time. |
 | `maxResults` | 100 | 1 to 10 000 | the full-text search port | Most hits one search returns. |
 | `maxQueryBytes` | 4 096 (4 KiB) | 1 to 65 536 (64 KiB) | the full-text search port | The longest search text, in UTF-8 bytes. |
 | `timeoutMs` | 30 000 (30 s) | 1 to 300 000 (5 min) | `executeReadModel()` | How long the work may take before it is stopped. |
@@ -123,8 +123,8 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 | `maxBodyBytes` | 1 048 576 (1 MiB) | 0 to 1 073 741 824 (1 GiB) | the Node HTTP adapter | The largest request body that is read. A larger one is refused. |
 | `streamIdleTimeoutMs` | 60 000 (1 min) | 1 to 2 147 483 647 | `createOverloadProtection()` | A response body whose client takes no chunk for this long is cancelled and its slot released. Restarted by every chunk, so a long stream that keeps moving completes. |
 | `maxInFlight` | required | 1 or more | `createOverloadProtection()` | Requests this process works on at once. Further requests are refused, not queued. |
-| `forceExitMs` | 2 000 (2 s) | 0 or more | `installShutdownSignals()` | How long after a second signal the process is ended, whatever is still running. |
-| `exitAfterMs` | 10 000 (10 s) | 0 or more | `installShutdownSignals()` | How long after the report the process may take to exit by itself before it is ended. A handle the application left open (a pool not listed in `close`) would otherwise keep it alive. |
+| `forceExitMs` | 2 000 (2 s) | 0 to 2 147 483 647 | `installShutdownSignals()` | How long after a second signal the process is ended, whatever is still running. |
+| `exitAfterMs` | 10 000 (10 s) | 0 to 2 147 483 647 | `installShutdownSignals()` | How long after the report the process may take to exit by itself before it is ended. A handle the application left open (a pool not listed in `close`) would otherwise keep it alive. |
 | `maxBodyBytes` | 1 048 576 (1 MiB) | 1 to 67 108 864 (64 MiB) | `defineMutation()` | The largest request body, in bytes. |
 | `offStatus` | 404 | 404 or 403 | `flag` of an entity, a read or a mutation | The status a caller gets while the flag is off. |
 | `failureMode` | `"fail-closed"` | `"fail-closed"`, `"fail-open"` | `flag` of an entity, a read or a mutation | What counts when the flag cannot be read. `fail-closed` (the default) is off, `fail-open` is on. |
@@ -166,9 +166,9 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 | `maxIdleIntervalMs` | `pollIntervalMs` | `pollIntervalMs` to 2 147 483 647 | `runDispatchLoop()` | The longest wait after consecutive idle ticks. Each idle tick multiplies the wait by `idleBackoffMultiplier` until it reaches this cap, and a tick that claims work returns it to `pollIntervalMs`. |
 | `jitter` | 0 | 0 to 1 | `runDispatchLoop()` | Randomises each wait by up to this fraction either way, so workers started together drift apart. |
 | `limit` | 1 000 | 1 to 10 000 | `collectQueueMetrics()` | Items counted per queue at most. |
-| `limit` | 100 | 1 or more | `findPending()` of a job store | Rows one call reads or deletes at most. |
-| `limit` | 100 | 1 or more | `findPending()` of a job store | Rows one call reads or deletes at most. |
-| `limit` | 100 | 1 or more | `findPending()` of a job store | Rows one call reads or deletes at most. |
+| `limit` | 100 | 1 to 10 000 | `findPending()` of a job store | Rows one call reads or deletes at most. |
+| `limit` | 100 | 1 to 10 000 | `findPending()` of a job store | Rows one call reads or deletes at most. |
+| `limit` | 100 | 1 to 10 000 | `findPending()` of a job store | Rows one call reads or deletes at most. |
 | `deadLetterSweepLimit` | 100 | 1 to 1 000 | the PostgreSQL and D1 job stores | Final-attempt jobs whose lease expired that one claim moves to dead_letter. A larger sweep clears a backlog faster and holds the claim longer. |
 | `deadLetterSweepLimit` | 100 | 1 to 1 000 | the PostgreSQL and D1 job stores | Final-attempt jobs whose lease expired that one claim moves to dead_letter. A larger sweep clears a backlog faster and holds the claim longer. |
 | `deadLetterSweepLimit` | 100 | 1 to 1 000 | the MySQL job store | Final-attempt jobs whose lease expired that one claim moves to dead_letter. A larger sweep clears a backlog faster and holds the claim longer. |
@@ -178,10 +178,10 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 | `maxQueueAllOccurrences` | 50 | 1 or more | `materializeDueSchedules()` | Missed runs of one `queue_all` schedule that are caught up in one call. |
 | `initialDelayMs` | 5 000 (5 s) | 1 or more | `failureBackoff` of `materializeDueSchedules()` | The first wait before a retry. |
 | `maxDelayMs` | 900 000 (15 min) | 1 or more | `failureBackoff` of `materializeDueSchedules()` | The longest wait before a retry. |
-| `drainTimeoutMs` | 20 000 (20 s) | 0 or more | `createShutdownCoordinator()` | How long running work and requests may take to finish. |
-| `releaseTimeoutMs` | 5 000 (5 s) | 0 or more | `createShutdownCoordinator()` | How long interrupted work has to release its claims. |
-| `flushTimeoutMs` | 5 000 (5 s) | 0 or more | `createShutdownCoordinator()` | How long open traces and metrics have to be sent at a stop. |
-| `closeTimeoutMs` | 5 000 (5 s) | 0 or more | `createShutdownCoordinator()` | How long pools and sockets have to close. |
+| `drainTimeoutMs` | 20 000 (20 s) | 0 to 2 147 483 647 | `createShutdownCoordinator()` | How long running work and requests may take to finish. |
+| `releaseTimeoutMs` | 5 000 (5 s) | 0 to 2 147 483 647 | `createShutdownCoordinator()` | How long interrupted work has to release its claims. |
+| `flushTimeoutMs` | 5 000 (5 s) | 0 to 2 147 483 647 | `createShutdownCoordinator()` | How long open traces and metrics have to be sent at a stop. |
+| `closeTimeoutMs` | 5 000 (5 s) | 0 to 2 147 483 647 | `createShutdownCoordinator()` | How long pools and sockets have to close. |
 
 ## Retention
 
@@ -316,13 +316,13 @@ describeSettings(orders, runtime).pagination.pageSize // { value: 50, origin: "d
 | `partRows` | 5 000 | 1 to 100 000 | `export` of a bulk definition | Rows of one part file, at least. Raised so that an export never has more than `MAX_BULK_PARTS` parts. |
 | `lifetimeMs` | 86 400 000 (1 d) | 1 to 2 592 000 000 (30 d) | `export` of a bulk definition | How long the files stay downloadable. |
 | `maxRows` | none | up to 1 000 000 | `export` of a bulk definition | Rows one run may have. |
-| `timeoutMs` | 3 600 000 (1 h) | 1 or more | `bulk` of the runtime | How long the work may take before it is stopped. |
-| `maxAttempts` | 5 | 1 or more | the import job | How often the work is tried, the first time included. |
-| `timeoutMs` | 3 600 000 (1 h) | 1 or more | the import job | How long the work may take before it is stopped. |
-| `maxAttempts` | 5 | 1 or more | the export job | How often the work is tried, the first time included. |
-| `timeoutMs` | 3 600 000 (1 h) | 1 or more | the export job | How long the work may take before it is stopped. |
-| `maxAttempts` | 20 | 1 or more | the cleanup job | How often the work is tried, the first time included. |
-| `timeoutMs` | 3 600 000 (1 h) | 1 or more | the cleanup job | How long the work may take before it is stopped. |
+| `timeoutMs` | 3 600 000 (1 h) | 1 to 2 147 483 647 | `bulk` of the runtime | How long the work may take before it is stopped. |
+| `maxAttempts` | 5 | 1 to 1 000 | the import job | How often the work is tried, the first time included. |
+| `timeoutMs` | 3 600 000 (1 h) | 1 to 2 147 483 647 | the import job | How long the work may take before it is stopped. |
+| `maxAttempts` | 5 | 1 to 1 000 | the export job | How often the work is tried, the first time included. |
+| `timeoutMs` | 3 600 000 (1 h) | 1 to 2 147 483 647 | the export job | How long the work may take before it is stopped. |
+| `maxAttempts` | 20 | 1 to 1 000 | the cleanup job | How often the work is tried, the first time included. |
+| `timeoutMs` | 3 600 000 (1 h) | 1 to 2 147 483 647 | the cleanup job | How long the work may take before it is stopped. |
 | `pageSize` | 100 | 1 to 100 | `createBulkPorts()` | Rows of one export page request. |
 | `maxUploadBytes` | 104 857 600 (100 MiB) | 1 or more | `createBulkRouteContracts()` | The default `import.maxBytes` of a bulk definition. |
 

@@ -697,10 +697,11 @@ export function decodeAuditCheckpoints(text: string): AuditCheckpoint[] {
  * edited, removed, reordered or cut off the end (the trailer carries the counts) is detected from the file alone, with the key.
  */
 export async function* exportAuditChain(reader: AuditChainReader, keyring: AuditKeyring, options: { readonly pageSize?: number; readonly now?: () => number } = {}): AsyncGenerator<string> {
+  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new ConfigurationError("Audit export pageSize must be a positive integer.")
   const keyId = keyring.activeKeyId
   const key = await keyring.key(keyId)
   if (!key) throw new ConfigurationError("The active audit key is not available. Fix: check the audit keyring configuration.")
-  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE
   let prev = AUDIT_CHAIN_GENESIS
   const counts = { records: 0, pending: 0, markers: 0, unsealed: 0 }
   const line = (body: Record<string, unknown>): string => {

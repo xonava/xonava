@@ -6,6 +6,7 @@
 import { MessageChannel, Worker, type MessagePort, type ResourceLimits } from "node:worker_threads"
 import { ConfigurationError, settingsWithDefaults, type SettingRules } from "@xonava/core/domain"
 import { JobCapacityError, type JobExecution, type JobResult } from "@xonava/core/execution"
+import { respawnDelayMs } from "./respawnDelay"
 
 /** What a task in the thread module receives after its input: `export async function name(input, context)`. */
 export interface ThreadTaskContext {
@@ -319,10 +320,8 @@ export async function createWorkerThreadPool(options: WorkerThreadPoolOptions): 
     return starting
   }
 
-  // A thread the pool ended is replaced at once; one that keeps crashing is replaced ever later.
   const replace = (deliberate: boolean): void => {
-    const delay = deliberate || crashes <= 1 ? 0 : Math.min(maxDelayMs, baseDelayMs * 2 ** (crashes - 2))
-    const timer = setTimeout(() => { respawns.delete(timer); void spawn() }, delay)
+    const timer = setTimeout(() => { respawns.delete(timer); void spawn() }, deliberate ? 0 : respawnDelayMs(crashes, baseDelayMs, maxDelayMs))
     respawns.add(timer)
   }
 

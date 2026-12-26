@@ -1,3 +1,4 @@
+import { resolveNumberSetting } from "../domain/settings"
 import type { JobDefinition, JobResult, JobScope } from "../execution/types"
 import type { ObjectStore } from "../object-store/objectStore"
 import type { BulkDefinition } from "./definition"
@@ -49,10 +50,10 @@ export function createBulkImportJob<TSession>(options: BulkImportJobOptions<TSes
     type: bulkImportJobType(definition.moduleKey),
     version: 1,
     scope: options.scope ?? "tenant",
-    maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+    maxAttempts: resolveNumberSetting("Bulk import maxAttempts", { default: DEFAULT_MAX_ATTEMPTS, min: 1, max: 1_000 }, options.maxAttempts),
     retryDelayMs: 30_000,
     retryBackoffMultiplier: 2,
-    timeoutMs: options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
+    timeoutMs: resolveNumberSetting("Bulk import timeoutMs", { default: DEFAULT_JOB_TIMEOUT_MS, min: 1, max: 2_147_483_647 }, options.timeoutMs),
     decodePayload: (input) => decodeImportPayload(definition.moduleKey, input),
     async execute(context): Promise<JobResult> {
       const { source, ...file } = context.payload
