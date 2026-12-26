@@ -53,6 +53,8 @@ const DAY_MS = 86_400_000
 
 export const NOTIFICATION_ACTIONS = ["list", "unread-count", "read", "read-all", "archive", "preferences.list", "preferences.set"] as const
 export type NotificationAction = (typeof NOTIFICATION_ACTIONS)[number]
+/** What an API key needs as an `operation:` scope to notify outside an operation. */
+export const NOTIFY_OPERATION_KEY = "xonava.notifications.notify"
 export const notificationOperationKey = (action: NotificationAction): string => `xonava.notifications.${action}`
 
 export interface NotificationPreferenceView {
@@ -108,14 +110,21 @@ export interface CreateNotificationsOptions {
   readonly id?: () => string
 }
 
+/** The operation whose work the notification belongs to, or the frozen context of a caller that has no other work to commit. */
+export type NotifyFrom = MutationOperationContext | AtomicBatchPreparationContext<never> | RequestContext
+
 export interface NotificationCall extends IoContext {
   /** The frozen context of the caller. The scope and the recipient come from here and from nowhere else. */
   readonly request: RequestContext
 }
 
 export interface Notifications {
-  /** Writes one notification per recipient with the operation's own work: they commit together or not at all. */
-  notify(operation: MutationOperationContext | AtomicBatchPreparationContext<never>, input: NotifyInput): Promise<void>
+  /**
+   * Writes one notification per recipient. Given an operation, they commit with its work or not at all. Given a request context
+   * (`createCallerContext` makes one from a scope and a principal), there is no other work: they are written at once. A type that
+   * also uses a channel other than the inbox needs an operation, because its delivery goes through the outbox.
+   */
+  notify(from: NotifyFrom, input: NotifyInput): Promise<void>
   /** One action of a recipient on their own notifications and preferences. */
   run<A extends NotificationAction>(action: A, input: unknown, call: NotificationCall): Promise<NotificationResults[A]>
   /** Register with the outbox relay: it sends the notifications of the other channels. Every other event is ignored. */
@@ -184,12 +193,14 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     return [{ topic, kind: NOTIFICATION_LIVE_KIND, ...(id === undefined ? {} : { id }) }]
   }
 
-  /** Other tabs of the recipient read again. The change is done, so a failure here is only reported. */
-  async function changed(owner: NotificationOwner, id?: string): Promise<void> {
-    const messages = signals(owner.recipientId, id)
+  /** Other tabs of the recipient read again. */
+  const changed = (owner: NotificationOwner, id?: string): Promise<void> => signal(owner.scopeId, signals(owner.recipientId, id))
+
+  /** The change is done, so a failure here is only reported. */
+  async function signal(scopeId: string, messages: readonly LiveMessage[]): Promise<void> {
     if (live === undefined || messages.length === 0) return
     try {
-      await waitForBestEffort(live.publish(owner.scopeId, messages))
+      await waitForBestEffort(live.publish(scopeId, messages))
     } catch (error) {
       emitTelemetry(telemetry, { name: "notification.live.failed", severity: "warn", timestamp: clock.now(), attributes: { errorClass: error instanceof Error ? error.name : "Unknown" } })
     }
@@ -215,7 +226,7 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     }
   }
 
-  async function notify(operation: MutationOperationContext | AtomicBatchPreparationContext<never>, input: NotifyInput): Promise<void> {
+  async function notify(from: NotifyFrom, input: NotifyInput): Promise<void> {
     const { type, recipients, payload, dedupeKey, subject } = only(input, ["type", "recipients", "payload", "dedupeKey", "subject"]) as unknown as NotifyInput
     const definition = definitions.get(type) ?? invalid(`Unknown notification type: ${String(type).slice(0, 100)}. Fix: pass its definition to createNotifications.`)
     if (!Array.isArray(recipients) || recipients.length > MAX_NOTIFICATION_RECIPIENTS) throw new ValidationError(`recipients must list at most ${MAX_NOTIFICATION_RECIPIENTS} principal ids. Fix: notify more from a job, one page of recipients at a time.`)
@@ -224,17 +235,21 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     text(dedupeKey, "dedupeKey")
     if (subject !== undefined) { text(subject.type, "subject.type", MAX_SUBJECT_TYPE); text(subject.id, "subject.id") }
     const json = await encodeNotificationPayload(definition, payload)
-    const { request } = operation
+    const operation = "authority" in from ? undefined : from
+    const request = "authority" in from ? from : from.request
     if (request === undefined) throw new ConfigurationError("A notification needs an operation with a request, because its scope comes from there. Fix: run the operation with a request context.")
+    const external = Object.keys(definition.channels).filter((channel) => channel !== INBOX_CHANNEL)
+    if (operation === undefined) {
+      assertIdentityAllowsOperation(request.identity, NOTIFY_OPERATION_KEY)
+      if (external.length > 0) throw new ConfigurationError(`Notification ${type} uses channel ${external[0]}, which is sent through the outbox of an operation. Fix: call notify inside an operation, or define a type with only the inbox.`)
+    }
     if (to.length === 0) return
     const { scopeId, tenantId } = { scopeId: encodeExecutionScopeId(request.scope), tenantId: request.scope.kind === "tenant" ? request.scope.tenantId : null }
-    const io = { signal: operation.signal, deadline: operation.deadline }
-
-    const external = Object.keys(definition.channels).filter((channel) => channel !== INBOX_CHANNEL)
+    const io = operation === undefined ? { signal: request.signal } : { signal: operation.signal, deadline: operation.deadline }
     const hasInbox = Object.hasOwn(definition.channels, INBOX_CHANNEL)
-    const at = operation.services.clock.now()
-    const stage = frameworkCommandStage(operation)
-    const bound = stage === undefined && "persistence" in operation && typeof operation.addDurableEffect === "function" ? store.bind?.(operation.persistence) : undefined
+    const at = (operation?.services.clock ?? clock).now()
+    const stage = operation === undefined ? undefined : frameworkCommandStage(operation)
+    const bound = operation === undefined ? stored(io) : stage === undefined && "persistence" in operation && typeof operation.addDurableEffect === "function" ? store.bind?.(operation.persistence) : undefined
     if (stage === undefined && bound === undefined) {
       throw new ConfigurationError('A notification must commit with the work it tells about, and this operation gives no way to do that. Fix: on PostgreSQL and MySQL call notify in execute() of a mutation; on D1 call it in prepare() of an operation with commands: "semantic".')
     }
@@ -259,7 +274,7 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     }
     for (const id of ids) {
       for (const channel of external) {
-        operation.addDurableEffect({
+        operation!.addDurableEffect({
           name: "notification-delivery",
           outbox: createDurableOutboxRecord({
             type: NOTIFICATION_DELIVERY_EVENT_TYPE, version: 1, scope: request.scope, scopeId: request.scopeId, tenantId,
@@ -272,7 +287,8 @@ export function createNotifications(options: CreateNotificationsOptions): Notifi
     }
     const kept = new Set(ids)
     const messages = records.filter((record) => record.folder === "inbox" && kept.has(record.id)).flatMap((record) => signals(record.recipientId, record.id))
-    if (live !== undefined && messages.length > 0) await operation.addEffect(commitOnlyEffect({ name: "notification-live", run: () => waitForBestEffort(live.publish(scopeId, messages)) }))
+    if (operation === undefined) await signal(scopeId, messages)
+    else if (live !== undefined && messages.length > 0) await operation.addEffect(commitOnlyEffect({ name: "notification-live", run: () => waitForBestEffort(live.publish(scopeId, messages)) }))
   }
 
   async function deliver(envelope: EventEnvelope, signal?: AbortSignal, io?: IoContext): Promise<void> {

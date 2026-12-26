@@ -25,6 +25,10 @@ export function machineIdentityFor(store: MachineIdentityStore) {
 }
 ```
 
+`environment` is optional. Without it the module uses the system clock, random ids and no telemetry. In a program without routes,
+make the `RequestContext` with `createCallerContext({ scope, principal })`: see
+[use one domain with a database](use-one-domain-with-a-database.md#service-accounts-and-api-keys).
+
 ## 3. Issue a key
 
 Management methods run as operations: authorized, audited, tenant-isolated, and idempotent when you pass
