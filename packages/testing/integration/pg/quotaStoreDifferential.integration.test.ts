@@ -1,7 +1,7 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzlePgQuotaStore, postgresQuotaSchemaSql } from "@xonava/adapters/drizzle-pg"
-import { runQuotaStoreContractTests } from "@xonava/testing"
+import { runQuotaStoreContractTests } from "../../src/index.js"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
 import { defineQuotaDifferential, type QuotaDifferentialDriver } from "../shared/quotaStoreDifferential.js"

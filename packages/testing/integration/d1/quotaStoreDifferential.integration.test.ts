@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleD1QuotaStore } from "@xonava/adapters/drizzle-d1"
-import { runQuotaStoreContractTests } from "@xonava/testing"
+import { runQuotaStoreContractTests } from "../../src/index.js"
 import { defineQuotaDifferential } from "../shared/quotaStoreDifferential.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 
