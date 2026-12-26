@@ -328,6 +328,15 @@ describe("worker thread pool", () => {
     } finally { wait.mockRestore() }
   }, 30_000)
 
+  it("starts no thread after it was terminated while one was waiting to be replaced", async () => {
+    const threads = await pool({ maxQueue: 5, baseDelayMs: 200, maxDelayMs: 200 })
+    for (let crash = 0; crash < 2; crash++) await failure(threads.run("exit", null))
+    await threads.terminate()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(threads.threads).toBe(0)
+    expect(workerHandles()).toBe(0)
+  })
+
   it("backs off a crash loop and recovers", async () => {
     const threads = await pool({ maxQueue: 5 })
     const started = Date.now()
