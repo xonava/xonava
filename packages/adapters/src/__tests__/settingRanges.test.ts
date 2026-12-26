@@ -212,7 +212,8 @@ const PROBES: Record<string, Maker> = {
   // Checked when a schedule needs it, and reported with that schedule.
   "materializeDueSchedules().maxQueueAllOccurrences": () => async (maxQueueAllOccurrences) => {
     const claim = { scheduleId: "s", executionScope: { kind: "system" }, jobType: "j", misfirePolicy: { type: "queue_all" }, nextRunAt: new Date(0), cronExpression: "0 * * * *", timezone: "UTC", consecutiveFailures: 0, fence: { resource: "s" } }
-    const { errors } = await schedules({ scheduleStore: { claimDueSchedules: async () => [claim] }, now: new Date(0), maxQueueAllOccurrences })
+    const scheduleStore = { claimDueSchedules: async () => [claim], advanceSchedule: async () => true, renewScheduleLease: async () => true, releaseSchedule: async () => true }
+    const { errors } = await schedules({ scheduleStore, now: new Date(0), maxQueueAllOccurrences })
     expect(errors).toHaveLength(1)
     if (errors[0]!.startsWith("maxQueueAllOccurrences")) throw new RangeError(errors[0])
   },
