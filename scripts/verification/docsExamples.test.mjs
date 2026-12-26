@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -15,7 +15,10 @@ test("a guide's programs, the files they import and the results they promise are
 
 for (const name of Object.keys(GUIDES)) test(`the examples of ${name} compile, run and print what they say`, async () => {
   // Inside the workspace, so that `@xonava/*` resolves as it does for an application that installed the packages.
-  const directory = await mkdtemp(join(root, "packages/testing/.docs-examples-"))
+  // Under `artifacts`, which no check reads as source: the tests beside this one hash the source tree while it runs.
+  const parent = join(root, "packages/testing/artifacts")
+  await mkdir(parent, { recursive: true })
+  const directory = await mkdtemp(join(parent, "docs-examples-"))
   try {
     await runGuideExamples(name, directory)
   } finally {
